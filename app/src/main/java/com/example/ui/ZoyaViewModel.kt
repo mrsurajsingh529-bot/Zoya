@@ -258,7 +258,33 @@ class ZoyaViewModel(application: Application) : AndroidViewModel(application) {
             )
         }
 
-        // Check quick local action shortcuts immediately + Gemini response
+        val immediateAction = detectLocalCommand(clean)
+        if (immediateAction != null) {
+            val outcome = executeAction(immediateAction, activity)
+            val replyText = outcome.reply
+            val aiMsg = ChatMessage(
+                id = "a_${System.currentTimeMillis()}",
+                isUser = false,
+                text = replyText,
+                timestamp = System.currentTimeMillis(),
+                moodName = mood.name,
+                actionBadge = immediateAction
+            )
+            _uiState.update {
+                it.copy(
+                    isThinking = false,
+                    chatMessages = it.chatMessages + aiMsg,
+                    lastLiveReply = replyText,
+                    voiceBanner = com.example.data.VoiceOverlayBanner(clean, replyText, true)
+                )
+            }
+            persist()
+            if (speakReply) {
+                speakText(replyText)
+            }
+            return
+        }
+
         viewModelScope.launch {
             val result = gemini.chatWithZoya(
                 userText = clean,
@@ -274,10 +300,9 @@ class ZoyaViewModel(application: Application) : AndroidViewModel(application) {
             )
 
             if (result.error != null) {
-                // Still execute clear local device commands if requested offline, but show real API error banner
-                val localAction = detectLocalCommand(clean)
-                val replyText = if (localAction != null) {
-                    executeAction(localAction, activity)
+                val fallbackAction = detectLocalCommand(clean)
+                val replyText = if (fallbackAction != null) {
+                    executeAction(fallbackAction, activity).reply
                 } else {
                     result.error
                 }
@@ -287,17 +312,17 @@ class ZoyaViewModel(application: Application) : AndroidViewModel(application) {
                     text = replyText,
                     timestamp = System.currentTimeMillis(),
                     moodName = mood.name,
-                    actionBadge = localAction
+                    actionBadge = fallbackAction
                 )
                 _uiState.update {
                     it.copy(
                         isThinking = false,
                         chatMessages = it.chatMessages + aiMsg,
                         lastLiveReply = replyText,
-                        apiErrorBanner = if (localAction == null) result.error else null
+                        apiErrorBanner = if (fallbackAction == null) result.error else null
                     )
                 }
-                if (localAction != null && speakReply) speakText(replyText)
+                if (fallbackAction != null && speakReply) speakText(replyText)
                 persist()
                 return@launch
             }
@@ -305,8 +330,12 @@ class ZoyaViewModel(application: Application) : AndroidViewModel(application) {
             var finalReply = result.reply
             val actionTag = result.action ?: detectLocalCommand(clean)
             if (actionTag != null) {
-                val actionSummary = executeAction(actionTag, activity)
-                if (finalReply.isBlank()) finalReply = actionSummary
+                val outcome = executeAction(actionTag, activity)
+                finalReply = if (!outcome.executed || finalReply.isBlank()) {
+                    outcome.reply
+                } else {
+                    outcome.reply
+                }
             }
 
             if (!result.memoryToSave.isNullOrBlank()) {
@@ -676,110 +705,265 @@ class ZoyaViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     private fun detectLocalCommand(input: String): String? {
-        val lower = input.lowercase()
+        val raw = input.trim()
+        val lower = raw.lowercase()
+
+        // 1. YouTube song/video search: "YouTube pe [song] chalao"
+        if (lower.contains("youtube") && (
+                lower.contains("chalao") || lower.contains("bajao") || lower.contains("lagao") ||
+                    lower.contains("play") || lower.contains("search") || lower.contains("pe ") || lower.contains("par ")
+                )
+        ) {
+            val query = raw
+                .replace(Regex("(?i)\\b(youtube|yt|pe|par|on|per|chalao|chala|bajao|baja|lagao|laga|play|search|karo|kar|do|song|video|gaana|please|zara)\\b"), " ")
+                .replace(Regex("\\s+"), " ")
+                .trim()
+            if (query.isNotBlank()) return "youtube_search:$query"
+        }
+
+        // 2. Google search: "Google pe search karo [query]"
+        if (lower.contains("google") && (lower.contains("search") || lower.contains("pe ") || lower.contains("par ") || lower.contains("karo"))) {
+            val query = raw
+                .replace(Regex("(?i)\\b(google|pe|par|on|search|karo|kar|do|please|zara|for|about)\\b"), " ")
+                .replace(Regex("\\s+"), " ")
+                .trim()
+            if (query.isNotBlank()) return "google_search:$query"
+        }
+
+        // 3. Music / Spotify: "gaana bajao", "play music", "Spotify pe ... chalao"
+        if (lower.contains("gaana bajao") || lower.contains("gana bajao") || lower.contains("play music") ||
+            lower.contains("music chalao") || lower.contains("song chalao") || lower.contains("song bajao") ||
+            (lower.contains("spotify") && (lower.contains("chalao") || lower.contains("play") || lower.contains("bajao")))
+        ) {
+            val query = raw
+                .replace(Regex("(?i)\\b(spotify|youtube music|yt music|pe|par|on|gaana|gana|music|song|chalao|bajao|play|karo|lagao|do|please)\\b"), " ")
+                .replace(Regex("\\s+"), " ")
+                .trim()
+            return "play_music:$query"
+        }
+
+        // 4. Flashlight / Torch
+        if (lower.contains("torch on") || lower.contains("flashlight on") || lower.contains("torch jalao") || lower.contains("light on")) {
+            return "torch_on"
+        }
+        if (lower.contains("torch off") || lower.contains("torch band") || lower.contains("flashlight off") || lower.contains("light off")) {
+            return "torch_off"
+        }
+
+        // 5. Alarm: "alarm lagao", "7 baje alarm set karo"
+        if (lower.contains("alarm")) {
+            val timeMatch = Regex("(\\d{1,2}(?::\\d{2})?\\s*(?:am|pm|subah|shaam|raat)?)").find(lower)
+            val timePart = timeMatch?.groupValues?.getOrNull(1)?.trim().orEmpty()
+            return "alarm:$timePart:Zoya Alarm"
+        }
+
+        // 6. Calling: "call Mumma", "Papa ko call karo"
+        if (Regex("(?i)\\b(call|phone lagao|phone karo|call karo|call milao)\\b").containsMatchIn(lower)) {
+            val target = raw
+                .replace(Regex("(?i)\\b(call|phone|lagao|laga|milao|mila|karo|kar|do|ko|to|please|zara|bhai|lagana)\\b"), " ")
+                .replace(Regex("\\s+"), " ")
+                .trim()
+            if (target.isNotBlank()) return "call:$target"
+        }
+
+        // 7. WhatsApp messaging: "WhatsApp karo Papa ko hello"
+        if (lower.contains("whatsapp") && (
+                lower.contains("karo") || lower.contains("bhejo") || lower.contains("send") ||
+                    lower.contains("message") || lower.contains("msg") || lower.contains("chat")
+                )
+        ) {
+            val afterWa = raw
+                .replace(Regex("(?i)\\b(whatsapp|karo|kar|do|send|bhejo|message|msg|chat|to|please|zara)\\b"), " ")
+                .replace(Regex("\\s+"), " ")
+                .trim()
+            if (afterWa.isNotBlank()) {
+                val koParts = afterWa.split(Regex("(?i)\\s+ko\\s+"), limit = 2)
+                return if (koParts.size == 2) {
+                    "whatsapp:${koParts[0].trim()}:${koParts[1].trim()}"
+                } else {
+                    val words = afterWa.split(Regex("\\s+"), limit = 2)
+                    val recipient = words.getOrNull(0).orEmpty()
+                    val msg = words.getOrNull(1).orEmpty()
+                    "whatsapp:$recipient:$msg"
+                }
+            }
+            return "open_app:whatsapp"
+        }
+
+        // 8. Live Camera (internal Zoya screen) vs App Opening
+        if (lower.contains("live camera") || lower.contains("zoya camera")) {
+            return "open_live_camera"
+        }
+        if (lower.contains("whiteboard")) {
+            return "open_whiteboard"
+        }
+
+        // 9. App Opening: YouTube, Instagram, WhatsApp, Chrome, Maps, Camera, Gallery, Settings, Play Store, Gmail, Facebook, Spotify
+        val knownAppNames = listOf(
+            "youtube music", "yt music", "play store", "playstore", "google maps",
+            "youtube", "instagram", "insta", "whatsapp", "chrome", "maps",
+            "camera", "gallery", "photos", "settings", "setting", "gmail",
+            "facebook", "spotify", "telegram"
+        )
+        val hasOpenVerb = Regex("(?i)\\b(open|kholo|khol|chalao|launch|start)\\b").containsMatchIn(lower)
+        val matchedKnownApp = knownAppNames.firstOrNull { app ->
+            Regex("(?i)\\b${Regex.escape(app)}\\b").containsMatchIn(lower)
+        }
+        if (matchedKnownApp != null && (hasOpenVerb || lower == matchedKnownApp)) {
+            return "open_app:$matchedKnownApp"
+        }
+        if (hasOpenVerb) {
+            val genericApp = raw
+                .replace(Regex("(?i)\\b(open|kholo|khol|do|karo|chalao|launch|start|app|please|zara)\\b"), " ")
+                .replace(Regex("\\s+"), " ")
+                .trim()
+            if (genericApp.isNotBlank()) return "open_app:$genericApp"
+        }
+
+        // 10. System toggles
         return when {
-            lower.contains("torch on") || lower.contains("flashlight on") -> "torch_on"
-            lower.contains("torch off") || lower.contains("flashlight off") -> "torch_off"
             lower.contains("bluetooth off") || lower.contains("bluetooth band") -> "bluetooth_off"
             lower.contains("bluetooth on") -> "bluetooth_on"
+            lower.contains("wifi off") || lower.contains("wi-fi off") -> "wifi_off"
+            lower.contains("wifi on") || lower.contains("wi-fi on") -> "wifi_on"
             lower.contains("brightness full") || lower.contains("brightness max") -> "brightness_full"
+            lower.contains("brightness low") || lower.contains("brightness kam") -> "brightness_low"
             lower.contains("lock kar do") || lower.contains("phone lock") -> "lock_phone"
             lower.contains("touch guard on") -> "touch_guard_on"
             lower.contains("touch guard off") -> "touch_guard_off"
-            lower.contains("whatsapp") -> "whatsapp:Contact:$input"
-            lower.contains("whiteboard") -> "open_whiteboard"
-            lower.contains("camera") -> "open_camera"
             else -> null
         }
     }
 
-    private fun executeAction(action: String, activity: Activity?): String {
+    private fun executeAction(action: String, activity: Activity?): com.example.system.ActionExecutionResult {
         return when {
             action == "torch_on" -> {
-                hardware.setTorch(true)
-                _uiState.update { it.copy(hardwareState = it.hardwareState.copy(torchEnabled = true)) }
-                "Torch on kar di."
+                val ok = hardware.setTorch(true)
+                if (ok) {
+                    _uiState.update { it.copy(hardwareState = it.hardwareState.copy(torchEnabled = true)) }
+                    com.example.system.ActionExecutionResult(true, "Ho gaya Boss, Torch on kar di!")
+                } else {
+                    com.example.system.ActionExecutionResult(false, "Boss, is device mein flashlight available nahi hai.")
+                }
             }
             action == "torch_off" -> {
-                hardware.setTorch(false)
-                _uiState.update { it.copy(hardwareState = it.hardwareState.copy(torchEnabled = false)) }
-                "Torch band kar di."
+                val ok = hardware.setTorch(false)
+                if (ok) {
+                    _uiState.update { it.copy(hardwareState = it.hardwareState.copy(torchEnabled = false)) }
+                    com.example.system.ActionExecutionResult(true, "Ho gaya Boss, Torch band kar di!")
+                } else {
+                    com.example.system.ActionExecutionResult(false, "Boss, flashlight off nahi ho payi.")
+                }
             }
             action == "bluetooth_on" -> {
                 _uiState.update { it.copy(hardwareState = it.hardwareState.copy(bluetoothEnabled = true)) }
                 hardware.openBluetoothSettings()
-                "Bluetooth settings khol di hain."
+                com.example.system.ActionExecutionResult(true, "Ho gaya Boss, Bluetooth settings khol di hain!")
             }
             action == "bluetooth_off" -> {
                 _uiState.update { it.copy(hardwareState = it.hardwareState.copy(bluetoothEnabled = false)) }
-                "Bluetooth band kar diya."
+                hardware.openBluetoothSettings()
+                com.example.system.ActionExecutionResult(true, "Ho gaya Boss, Bluetooth band karne ke liye settings khol di!")
             }
             action == "wifi_on" || action == "wifi_off" -> {
                 val on = action == "wifi_on"
                 _uiState.update { it.copy(hardwareState = it.hardwareState.copy(wifiEnabled = on)) }
                 hardware.openWifiSettings()
-                if (on) "Wi-Fi on panel khol diya." else "Wi-Fi band kar diya."
+                com.example.system.ActionExecutionResult(
+                    true,
+                    if (on) "Ho gaya Boss, Wi-Fi panel khol diya!" else "Ho gaya Boss, Wi-Fi band karne ka panel khol diya!"
+                )
             }
             action == "brightness_full" -> {
                 hardware.setBrightness(activity, 1.0f)
                 _uiState.update { it.copy(hardwareState = it.hardwareState.copy(brightness = 1.0f)) }
-                "Brightness full kar di hai!"
+                com.example.system.ActionExecutionResult(true, "Ho gaya Boss, Brightness full kar di hai!")
             }
             action == "brightness_low" -> {
                 hardware.setBrightness(activity, 0.25f)
                 _uiState.update { it.copy(hardwareState = it.hardwareState.copy(brightness = 0.25f)) }
-                "Brightness kam kar di hai."
+                com.example.system.ActionExecutionResult(true, "Ho gaya Boss, Brightness kam kar di hai!")
             }
             action == "lock_phone" -> {
-                viewModelScope.launch {
-                    delay(450)
-                    _uiState.update { it.copy(isPhoneLocked = true) }
+                val systemLocked = hardware.lockPhoneWithAccessibility()
+                if (!systemLocked) {
+                    viewModelScope.launch {
+                        delay(350)
+                        _uiState.update { it.copy(isPhoneLocked = true) }
+                    }
                 }
-                "Lock kar diya. Bye jaan!"
+                com.example.system.ActionExecutionResult(true, "Ho gaya Boss, phone lock kar diya!")
             }
             action == "touch_guard_on" -> {
                 if (!_uiState.value.touchGuardArmed) toggleTouchGuard()
-                "Touch Guard active kar diya."
+                com.example.system.ActionExecutionResult(true, "Ho gaya Boss, Touch Guard active kar diya!")
             }
             action == "touch_guard_off" -> {
                 if (_uiState.value.touchGuardArmed) toggleTouchGuard()
-                "Touch Guard band kar diya."
+                com.example.system.ActionExecutionResult(true, "Ho gaya Boss, Touch Guard band kar diya!")
             }
             action == "edge_lighting_on" -> {
                 setEdgeLighting(enabled = true)
-                "Edge lighting on kar di."
+                com.example.system.ActionExecutionResult(true, "Ho gaya Boss, Edge lighting on kar di!")
             }
             action == "edge_lighting_off" -> {
                 setEdgeLighting(enabled = false)
-                "Edge lighting off kar di."
+                com.example.system.ActionExecutionResult(true, "Ho gaya Boss, Edge lighting off kar di!")
+            }
+            action == "open_live_camera" -> {
+                navigateTo(AppScreen.LIVE_CAMERA)
+                com.example.system.ActionExecutionResult(true, "Ho gaya Boss, Live camera khol diya!")
             }
             action == "open_camera" -> {
-                navigateTo(AppScreen.LIVE_CAMERA)
-                "Live camera khol rahi hoon."
+                hardware.openApp("camera", activity)
             }
             action == "open_whiteboard" -> {
                 navigateTo(AppScreen.WHITEBOARD)
-                "Whiteboard khol rahi hoon."
+                com.example.system.ActionExecutionResult(true, "Ho gaya Boss, Whiteboard khol diya!")
+            }
+            action.startsWith("open_app:") -> {
+                val appName = action.removePrefix("open_app:").trim()
+                hardware.openApp(appName, activity)
+            }
+            action.startsWith("youtube_search:") -> {
+                val query = action.removePrefix("youtube_search:").trim()
+                hardware.openYouTubeSearch(query, activity)
+            }
+            action.startsWith("play_music:") -> {
+                val query = action.removePrefix("play_music:").trim()
+                hardware.openMusicPlayer(query, activity)
+            }
+            action.startsWith("google_search:") -> {
+                val query = action.removePrefix("google_search:").trim()
+                hardware.openGoogleSearch(query, activity)
+            }
+            action.startsWith("alarm:") -> {
+                val parts = action.removePrefix("alarm:").split(":", limit = 2)
+                val time = parts.getOrNull(0)?.trim().orEmpty()
+                val title = parts.getOrNull(1)?.trim().orEmpty().ifBlank { "Zoya Alarm" }
+                if (time.isNotBlank()) {
+                    addReminder(title, time)
+                }
+                hardware.setAlarmClock(time, title, activity)
             }
             action.startsWith("whatsapp:") -> {
-                val parts = action.split(":", limit = 3)
-                val msg = parts.getOrNull(2) ?: parts.getOrNull(1) ?: "Hello!"
-                hardware.openWhatsAppMessage(msg)
-                "WhatsApp message bhej rahi hoon: $msg"
+                val parts = action.removePrefix("whatsapp:").split(":", limit = 2)
+                val recipient = parts.getOrNull(0)?.trim().orEmpty()
+                val msg = parts.getOrNull(1)?.trim().orEmpty()
+                hardware.sendWhatsApp(recipient, msg, activity)
             }
             action.startsWith("call:") -> {
                 val target = action.removePrefix("call:").trim()
-                hardware.openDialer(target)
-                "$target ko call laga rahi hoon."
+                hardware.callContact(target, activity)
             }
             action.startsWith("reminder:") -> {
                 val parts = action.split(":", limit = 3)
                 val time = parts.getOrNull(1)?.trim().orEmpty().ifBlank { "08:00 PM" }
                 val title = parts.getOrNull(2)?.trim().orEmpty().ifBlank { "Reminder" }
                 addReminder(title, time)
-                "$time ke liye reminder set kar diya: $title"
+                com.example.system.ActionExecutionResult(true, "Ho gaya Boss, $time ke liye reminder set kar diya: $title")
             }
-            else -> "Done!"
+            else -> com.example.system.ActionExecutionResult(false, "Boss, yeh action abhi supported nahi hai.")
         }
     }
 

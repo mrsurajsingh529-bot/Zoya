@@ -1,11 +1,20 @@
 package com.example
 
+import android.Manifest
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.hardware.camera2.CameraManager
+import android.net.Uri
+import android.os.Build
 import android.os.Bundle
+import android.provider.AlarmClock
+import android.provider.Settings
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -21,10 +30,13 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.core.content.ContextCompat
+import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.example.data.AppScreen
 import com.example.data.ZoyaCatalogs
+import com.example.system.DeviceHardwareHelper
 import com.example.ui.ZoyaViewModel
 import com.example.ui.components.EdgeLightingOverlay
 import com.example.ui.components.FloatingOrbBubble
@@ -61,8 +73,21 @@ import com.example.ui.theme.MyApplicationTheme
 import kotlinx.coroutines.launch
 
 class MainActivity : ComponentActivity() {
+
+    private lateinit var actionHelper: DeviceHardwareHelper
+
+    private val actionPermissionLauncher = registerForActivityResult(
+        ActivityResultContracts.RequestMultiplePermissions()
+    ) {
+        runCatching {
+            ViewModelProvider(this)[ZoyaViewModel::class.java].refreshPermissions()
+        }
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        actionHelper = DeviceHardwareHelper(this)
+        requestMissingActionPermissions()
         enableEdgeToEdge(
             statusBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT),
             navigationBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT)
@@ -73,6 +98,50 @@ class MainActivity : ComponentActivity() {
             }
         }
     }
+
+    override fun onResume() {
+        super.onResume()
+        runCatching {
+            ViewModelProvider(this)[ZoyaViewModel::class.java].refreshPermissions()
+        }
+    }
+
+    fun requestMissingActionPermissions() {
+        val needed = buildList {
+            add(Manifest.permission.RECORD_AUDIO)
+            add(Manifest.permission.CALL_PHONE)
+            add(Manifest.permission.READ_CONTACTS)
+            add(Manifest.permission.CAMERA)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                add(Manifest.permission.POST_NOTIFICATIONS)
+            }
+        }.filter {
+            ContextCompat.checkSelfPermission(this, it) != PackageManager.PERMISSION_GRANTED
+        }
+        if (needed.isNotEmpty()) {
+            actionPermissionLauncher.launch(needed.toTypedArray())
+        }
+    }
+
+    fun openExternalApp(appName: String) = actionHelper.openApp(appName, this)
+    fun callByNameOrNumber(target: String) = actionHelper.callContact(target, this)
+    fun sendWhatsAppToContact(recipient: String, message: String) = actionHelper.sendWhatsApp(recipient, message, this)
+    fun playYouTubeSearch(query: String) = actionHelper.openYouTubeSearch(query, this)
+    fun playMusicApp(query: String = "") = actionHelper.openMusicPlayer(query, this)
+    fun searchOnGoogle(query: String) = actionHelper.openGoogleSearch(query, this)
+    fun setTorchState(enabled: Boolean): Boolean {
+        val camMgr = getSystemService(CAMERA_SERVICE) as? CameraManager ?: return false
+        return runCatching {
+            val id = camMgr.cameraIdList.firstOrNull() ?: return false
+            camMgr.setTorchMode(id, enabled)
+            true
+        }.getOrDefault(false)
+    }
+    fun setDeviceAlarm(timeText: String, title: String) = actionHelper.setAlarmClock(timeText, title, this)
+    fun openAccessibilitySettings() = startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
+    fun openNotificationAccessSettings() = startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
+    fun openAlarmClockScreen() = startActivity(Intent(AlarmClock.ACTION_SHOW_ALARMS))
+    fun openBrowserUrl(url: String) = startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
 }
 
 @Composable

@@ -23,6 +23,9 @@ import android.os.PowerManager
 import android.os.VibrationEffect
 import android.os.Vibrator
 import android.os.VibratorManager
+import android.provider.AlarmClock
+import android.provider.ContactsContract
+import android.provider.MediaStore
 import android.provider.Settings
 import android.speech.RecognitionListener
 import android.speech.RecognizerIntent
@@ -43,6 +46,11 @@ import java.util.Locale
 import kotlin.math.abs
 import kotlin.math.sin
 import kotlin.math.sqrt
+
+data class ActionExecutionResult(
+    val executed: Boolean,
+    val reply: String
+)
 
 class DeviceHardwareHelper(private val context: Context) {
 
@@ -327,6 +335,389 @@ class DeviceHardwareHelper(private val context: Context) {
         }
     }
 
+    private fun launchIntent(intent: Intent, activity: Activity? = null): Boolean {
+        return runCatching {
+            if (activity != null && !activity.isFinishing && !activity.isDestroyed) {
+                activity.startActivity(intent)
+            } else {
+                intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                context.startActivity(intent)
+            }
+            true
+        }.getOrElse {
+            runCatching {
+                intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                context.startActivity(intent)
+                true
+            }.getOrDefault(false)
+        }
+    }
+
+    private fun launchPackageOrUrl(
+        packages: List<String>,
+        fallbackUrl: String?,
+        activity: Activity? = null
+    ): Pair<Boolean, Boolean> {
+        val pm = context.packageManager
+        for (pkg in packages) {
+            val launchIntent = pm.getLaunchIntentForPackage(pkg)
+            if (launchIntent != null && launchIntent(launchIntent, activity)) {
+                return true to true // executed via native app
+            }
+            if (!fallbackUrl.isNullOrBlank()) {
+                val targetedView = Intent(Intent.ACTION_VIEW, Uri.parse(fallbackUrl)).setPackage(pkg)
+                if (launchIntent(targetedView, activity)) {
+                    return true to true
+                }
+            }
+        }
+        if (!fallbackUrl.isNullOrBlank()) {
+            val browserIntent = Intent(Intent.ACTION_VIEW, Uri.parse(fallbackUrl))
+            if (launchIntent(browserIntent, activity)) {
+                return true to false // executed via browser fallback
+            }
+        }
+        return false to false
+    }
+
+    private data class KnownAppSpec(
+        val displayName: String,
+        val packages: List<String>,
+        val webUrl: String?
+    )
+
+    private val knownApps = mapOf(
+        "youtube" to KnownAppSpec("YouTube", listOf("com.google.android.youtube"), "https://www.youtube.com"),
+        "yt" to KnownAppSpec("YouTube", listOf("com.google.android.youtube"), "https://www.youtube.com"),
+        "youtube music" to KnownAppSpec("YouTube Music", listOf("com.google.android.apps.youtube.music"), "https://music.youtube.com"),
+        "yt music" to KnownAppSpec("YouTube Music", listOf("com.google.android.apps.youtube.music"), "https://music.youtube.com"),
+        "instagram" to KnownAppSpec("Instagram", listOf("com.instagram.android"), "https://www.instagram.com"),
+        "insta" to KnownAppSpec("Instagram", listOf("com.instagram.android"), "https://www.instagram.com"),
+        "whatsapp" to KnownAppSpec("WhatsApp", listOf("com.whatsapp", "com.whatsapp.w4b"), "https://www.whatsapp.com"),
+        "chrome" to KnownAppSpec("Chrome", listOf("com.android.chrome"), "https://www.google.com"),
+        "browser" to KnownAppSpec("Chrome", listOf("com.android.chrome"), "https://www.google.com"),
+        "maps" to KnownAppSpec("Google Maps", listOf("com.google.android.apps.maps"), "https://maps.google.com"),
+        "google maps" to KnownAppSpec("Google Maps", listOf("com.google.android.apps.maps"), "https://maps.google.com"),
+        "play store" to KnownAppSpec("Play Store", listOf("com.android.vending"), "https://play.google.com/store"),
+        "playstore" to KnownAppSpec("Play Store", listOf("com.android.vending"), "https://play.google.com/store"),
+        "gmail" to KnownAppSpec("Gmail", listOf("com.google.android.gm"), "https://mail.google.com"),
+        "facebook" to KnownAppSpec("Facebook", listOf("com.facebook.katana", "com.facebook.lite"), "https://www.facebook.com"),
+        "fb" to KnownAppSpec("Facebook", listOf("com.facebook.katana", "com.facebook.lite"), "https://www.facebook.com"),
+        "spotify" to KnownAppSpec("Spotify", listOf("com.spotify.music"), "https://open.spotify.com"),
+        "telegram" to KnownAppSpec("Telegram", listOf("org.telegram.messenger", "com.telegram.messenger"), "https://t.me")
+    )
+
+    fun openApp(rawAppName: String, activity: Activity? = null): ActionExecutionResult {
+        val cleaned = rawAppName.trim()
+        val key = cleaned.lowercase(Locale.ROOT)
+
+        if (key == "camera" || key == "cam") {
+            val camOk = launchIntent(Intent(MediaStore.INTENT_ACTION_STILL_IMAGE_CAMERA), activity) ||
+                launchIntent(Intent(MediaStore.ACTION_IMAGE_CAPTURE), activity)
+            return if (camOk) {
+                ActionExecutionResult(true, "Ho gaya Boss, Camera khol diya!")
+            } else {
+                ActionExecutionResult(false, "Boss, Camera app open nahi ho paya.")
+            }
+        }
+
+        if (key == "gallery" || key == "photos" || key == "photo") {
+            val (ok, _) = launchPackageOrUrl(
+                packages = listOf(
+                    "com.google.android.apps.photos",
+                    "com.sec.android.gallery3d",
+                    "com.miui.gallery",
+                    "com.coloros.gallery3d",
+                    "com.vivo.gallery",
+                    "com.oneplus.gallery"
+                ),
+                fallbackUrl = null,
+                activity = activity
+            )
+            if (ok) return ActionExecutionResult(true, "Ho gaya Boss, Gallery khol di!")
+            val mediaOk = launchIntent(
+                Intent(Intent.ACTION_VIEW, MediaStore.Images.Media.EXTERNAL_CONTENT_URI),
+                activity
+            )
+            return if (mediaOk) {
+                ActionExecutionResult(true, "Ho gaya Boss, Gallery khol di!")
+            } else {
+                ActionExecutionResult(false, "Boss, Gallery open nahi ho payi.")
+            }
+        }
+
+        if (key == "settings" || key == "setting") {
+            val ok = launchIntent(Intent(Settings.ACTION_SETTINGS), activity)
+            return if (ok) {
+                ActionExecutionResult(true, "Ho gaya Boss, Settings khol di!")
+            } else {
+                ActionExecutionResult(false, "Boss, Settings open nahi ho payi.")
+            }
+        }
+
+        val known = knownApps[key]
+        if (known != null) {
+            val (ok, viaApp) = launchPackageOrUrl(known.packages, known.webUrl, activity)
+            return if (ok) {
+                val msg = if (viaApp) {
+                    "Ho gaya Boss, ${known.displayName} khol diya!"
+                } else {
+                    "Ho gaya Boss, ${known.displayName} app phone mein nahi mila toh browser mein khol diya!"
+                }
+                ActionExecutionResult(true, msg)
+            } else {
+                ActionExecutionResult(false, "Boss, ${known.displayName} open nahi ho paya.")
+            }
+        }
+
+        // Dynamic installed app launcher lookup by app label
+        val pm = context.packageManager
+        val mainIntent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
+        val installed = runCatching { pm.queryIntentActivities(mainIntent, 0) }.getOrDefault(emptyList())
+        val matched = installed.firstOrNull { info ->
+            val label = info.loadLabel(pm).toString().lowercase(Locale.ROOT)
+            label == key || label.contains(key)
+        }
+        if (matched != null) {
+            val pkg = matched.activityInfo.packageName
+            val launch = pm.getLaunchIntentForPackage(pkg)
+            if (launch != null && launchIntent(launch, activity)) {
+                val label = matched.loadLabel(pm).toString()
+                return ActionExecutionResult(true, "Ho gaya Boss, $label khol diya!")
+            }
+        }
+
+        val searchOk = launchIntent(
+            Intent(Intent.ACTION_VIEW, Uri.parse("https://www.google.com/search?q=${Uri.encode(cleaned)}")),
+            activity
+        )
+        return if (searchOk) {
+            ActionExecutionResult(true, "Boss, $cleaned app nahi mila toh browser mein khol diya!")
+        } else {
+            ActionExecutionResult(false, "Boss, $cleaned open nahi ho paya.")
+        }
+    }
+
+    private fun resolveContactNumber(nameOrNumber: String): Pair<String?, String?> {
+        val raw = nameOrNumber.trim()
+        val digitsOnly = raw.filter { it.isDigit() || it == '+' }
+        if (digitsOnly.count { it.isDigit() } >= 5) {
+            return digitsOnly to raw
+        }
+        if (ContextCompat.checkSelfPermission(context, Manifest.permission.READ_CONTACTS) != PackageManager.PERMISSION_GRANTED) {
+            return null to null
+        }
+        return runCatching {
+            val uri = ContactsContract.CommonDataKinds.Phone.CONTENT_URI
+            val projection = arrayOf(
+                ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME,
+                ContactsContract.CommonDataKinds.Phone.NUMBER
+            )
+            val needle = raw.lowercase(Locale.ROOT)
+            var bestMatch: Pair<String?, String?> = null to null
+            context.contentResolver.query(uri, projection, null, null, null)?.use { cursor ->
+                val nameIdx = cursor.getColumnIndex(ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME)
+                val numIdx = cursor.getColumnIndex(ContactsContract.CommonDataKinds.Phone.NUMBER)
+                while (cursor.moveToNext()) {
+                    val displayName = if (nameIdx >= 0) cursor.getString(nameIdx).orEmpty() else ""
+                    val phoneNumber = if (numIdx >= 0) cursor.getString(numIdx).orEmpty() else ""
+                    val lowerName = displayName.lowercase(Locale.ROOT)
+                    if (lowerName == needle && phoneNumber.isNotBlank()) {
+                        return@use phoneNumber to displayName
+                    }
+                    if (bestMatch.first == null && (lowerName.contains(needle) || needle.contains(lowerName)) && phoneNumber.isNotBlank()) {
+                        bestMatch = phoneNumber to displayName
+                    }
+                }
+                bestMatch
+            } ?: (null to null)
+        }.getOrDefault(null to null)
+    }
+
+    fun callContact(target: String, activity: Activity? = null): ActionExecutionResult {
+        val cleanTarget = target.trim().ifBlank { "Contact" }
+        val (resolvedNumber, matchedName) = resolveContactNumber(cleanTarget)
+        val display = matchedName ?: cleanTarget
+
+        if (resolvedNumber.isNullOrBlank()) {
+            val hasContactsPerm = ContextCompat.checkSelfPermission(
+                context,
+                Manifest.permission.READ_CONTACTS
+            ) == PackageManager.PERMISSION_GRANTED
+            launchIntent(Intent(Intent.ACTION_DIAL), activity)
+            return if (!hasContactsPerm) {
+                ActionExecutionResult(
+                    true,
+                    "Boss, $cleanTarget ka number dhoondhne ke liye Contacts permission allow karein—abhi dialer khol diya hai."
+                )
+            } else {
+                ActionExecutionResult(
+                    true,
+                    "Boss, $cleanTarget contacts mein nahi mila, isliye dialer khol diya hai."
+                )
+            }
+        }
+
+        val cleanDial = resolvedNumber.filter { it.isDigit() || it == '+' }
+        val hasCallPerm = ContextCompat.checkSelfPermission(
+            context,
+            Manifest.permission.CALL_PHONE
+        ) == PackageManager.PERMISSION_GRANTED
+
+        if (hasCallPerm) {
+            val callIntent = Intent(Intent.ACTION_CALL, Uri.parse("tel:${Uri.encode(cleanDial)}"))
+            if (launchIntent(callIntent, activity)) {
+                return ActionExecutionResult(true, "Ho gaya Boss, $display ko call laga rahi hoon!")
+            }
+        }
+
+        val dialIntent = Intent(Intent.ACTION_DIAL, Uri.parse("tel:${Uri.encode(cleanDial)}"))
+        return if (launchIntent(dialIntent, activity)) {
+            ActionExecutionResult(true, "Boss, $display ka number dialer mein khol diya—direct call ke liye Call Phone permission allow karein.")
+        } else {
+            ActionExecutionResult(false, "Boss, $display ko call nahi lag payi.")
+        }
+    }
+
+    private fun normalizeWhatsAppDigits(rawNumber: String): String {
+        val digits = rawNumber.filter { it.isDigit() }
+        return when {
+            digits.length == 10 -> "91$digits"
+            digits.length == 11 && digits.startsWith("0") -> "91${digits.drop(1)}"
+            else -> digits
+        }
+    }
+
+    fun sendWhatsApp(recipient: String, message: String, activity: Activity? = null): ActionExecutionResult {
+        val cleanRecipient = recipient.trim()
+        val cleanMsg = message.trim()
+        val encodedMsg = if (cleanMsg.isNotBlank()) "?text=${Uri.encode(cleanMsg)}" else ""
+
+        if (cleanRecipient.isNotBlank() && !cleanRecipient.equals("Contact", ignoreCase = true)) {
+            val (resolvedNumber, matchedName) = resolveContactNumber(cleanRecipient)
+            if (!resolvedNumber.isNullOrBlank()) {
+                val waDigits = normalizeWhatsAppDigits(resolvedNumber)
+                val url = "https://wa.me/$waDigits$encodedMsg"
+                val (ok, _) = launchPackageOrUrl(listOf("com.whatsapp", "com.whatsapp.w4b"), url, activity)
+                val label = matchedName ?: cleanRecipient
+                return if (ok) {
+                    ActionExecutionResult(true, "Ho gaya Boss, $label ki WhatsApp chat khol di!")
+                } else {
+                    ActionExecutionResult(false, "Boss, WhatsApp open nahi ho paya.")
+                }
+            }
+        }
+
+        val fallbackUrl = "https://wa.me/$encodedMsg"
+        val (ok, _) = launchPackageOrUrl(listOf("com.whatsapp", "com.whatsapp.w4b"), fallbackUrl, activity)
+        return if (ok) {
+            val msg = if (cleanRecipient.isNotBlank() && !cleanRecipient.equals("Contact", ignoreCase = true)) {
+                "Boss, $cleanRecipient ka number contacts mein nahi mila, WhatsApp khol diya hai."
+            } else {
+                "Ho gaya Boss, WhatsApp khol diya!"
+            }
+            ActionExecutionResult(true, msg)
+        } else {
+            ActionExecutionResult(false, "Boss, WhatsApp open nahi ho paya.")
+        }
+    }
+
+    fun openYouTubeSearch(query: String, activity: Activity? = null): ActionExecutionResult {
+        val cleanQuery = query.trim()
+        if (cleanQuery.isBlank()) return openApp("youtube", activity)
+        val url = "https://www.youtube.com/results?search_query=${Uri.encode(cleanQuery)}"
+        val (ok, _) = launchPackageOrUrl(listOf("com.google.android.youtube"), url, activity)
+        return if (ok) {
+            ActionExecutionResult(true, "Ho gaya Boss, YouTube par $cleanQuery chala diya!")
+        } else {
+            ActionExecutionResult(false, "Boss, YouTube search open nahi ho paya.")
+        }
+    }
+
+    fun openMusicPlayer(query: String = "", activity: Activity? = null): ActionExecutionResult {
+        val clean = query.trim()
+        val pm = context.packageManager
+        val hasSpotify = pm.getLaunchIntentForPackage("com.spotify.music") != null
+        val hasYtMusic = pm.getLaunchIntentForPackage("com.google.android.apps.youtube.music") != null
+
+        if (clean.isBlank()) {
+            val (ok, _) = when {
+                hasSpotify -> launchPackageOrUrl(listOf("com.spotify.music"), "https://open.spotify.com", activity)
+                hasYtMusic -> launchPackageOrUrl(listOf("com.google.android.apps.youtube.music"), "https://music.youtube.com", activity)
+                else -> launchPackageOrUrl(listOf("com.spotify.music", "com.google.android.apps.youtube.music"), "https://music.youtube.com", activity)
+            }
+            return if (ok) {
+                val appLabel = if (hasSpotify) "Spotify" else "YouTube Music"
+                ActionExecutionResult(true, "Ho gaya Boss, $appLabel khol diya!")
+            } else {
+                ActionExecutionResult(false, "Boss, Music player open nahi ho paya.")
+            }
+        }
+
+        if (hasSpotify) {
+            val spotifyUri = Intent(Intent.ACTION_VIEW, Uri.parse("spotify:search:${Uri.encode(clean)}"))
+                .setPackage("com.spotify.music")
+            if (launchIntent(spotifyUri, activity)) {
+                return ActionExecutionResult(true, "Ho gaya Boss, Spotify par $clean chala diya!")
+            }
+        }
+        val ytMusicUrl = "https://music.youtube.com/search?q=${Uri.encode(clean)}"
+        val (ok, _) = launchPackageOrUrl(listOf("com.google.android.apps.youtube.music"), ytMusicUrl, activity)
+        return if (ok) {
+            ActionExecutionResult(true, "Ho gaya Boss, YouTube Music par $clean chala diya!")
+        } else {
+            ActionExecutionResult(false, "Boss, music search open nahi ho paya.")
+        }
+    }
+
+    fun openGoogleSearch(query: String, activity: Activity? = null): ActionExecutionResult {
+        val clean = query.trim()
+        if (clean.isBlank()) return openApp("chrome", activity)
+        val url = "https://www.google.com/search?q=${Uri.encode(clean)}"
+        val (ok, _) = launchPackageOrUrl(listOf("com.android.chrome"), url, activity)
+        return if (ok) {
+            ActionExecutionResult(true, "Ho gaya Boss, Google par $clean search kar diya!")
+        } else {
+            ActionExecutionResult(false, "Boss, Google search open nahi ho paya.")
+        }
+    }
+
+    fun setAlarmClock(timeText: String, title: String, activity: Activity? = null): ActionExecutionResult {
+        val lower = timeText.lowercase(Locale.ROOT)
+        val regex = Regex("(\\d{1,2})(?::(\\d{2}))?\\s*(am|pm|subah|shaam|raat)?")
+        val match = regex.find(lower)
+        val intent = Intent(AlarmClock.ACTION_SET_ALARM).apply {
+            putExtra(AlarmClock.EXTRA_MESSAGE, title.ifBlank { "Zoya Alarm" })
+            putExtra(AlarmClock.EXTRA_SKIP_UI, false)
+        }
+        var labelTime = timeText.trim()
+        if (match != null) {
+            var hour = match.groupValues[1].toIntOrNull() ?: 7
+            val minute = (match.groupValues[2].toIntOrNull() ?: 0).coerceIn(0, 59)
+            val suffix = match.groupValues[3]
+            if ((suffix == "pm" || suffix == "shaam" || suffix == "raat") && hour in 1..11) {
+                hour += 12
+            } else if ((suffix == "am" || suffix == "subah") && hour == 12) {
+                hour = 0
+            }
+            hour = hour.coerceIn(0, 23)
+            intent.putExtra(AlarmClock.EXTRA_HOUR, hour)
+            intent.putExtra(AlarmClock.EXTRA_MINUTES, minute)
+            labelTime = String.format(Locale.US, "%02d:%02d", hour, minute)
+        }
+        val ok = launchIntent(intent, activity) || launchIntent(Intent(AlarmClock.ACTION_SHOW_ALARMS), activity)
+        return if (ok) {
+            val suffix = if (labelTime.isNotBlank()) " ($labelTime)" else ""
+            ActionExecutionResult(true, "Ho gaya Boss, Alarm Clock khol diya$suffix!")
+        } else {
+            ActionExecutionResult(false, "Boss, Alarm Clock open nahi ho paya.")
+        }
+    }
+
+    fun lockPhoneWithAccessibility(): Boolean {
+        return ZoyaAccessibilityService.instance?.lockDeviceScreen() ?: false
+    }
+
     fun openWifiSettings() {
         val intent = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             Intent(Settings.Panel.ACTION_WIFI)
@@ -342,18 +733,11 @@ class DeviceHardwareHelper(private val context: Context) {
     }
 
     fun openWhatsAppMessage(message: String) {
-        val encoded = Uri.encode(message)
-        val waIntent = Intent(Intent.ACTION_VIEW, Uri.parse("https://wa.me/?text=$encoded")).apply {
-            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-        }
-        runCatching { context.startActivity(waIntent) }
+        sendWhatsApp("", message, null)
     }
 
     fun openDialer(contactOrNumber: String) {
-        val intent = Intent(Intent.ACTION_DIAL, Uri.parse("tel:${Uri.encode(contactOrNumber)}")).apply {
-            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-        }
-        runCatching { context.startActivity(intent) }
+        callContact(contactOrNumber, null)
     }
 
     fun openExternalUrl(url: String) {
@@ -496,6 +880,9 @@ class DeviceHardwareHelper(private val context: Context) {
     }
 
     private fun isAccessibilityEnabled(): Boolean {
+        if (ZoyaAccessibilityService.isServiceConnected || ZoyaAccessibilityService.instance != null) {
+            return true
+        }
         val enabled = Settings.Secure.getString(
             context.contentResolver,
             Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES

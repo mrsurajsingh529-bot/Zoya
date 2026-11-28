@@ -476,11 +476,14 @@ export async function requestBrowserPermission(kind: 'microphone' | 'camera' | '
   return false;
 }
 
-export function openWhatsAppShare(message: string) {
-  const url = `https://wa.me/?text=${encodeURIComponent(message)}`;
+export function openExternalLink(url: string) {
   const a = document.createElement('a');
   a.href = url;
   a.target = '_blank';
   a.rel = 'noopener noreferrer';
   a.click();
+}
+
+export function openWhatsAppShare(message: string) {
+  openExternalLink(`https://wa.me/?text=${encodeURIComponent(message)}`);
 }

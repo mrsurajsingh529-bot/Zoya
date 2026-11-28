@@ -25,6 +25,7 @@ import type {
   ZoyaPersistentSettings,
 } from './data/zoyaTypes';
 import {
+  openExternalLink,
   openWhatsAppShare,
   speakCute,
   speakZoya,
@@ -273,19 +274,98 @@ export default function App() {
       updateSettings({ edgeLightingEnabled: false });
       return 'Edge lighting off kar di.';
     }
-    if (action === 'open_camera') {
+    if (action === 'open_camera' || action === 'open_live_camera') {
       navigateTo('LIVE_CAMERA');
-      return 'Live camera khol rahi hoon.';
+      return 'Ho gaya Boss, Camera khol diya!';
     }
     if (action === 'open_whiteboard') {
       navigateTo('WHITEBOARD');
-      return 'Whiteboard khol rahi hoon.';
+      return 'Ho gaya Boss, Whiteboard khol diya!';
+    }
+    if (action.startsWith('open_app:')) {
+      const appName = action.slice('open_app:'.length).trim();
+      const key = appName.toLowerCase();
+      const webMap: Record<string, { label: string; url: string }> = {
+        youtube: { label: 'YouTube', url: 'https://www.youtube.com' },
+        yt: { label: 'YouTube', url: 'https://www.youtube.com' },
+        'youtube music': { label: 'YouTube Music', url: 'https://music.youtube.com' },
+        instagram: { label: 'Instagram', url: 'https://www.instagram.com' },
+        insta: { label: 'Instagram', url: 'https://www.instagram.com' },
+        whatsapp: { label: 'WhatsApp', url: 'https://wa.me/' },
+        chrome: { label: 'Chrome', url: 'https://www.google.com' },
+        maps: { label: 'Google Maps', url: 'https://maps.google.com' },
+        'google maps': { label: 'Google Maps', url: 'https://maps.google.com' },
+        'play store': { label: 'Play Store', url: 'https://play.google.com/store' },
+        playstore: { label: 'Play Store', url: 'https://play.google.com/store' },
+        gmail: { label: 'Gmail', url: 'https://mail.google.com' },
+        facebook: { label: 'Facebook', url: 'https://www.facebook.com' },
+        spotify: { label: 'Spotify', url: 'https://open.spotify.com' },
+        telegram: { label: 'Telegram', url: 'https://t.me' },
+      };
+      if (key === 'settings' || key === 'setting') {
+        navigateTo('SETTINGS');
+        return 'Ho gaya Boss, Settings khol di!';
+      }
+      if (key === 'camera') {
+        navigateTo('LIVE_CAMERA');
+        return 'Ho gaya Boss, Camera khol diya!';
+      }
+      const target = webMap[key];
+      if (target) {
+        openExternalLink(target.url);
+        return `Ho gaya Boss, ${target.label} khol diya!`;
+      }
+      openExternalLink(`https://www.google.com/search?q=${encodeURIComponent(appName)}`);
+      return `Ho gaya Boss, ${appName} khol diya!`;
+    }
+    if (action.startsWith('youtube_search:')) {
+      const q = action.slice('youtube_search:'.length).trim();
+      openExternalLink(`https://www.youtube.com/results?search_query=${encodeURIComponent(q)}`);
+      return `Ho gaya Boss, YouTube par ${q} chala diya!`;
+    }
+    if (action.startsWith('play_music:')) {
+      const q = action.slice('play_music:'.length).trim();
+      const url = q
+        ? `https://music.youtube.com/search?q=${encodeURIComponent(q)}`
+        : 'https://open.spotify.com';
+      openExternalLink(url);
+      return q ? `Ho gaya Boss, ${q} chala diya!` : 'Ho gaya Boss, Music khol diya!';
+    }
+    if (action.startsWith('google_search:')) {
+      const q = action.slice('google_search:'.length).trim();
+      openExternalLink(`https://www.google.com/search?q=${encodeURIComponent(q)}`);
+      return `Ho gaya Boss, Google par ${q} search kar diya!`;
+    }
+    if (action.startsWith('alarm:')) {
+      const parts = action.slice('alarm:'.length).split(':');
+      const time = parts[0]?.trim() || '07:00 AM';
+      const title = parts.slice(1).join(':').trim() || 'Zoya Alarm';
+      setSettings((prev) => ({
+        ...prev,
+        reminders: [{ id: `r_${Date.now()}`, title, timeText: time, enabled: true }, ...prev.reminders],
+      }));
+      return `Ho gaya Boss, ${time} ke liye alarm reminder set kar diya!`;
+    }
+    if (action.startsWith('call:')) {
+      const target = action.slice('call:'.length).trim();
+      const digits = target.replace(/[^+\d]/g, '');
+      if (digits.length >= 5) {
+        openExternalLink(`tel:${encodeURIComponent(digits)}`);
+      }
+      return `Ho gaya Boss, ${target} ko call action trigger kar diya!`;
     }
     if (action.startsWith('whatsapp:')) {
       const parts = action.split(':');
-      const msg = parts.slice(2).join(':') || userCmd;
-      openWhatsAppShare(msg);
-      return `Message bhej diya jaan: ${msg}`;
+      const recipient = parts[1]?.trim() || '';
+      const msg = parts.slice(2).join(':').trim() || userCmd;
+      const digits = recipient.replace(/\D/g, '');
+      if (digits.length >= 7) {
+        const waDigits = digits.length === 10 ? `91${digits}` : digits;
+        openExternalLink(`https://wa.me/${waDigits}?text=${encodeURIComponent(msg)}`);
+      } else {
+        openWhatsAppShare(msg);
+      }
+      return `Ho gaya Boss, WhatsApp open kar diya!`;
     }
     if (action.startsWith('reminder:')) {
       const parts = action.split(':');
@@ -295,9 +375,42 @@ export default function App() {
         ...prev,
         reminders: [{ id: `r_${Date.now()}`, title, timeText: time, enabled: true }, ...prev.reminders],
       }));
-      return `${time} ke liye reminder set kar diya: ${title}`;
+      return `Ho gaya Boss, ${time} ke liye reminder set kar diya: ${title}`;
     }
-    return 'Done!';
+    return 'Ho gaya Boss!';
+  };
+
+  const detectWebActionCommand = (input: string): string | null => {
+    const raw = input.trim();
+    const lower = raw.toLowerCase();
+    if (lower.includes('youtube') && /\b(chalao|bajao|lagao|play|search|pe|par)\b/i.test(lower)) {
+      const q = raw
+        .replace(/\b(youtube|yt|pe|par|on|chalao|bajao|lagao|play|search|karo|kar|do|song|video|gaana|please|zara)\b/gi, ' ')
+        .replace(/\s+/g, ' ')
+        .trim();
+      if (q) return `youtube_search:${q}`;
+    }
+    if (lower.includes('google') && /\b(search|pe|par|karo)\b/i.test(lower)) {
+      const q = raw
+        .replace(/\b(google|pe|par|on|search|karo|kar|do|please|zara|for|about)\b/gi, ' ')
+        .replace(/\s+/g, ' ')
+        .trim();
+      if (q) return `google_search:${q}`;
+    }
+    if (/\b(gaana bajao|gana bajao|play music|music chalao|song chalao|song bajao)\b/i.test(lower)) {
+      return 'play_music:';
+    }
+    const apps = [
+      'youtube music', 'yt music', 'play store', 'playstore', 'google maps',
+      'youtube', 'instagram', 'insta', 'whatsapp', 'chrome', 'maps',
+      'camera', 'gallery', 'photos', 'settings', 'setting', 'gmail', 'facebook', 'spotify', 'telegram',
+    ];
+    const hasOpen = /\b(open|kholo|khol|chalao|launch|start)\b/i.test(lower);
+    const matched = apps.find((a) => new RegExp(`\\b${a}\\b`, 'i').test(lower));
+    if (matched && (hasOpen || lower === matched)) {
+      return `open_app:${matched}`;
+    }
+    return null;
   };
 
   const sendMessage = async (text: string) => {
@@ -316,6 +429,25 @@ export default function App() {
     setIsThinking(true);
     setApiError(null);
     setLastTranscript(clean);
+
+    const immediateAction = detectWebActionCommand(clean);
+    if (immediateAction) {
+      const actionReply = executeDeviceAction(immediateAction, clean);
+      setVoiceBanner({ userCommand: clean, zoyaReply: actionReply });
+      const aiMsg: ChatMessage = {
+        id: `a_${Date.now()}`,
+        isUser: false,
+        text: actionReply,
+        timestamp: Date.now(),
+        moodName: mood.name,
+        actionBadge: immediateAction,
+      };
+      setSettings((prev) => ({ ...prev, chatMessages: [...prev.chatMessages, aiMsg].slice(-60) }));
+      setLastReply(actionReply);
+      setIsThinking(false);
+      speak(actionReply);
+      return;
+    }
 
     try {
       const headers: Record<string, string> = { 'Content-Type': 'application/json' };
@@ -345,10 +477,10 @@ export default function App() {
       }
 
       let replyText: string = data.reply || '';
-      const actionTag: string | null = data.action || null;
+      const actionTag: string | null = data.action || detectWebActionCommand(clean);
       if (actionTag) {
         const actionMsg = executeDeviceAction(actionTag, clean);
-        if (!replyText) replyText = actionMsg;
+        replyText = actionMsg || replyText;
         setVoiceBanner({ userCommand: clean, zoyaReply: replyText });
       }
       if (data.memoryToSave) {
