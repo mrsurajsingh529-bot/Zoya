@@ -155,8 +155,6 @@ data class ZoyaUiState(
     val geminiApiKey: String = "",
     val apiKeyStatus: ApiKeyStatus = ApiKeyStatus.UNSET,
     val apiKeyStatusMessage: String = "No key to check.",
-    val elevenLabsApiKey: String = "",
-    val elevenLabsVoiceId: String = "21m00Tcm4TlvDq8ikWAM",
     val cuteVoiceEnabled: Boolean = true,
     val naturalPauseEnabled: Boolean = true,
     val speechRate: Float = 0.88f,

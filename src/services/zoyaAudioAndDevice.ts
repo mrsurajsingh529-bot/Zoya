@@ -5,8 +5,6 @@ let sirenCtx: AudioContext | null = null;
 let sirenTimer: number | null = null;
 let activeSpeechSession = 0;
 let activePauseTimer: number | null = null;
-let activeAudioEl: HTMLAudioElement | null = null;
-let activeAudioUrl: string | null = null;
 
 const FEMALE_VOICE_PRIORITY = [
   'microsoft swara',
@@ -185,85 +183,8 @@ function clearPlaybackHandles() {
     window.clearTimeout(activePauseTimer);
     activePauseTimer = null;
   }
-  if (activeAudioEl) {
-    try {
-      activeAudioEl.pause();
-      activeAudioEl.src = '';
-    } catch {
-      // ignore
-    }
-    activeAudioEl = null;
-  }
-  if (activeAudioUrl) {
-    URL.revokeObjectURL(activeAudioUrl);
-    activeAudioUrl = null;
-  }
   if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
     window.speechSynthesis.cancel();
-  }
-}
-
-async function trySpeakWithElevenLabs(
-  text: string,
-  apiKey: string,
-  voiceId: string,
-  speed: number,
-  sessionId: number,
-  onStart?: () => void,
-  onEnd?: () => void
-): Promise<boolean> {
-  try {
-    const res = await fetch('/api/zoya/tts', {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        ...(apiKey.trim() ? { 'x-elevenlabs-api-key': apiKey.trim() } : {}),
-      },
-      body: JSON.stringify({
-        text: sanitizeForSpeech(text),
-        voiceId: voiceId || '21m00Tcm4TlvDq8ikWAM',
-        speed: Math.max(0.75, Math.min(1.15, speed)),
-      }),
-    });
-
-    if (!res.ok || sessionId !== activeSpeechSession) {
-      return false;
-    }
-
-    const blob = await res.blob();
-    if (sessionId !== activeSpeechSession || blob.size < 200) {
-      return false;
-    }
-
-    const url = URL.createObjectURL(blob);
-    const audio = new Audio(url);
-    activeAudioUrl = url;
-    activeAudioEl = audio;
-
-    audio.onplay = () => {
-      if (sessionId === activeSpeechSession) onStart?.();
-    };
-    audio.onended = () => {
-      if (activeAudioUrl === url) {
-        URL.revokeObjectURL(url);
-        activeAudioUrl = null;
-      }
-      if (activeAudioEl === audio) activeAudioEl = null;
-      if (sessionId === activeSpeechSession) onEnd?.();
-    };
-    audio.onerror = () => {
-      if (activeAudioUrl === url) {
-        URL.revokeObjectURL(url);
-        activeAudioUrl = null;
-      }
-      if (activeAudioEl === audio) activeAudioEl = null;
-      if (sessionId === activeSpeechSession) onEnd?.();
-    };
-
-    await audio.play();
-    return true;
-  } catch {
-    return false;
   }
 }
 
@@ -275,9 +196,6 @@ export function speakCute(
     pitch?: number;
     volume?: number;
     naturalPause?: boolean;
-    elevenLabsApiKey?: string;
-    elevenLabsVoiceId?: string;
-    useServerElevenLabs?: boolean;
     onStart?: () => void;
     onEnd?: () => void;
   }
@@ -294,24 +212,6 @@ export function speakCute(
   const preset = getCuteVoicePreset(lang);
   const baseRate = Math.max(0.65, Math.min(1.6, options?.rate ?? preset.rate));
   const basePitch = Math.max(0.75, Math.min(1.4, options?.pitch ?? preset.pitch));
-
-  const hasElevenKey = Boolean(options?.elevenLabsApiKey?.trim() || options?.useServerElevenLabs);
-  if (hasElevenKey) {
-    void trySpeakWithElevenLabs(
-      text,
-      options?.elevenLabsApiKey ?? '',
-      options?.elevenLabsVoiceId ?? '21m00Tcm4TlvDq8ikWAM',
-      baseRate,
-      sessionId,
-      options?.onStart,
-      options?.onEnd
-    ).then((played) => {
-      if (!played && sessionId === activeSpeechSession) {
-        speakWithBrowserChunks(text, preset.langTag, baseRate, basePitch, options, sessionId);
-      }
-    });
-    return;
-  }
 
   speakWithBrowserChunks(text, preset.langTag, baseRate, basePitch, options, sessionId);
 }
@@ -407,17 +307,11 @@ export function speakZoya(
   cuteVoiceEnabled = true,
   extra?: {
     naturalPause?: boolean;
-    elevenLabsApiKey?: string;
-    elevenLabsVoiceId?: string;
-    useServerElevenLabs?: boolean;
   }
 ) {
   if (cuteVoiceEnabled) {
     speakCute(text, language, {
       naturalPause: extra?.naturalPause ?? true,
-      elevenLabsApiKey: extra?.elevenLabsApiKey,
-      elevenLabsVoiceId: extra?.elevenLabsVoiceId,
-      useServerElevenLabs: extra?.useServerElevenLabs,
       onStart,
       onEnd,
     });
@@ -428,9 +322,6 @@ export function speakZoya(
     pitch,
     volume: 1,
     naturalPause: extra?.naturalPause ?? true,
-    elevenLabsApiKey: extra?.elevenLabsApiKey,
-    elevenLabsVoiceId: extra?.elevenLabsVoiceId,
-    useServerElevenLabs: extra?.useServerElevenLabs,
     onStart,
     onEnd,
   });

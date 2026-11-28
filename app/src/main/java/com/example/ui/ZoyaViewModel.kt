@@ -117,7 +117,8 @@ class ZoyaViewModel(application: Application) : AndroidViewModel(application) {
         _uiState.update { it.copy(wakeWordEnabled = next) }
         persist()
         if (next) {
-            speakText("Hey Zoya wake word ab active hai.")
+            val charName = _uiState.value.assistantName.ifBlank { "Zoya" }
+            speakText("Hey $charName wake word ab active hai.")
         }
     }
 
@@ -189,16 +190,6 @@ class ZoyaViewModel(application: Application) : AndroidViewModel(application) {
 
     fun setNaturalPauseEnabled(enabled: Boolean) {
         _uiState.update { it.copy(naturalPauseEnabled = enabled) }
-        persist()
-    }
-
-    fun setElevenLabsSettings(apiKey: String, voiceId: String) {
-        _uiState.update {
-            it.copy(
-                elevenLabsApiKey = apiKey.trim(),
-                elevenLabsVoiceId = voiceId.trim().ifBlank { "21m00Tcm4TlvDq8ikWAM" }
-            )
-        }
         persist()
     }
 
@@ -440,9 +431,7 @@ class ZoyaViewModel(application: Application) : AndroidViewModel(application) {
             rate = s.speechRate,
             pitch = s.speechPitch,
             cuteVoiceEnabled = s.cuteVoiceEnabled,
-            naturalPauseEnabled = s.naturalPauseEnabled,
-            elevenLabsApiKey = s.elevenLabsApiKey,
-            elevenLabsVoiceId = s.elevenLabsVoiceId
+            naturalPauseEnabled = s.naturalPauseEnabled
         )
     }
 
@@ -451,9 +440,7 @@ class ZoyaViewModel(application: Application) : AndroidViewModel(application) {
         hardware.speakCute(
             text = text,
             lang = lang,
-            naturalPauseEnabled = s.naturalPauseEnabled,
-            elevenLabsApiKey = s.elevenLabsApiKey,
-            elevenLabsVoiceId = s.elevenLabsVoiceId
+            naturalPauseEnabled = s.naturalPauseEnabled
         )
     }
 

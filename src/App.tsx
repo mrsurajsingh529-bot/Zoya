@@ -95,8 +95,6 @@ function loadInitialSettings(): ZoyaPersistentSettings {
       userName: migratedUserName,
       assistantName: parsed.assistantName?.trim() || 'Zoya',
       memories: migratedMemories,
-      elevenLabsApiKey: parsed.elevenLabsApiKey ?? '',
-      elevenLabsVoiceId: parsed.elevenLabsVoiceId || '21m00Tcm4TlvDq8ikWAM',
       cuteVoiceEnabled: parsed.cuteVoiceEnabled ?? true,
       naturalPauseEnabled: parsed.naturalPauseEnabled ?? true,
       hardwareState: {
@@ -126,7 +124,6 @@ export default function App() {
   const [lastReply, setLastReply] = useState('');
   const [apiError, setApiError] = useState<string | null>(null);
   const [briefingText, setBriefingText] = useState<string | null>(null);
-  const [serverElevenLabs, setServerElevenLabs] = useState(false);
 
   const [touchGuardArmed, setTouchGuardArmed] = useState(false);
   const [touchGuardAlarm, setTouchGuardAlarm] = useState(false);
@@ -188,15 +185,6 @@ export default function App() {
     setApiError(null);
   };
 
-  useEffect(() => {
-    fetch('/api/health')
-      .then((r) => r.json())
-      .then((d) => {
-        if (d?.elevenLabsConfigured) setServerElevenLabs(true);
-      })
-      .catch(() => {});
-  }, []);
-
   const speak = (text: string) => {
     speakZoya(
       text,
@@ -208,9 +196,6 @@ export default function App() {
       settings.cuteVoiceEnabled ?? true,
       {
         naturalPause: settings.naturalPauseEnabled ?? true,
-        elevenLabsApiKey: settings.elevenLabsApiKey,
-        elevenLabsVoiceId: settings.elevenLabsVoiceId || '21m00Tcm4TlvDq8ikWAM',
-        useServerElevenLabs: serverElevenLabs,
       }
     );
   };
@@ -573,7 +558,7 @@ export default function App() {
             onToggleWakeWord={() => {
               const next = !settings.wakeWordEnabled;
               updateSettings({ wakeWordEnabled: next });
-              if (next) speak('Hey Zoya wake word ab active hai.');
+              if (next) speak(`Hey ${settings.assistantName || 'Zoya'} wake word ab active hai.`);
             }}
             onSendMessage={sendMessage}
             onToggleVoice={toggleVoiceCapture}
@@ -817,9 +802,6 @@ export default function App() {
               const charName = settings.assistantName || 'Zoya';
               speakCute(`Hii ${firstName}, kaise ho aap? Main ${charName} hoon, bilkul real dost ki tarah baat kar rahi hoon.`, 'hindi', {
                 naturalPause: settings.naturalPauseEnabled ?? true,
-                elevenLabsApiKey: settings.elevenLabsApiKey,
-                elevenLabsVoiceId: settings.elevenLabsVoiceId || '21m00Tcm4TlvDq8ikWAM',
-                useServerElevenLabs: serverElevenLabs,
                 onStart: () => setIsSpeaking(true),
                 onEnd: () => setIsSpeaking(false),
               });
@@ -829,9 +811,6 @@ export default function App() {
               const charName = settings.assistantName || 'Zoya';
               speakCute(`Hii ${firstName}, I am ${charName}. How are you? Tell me everything, I am listening carefully.`, 'english', {
                 naturalPause: settings.naturalPauseEnabled ?? true,
-                elevenLabsApiKey: settings.elevenLabsApiKey,
-                elevenLabsVoiceId: settings.elevenLabsVoiceId || '21m00Tcm4TlvDq8ikWAM',
-                useServerElevenLabs: serverElevenLabs,
                 onStart: () => setIsSpeaking(true),
                 onEnd: () => setIsSpeaking(false),
               });

@@ -40,11 +40,9 @@ async function startServer() {
 
   app.get('/api/health', (_req, res) => {
     const key = process.env.GEMINI_API_KEY?.trim();
-    const elKey = process.env.ELEVENLABS_API_KEY?.trim();
     res.json({
       ok: true,
       aiConfigured: Boolean(key && key !== 'MY_GEMINI_API_KEY'),
-      elevenLabsConfigured: Boolean(elKey),
     });
   });
 
@@ -73,108 +71,6 @@ async function startServer() {
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : 'Network error while checking key.';
       return res.status(502).json({ ok: false, error: msg });
-    }
-  });
-
-  app.post('/api/zoya/verify-elevenlabs-key', async (req, res) => {
-    const rawKey = typeof req.body?.apiKey === 'string' ? req.body.apiKey.trim() : '';
-    if (!rawKey) {
-      return res.status(400).json({ ok: false, error: 'No key to check.' });
-    }
-
-    try {
-      const response = await fetch('https://api.elevenlabs.io/v1/user', {
-        method: 'GET',
-        headers: {
-          'xi-api-key': rawKey,
-          Accept: 'application/json',
-        },
-      });
-      if (response.ok) {
-        return res.json({ ok: true, message: 'Working • Connected to ElevenLabs.' });
-      }
-      const errData = (await response.json().catch(() => null)) as
-        | { detail?: { message?: string } | string }
-        | null;
-      const detail =
-        typeof errData?.detail === 'string'
-          ? errData.detail
-          : errData?.detail?.message || `Key rejected (HTTP ${response.status}).`;
-      return res.status(400).json({ ok: false, error: detail });
-    } catch (err: unknown) {
-      const msg = err instanceof Error ? err.message : 'Network error while checking ElevenLabs key.';
-      return res.status(502).json({ ok: false, error: msg });
-    }
-  });
-
-  app.post('/api/zoya/tts', async (req, res) => {
-    const headerKey =
-      typeof req.headers['x-elevenlabs-api-key'] === 'string'
-        ? req.headers['x-elevenlabs-api-key'].trim()
-        : '';
-    const apiKey = headerKey || process.env.ELEVENLABS_API_KEY?.trim() || '';
-    if (!apiKey) {
-      return res.status(503).json({ error: 'ElevenLabs API key not configured.' });
-    }
-
-    const rawText = typeof req.body?.text === 'string' ? req.body.text.trim() : '';
-    if (!rawText) {
-      return res.status(400).json({ error: 'Text is required for speech synthesis.' });
-    }
-    const cleanText = rawText.slice(0, 2000);
-    const requestedVoiceId =
-      typeof req.body?.voiceId === 'string' ? req.body.voiceId.trim() : '21m00Tcm4TlvDq8ikWAM';
-    const safeVoiceId = /^[A-Za-z0-9]{10,40}$/.test(requestedVoiceId)
-      ? requestedVoiceId
-      : '21m00Tcm4TlvDq8ikWAM';
-    const requestedSpeed =
-      typeof req.body?.speed === 'number' && Number.isFinite(req.body.speed)
-        ? Math.max(0.75, Math.min(1.15, req.body.speed))
-        : 0.9;
-
-    // Gentle sentence pause formatting so ElevenLabs breathes naturally between sentences
-    const pacedText = cleanText
-      .replace(/([.!?।])\s+/g, '$1 ... ')
-      .replace(/\n+/g, ' ... ');
-
-    try {
-      const upstream = await fetch(
-        `https://api.elevenlabs.io/v1/text-to-speech/${encodeURIComponent(safeVoiceId)}`,
-        {
-          method: 'POST',
-          headers: {
-            'xi-api-key': apiKey,
-            'Content-Type': 'application/json',
-            Accept: 'audio/mpeg',
-          },
-          body: JSON.stringify({
-            text: pacedText,
-            model_id: 'eleven_multilingual_v2',
-            voice_settings: {
-              stability: 0.42,
-              similarity_boost: 0.82,
-              style: 0.35,
-              use_speaker_boost: true,
-              speed: requestedSpeed,
-            },
-          }),
-        }
-      );
-
-      if (!upstream.ok) {
-        const errBody = await upstream.text().catch(() => '');
-        return res.status(upstream.status >= 400 && upstream.status < 500 ? 400 : 502).json({
-          error: errBody || `ElevenLabs TTS failed (${upstream.status}).`,
-        });
-      }
-
-      const audioBuffer = Buffer.from(await upstream.arrayBuffer());
-      res.setHeader('Content-Type', 'audio/mpeg');
-      res.setHeader('Cache-Control', 'no-store');
-      return res.send(audioBuffer);
-    } catch (err: unknown) {
-      const msg = err instanceof Error ? err.message : 'ElevenLabs TTS request failed.';
-      return res.status(502).json({ error: msg });
     }
   });
 

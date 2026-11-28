@@ -1649,9 +1649,6 @@ fun VoiceSpeedOverlayScreen(
     var pitch by remember(state.cuteVoiceEnabled, state.selectedLanguage, state.speechPitch) {
         mutableFloatStateOf(targetPitch)
     }
-    var elKeyInput by remember(state.elevenLabsApiKey) { mutableStateOf(state.elevenLabsApiKey) }
-    var elVoiceInput by remember(state.elevenLabsVoiceId) { mutableStateOf(state.elevenLabsVoiceId) }
-    var showElKey by remember { mutableStateOf(false) }
 
     val firstName = state.userName.trim().split(Regex("\\s+")).firstOrNull()?.ifBlank { "Suraj" } ?: "Suraj"
 
@@ -1756,65 +1753,6 @@ fun VoiceSpeedOverlayScreen(
                         ) {
                             Text("Test English Natural", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
                         }
-                    }
-                }
-            }
-
-            ZoyaCardSurface(theme = theme) {
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Text(
-                        "Voice - ElevenLabs key (optional)",
-                        color = Color.White,
-                        fontWeight = FontWeight.Bold,
-                        fontSize = 15.sp
-                    )
-                    Text(
-                        "Ultra-realistic human AI voice · falls back to Android Hindi Female voice",
-                        color = Color.White.copy(alpha = 0.65f),
-                        fontSize = 12.sp
-                    )
-                    OutlinedTextField(
-                        value = elKeyInput,
-                        onValueChange = { elKeyInput = it },
-                        placeholder = { Text("Paste your ElevenLabs API key", color = Color.White.copy(alpha = 0.45f)) },
-                        singleLine = true,
-                        visualTransformation = if (showElKey) VisualTransformation.None else PasswordVisualTransformation(),
-                        trailingIcon = {
-                            IconButton(onClick = { showElKey = !showElKey }) {
-                                Icon(
-                                    imageVector = if (showElKey) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility,
-                                    contentDescription = "Toggle ElevenLabs key visibility",
-                                    tint = Color.White.copy(alpha = 0.7f)
-                                )
-                            }
-                        },
-                        colors = OutlinedTextFieldDefaults.colors(
-                            focusedTextColor = Color.White,
-                            unfocusedTextColor = Color.White,
-                            focusedBorderColor = theme.accent,
-                            unfocusedBorderColor = theme.surfaceBorder
-                        ),
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                    OutlinedTextField(
-                        value = elVoiceInput,
-                        onValueChange = { elVoiceInput = it },
-                        label = { Text("ElevenLabs Voice ID", color = Color.White.copy(alpha = 0.65f)) },
-                        singleLine = true,
-                        colors = OutlinedTextFieldDefaults.colors(
-                            focusedTextColor = Color.White,
-                            unfocusedTextColor = Color.White,
-                            focusedBorderColor = theme.accent,
-                            unfocusedBorderColor = theme.surfaceBorder
-                        ),
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                    Button(
-                        onClick = { viewModel.setElevenLabsSettings(elKeyInput, elVoiceInput) },
-                        colors = ButtonDefaults.buttonColors(containerColor = theme.accent),
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Text("Save ElevenLabs key", color = Color.White, fontWeight = FontWeight.Bold)
                     }
                 }
             }

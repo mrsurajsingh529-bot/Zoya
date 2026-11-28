@@ -169,8 +169,6 @@ export const DEFAULT_PERSISTENT_STATE: ZoyaPersistentSettings = {
   fastMode: true,
   selectedModel: 'gemini-4-hydrogen',
   geminiApiKey: '',
-  elevenLabsApiKey: '',
-  elevenLabsVoiceId: '21m00Tcm4TlvDq8ikWAM',
   cuteVoiceEnabled: true,
   naturalPauseEnabled: true,
   speechRate: 0.88,

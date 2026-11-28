@@ -27,8 +27,6 @@ class ZoyaPreferences(private val context: Context) {
         val FAST_MODE = booleanPreferencesKey("fast_mode")
         val MODEL = stringPreferencesKey("model")
         val GEMINI_API_KEY = stringPreferencesKey("gemini_api_key")
-        val ELEVENLABS_API_KEY = stringPreferencesKey("elevenlabs_api_key")
-        val ELEVENLABS_VOICE_ID = stringPreferencesKey("elevenlabs_voice_id")
         val CUTE_VOICE = booleanPreferencesKey("cute_voice")
         val NATURAL_PAUSE = booleanPreferencesKey("natural_pause")
         val SPEECH_RATE = floatPreferencesKey("speech_rate")
@@ -68,8 +66,6 @@ class ZoyaPreferences(private val context: Context) {
             fastMode = prefs[Keys.FAST_MODE] ?: true,
             selectedModel = prefs[Keys.MODEL] ?: "gemini-4-hydrogen",
             geminiApiKey = prefs[Keys.GEMINI_API_KEY] ?: "",
-            elevenLabsApiKey = prefs[Keys.ELEVENLABS_API_KEY] ?: "",
-            elevenLabsVoiceId = prefs[Keys.ELEVENLABS_VOICE_ID] ?: "21m00Tcm4TlvDq8ikWAM",
             cuteVoiceEnabled = prefs[Keys.CUTE_VOICE] ?: true,
             naturalPauseEnabled = prefs[Keys.NATURAL_PAUSE] ?: true,
             speechRate = prefs[Keys.SPEECH_RATE] ?: 0.88f,
@@ -110,8 +106,6 @@ class ZoyaPreferences(private val context: Context) {
             prefs[Keys.FAST_MODE] = state.fastMode
             prefs[Keys.MODEL] = state.selectedModel
             prefs[Keys.GEMINI_API_KEY] = state.geminiApiKey
-            prefs[Keys.ELEVENLABS_API_KEY] = state.elevenLabsApiKey
-            prefs[Keys.ELEVENLABS_VOICE_ID] = state.elevenLabsVoiceId
             prefs[Keys.CUTE_VOICE] = state.cuteVoiceEnabled
             prefs[Keys.NATURAL_PAUSE] = state.naturalPauseEnabled
             prefs[Keys.SPEECH_RATE] = state.speechRate

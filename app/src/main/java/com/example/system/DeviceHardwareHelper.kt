@@ -16,7 +16,6 @@ import android.media.AudioAttributes
 import android.media.AudioFormat
 import android.media.AudioManager
 import android.media.AudioTrack
-import android.media.MediaPlayer
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -40,11 +39,6 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
-import org.json.JSONObject
-import java.io.File
-import java.net.HttpURLConnection
-import java.net.URL
 import java.util.Locale
 import kotlin.math.abs
 import kotlin.math.sin
@@ -55,8 +49,6 @@ class DeviceHardwareHelper(private val context: Context) {
     private var tts: TextToSpeech? = null
     private var ttsReady = false
     private var speakingCallback: ((Boolean) -> Unit)? = null
-    private var mediaPlayer: MediaPlayer? = null
-    private var ttsJob: Job? = null
     private var speechRecognizer: SpeechRecognizer? = null
     private var sirenJob: Job? = null
     private var sensorListener: SensorEventListener? = null
@@ -145,94 +137,13 @@ class DeviceHardwareHelper(private val context: Context) {
             .filter { it.isNotBlank() }
     }
 
-    private suspend fun trySpeakElevenLabs(
-        text: String,
-        apiKey: String,
-        voiceId: String,
-        speed: Float
-    ): Boolean {
-        val safeKey = apiKey.trim()
-        if (safeKey.isEmpty()) return false
-        val safeVoiceId = if (Regex("^[A-Za-z0-9]{10,40}$").matches(voiceId.trim())) {
-            voiceId.trim()
-        } else {
-            "21m00Tcm4TlvDq8ikWAM"
-        }
-        val pacedText = sanitizeForSpeech(text).replace(Regex("([.!?।])\\s+"), "$1 ... ")
-        if (pacedText.isBlank()) return false
-
-        return withContext(Dispatchers.IO) {
-            runCatching {
-                val url = URL("https://api.elevenlabs.io/v1/text-to-speech/$safeVoiceId")
-                val conn = (url.openConnection() as HttpURLConnection).apply {
-                    requestMethod = "POST"
-                    connectTimeout = 10000
-                    readTimeout = 20000
-                    doOutput = true
-                    setRequestProperty("xi-api-key", safeKey)
-                    setRequestProperty("Content-Type", "application/json")
-                    setRequestProperty("Accept", "audio/mpeg")
-                }
-
-                val payload = JSONObject().apply {
-                    put("text", pacedText)
-                    put("model_id", "eleven_multilingual_v2")
-                    put("voice_settings", JSONObject().apply {
-                        put("stability", 0.42)
-                        put("similarity_boost", 0.82)
-                        put("style", 0.35)
-                        put("use_speaker_boost", true)
-                        put("speed", speed.coerceIn(0.75f, 1.15f).toDouble())
-                    })
-                }.toString()
-
-                conn.outputStream.use { it.write(payload.toByteArray(Charsets.UTF_8)) }
-                if (conn.responseCode !in 200..299) return@runCatching false
-
-                val audioBytes = conn.inputStream.use { it.readBytes() }
-                if (audioBytes.size < 200) return@runCatching false
-
-                val tempFile = File(context.cacheDir, "zoya_tts_${System.currentTimeMillis()}.mp3")
-                tempFile.writeBytes(audioBytes)
-
-                withContext(Dispatchers.Main) {
-                    mediaPlayer?.release()
-                    mediaPlayer = MediaPlayer().apply {
-                        setDataSource(tempFile.absolutePath)
-                        setOnPreparedListener { mp ->
-                            speakingCallback?.invoke(true)
-                            mp.start()
-                        }
-                        setOnCompletionListener { mp ->
-                            speakingCallback?.invoke(false)
-                            mp.release()
-                            if (mediaPlayer === mp) mediaPlayer = null
-                            tempFile.delete()
-                        }
-                        setOnErrorListener { mp, _, _ ->
-                            speakingCallback?.invoke(false)
-                            mp.release()
-                            if (mediaPlayer === mp) mediaPlayer = null
-                            tempFile.delete()
-                            true
-                        }
-                        prepareAsync()
-                    }
-                }
-                true
-            }.getOrDefault(false)
-        }
-    }
-
     fun speak(
         text: String,
         language: TalkLanguage,
         rate: Float,
         pitch: Float,
         cuteVoiceEnabled: Boolean = true,
-        naturalPauseEnabled: Boolean = true,
-        elevenLabsApiKey: String = "",
-        elevenLabsVoiceId: String = "21m00Tcm4TlvDq8ikWAM"
+        naturalPauseEnabled: Boolean = true
     ) {
         if (text.isBlank()) return
         stopSpeaking()
@@ -246,16 +157,6 @@ class DeviceHardwareHelper(private val context: Context) {
             if (language == TalkLanguage.HINDI || language == TalkLanguage.URDU) 1.06f else 1.10f
         } else {
             pitch
-        }
-
-        if (elevenLabsApiKey.isNotBlank()) {
-            ttsJob = CoroutineScope(Dispatchers.Main).launch {
-                val played = trySpeakElevenLabs(text, elevenLabsApiKey, elevenLabsVoiceId, effectiveRate)
-                if (!played && isActive) {
-                    speakLocalTts(text, language, effectiveRate, effectivePitch, naturalPauseEnabled)
-                }
-            }
-            return
         }
 
         speakLocalTts(text, language, effectiveRate, effectivePitch, naturalPauseEnabled)
@@ -301,9 +202,7 @@ class DeviceHardwareHelper(private val context: Context) {
     fun speakCute(
         text: String,
         lang: String,
-        naturalPauseEnabled: Boolean = true,
-        elevenLabsApiKey: String = "",
-        elevenLabsVoiceId: String = "21m00Tcm4TlvDq8ikWAM"
+        naturalPauseEnabled: Boolean = true
     ) {
         val talkLang = when (lang.lowercase(Locale.ROOT)) {
             "hindi" -> TalkLanguage.HINDI
@@ -318,20 +217,11 @@ class DeviceHardwareHelper(private val context: Context) {
             rate = rate,
             pitch = pitch,
             cuteVoiceEnabled = true,
-            naturalPauseEnabled = naturalPauseEnabled,
-            elevenLabsApiKey = elevenLabsApiKey,
-            elevenLabsVoiceId = elevenLabsVoiceId
+            naturalPauseEnabled = naturalPauseEnabled
         )
     }
 
     fun stopSpeaking() {
-        ttsJob?.cancel()
-        ttsJob = null
-        runCatching {
-            mediaPlayer?.stop()
-            mediaPlayer?.release()
-        }
-        mediaPlayer = null
         tts?.stop()
         speakingCallback?.invoke(false)
     }

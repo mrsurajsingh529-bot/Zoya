@@ -124,8 +124,6 @@ export interface ZoyaPersistentSettings {
   fastMode: boolean;
   selectedModel: string;
   geminiApiKey: string;
-  elevenLabsApiKey: string;
-  elevenLabsVoiceId: string;
   cuteVoiceEnabled: boolean;
   naturalPauseEnabled: boolean;
   speechRate: number;
