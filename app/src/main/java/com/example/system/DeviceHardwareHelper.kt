@@ -1,0 +1,405 @@
+package com.example.system
+
+import android.Manifest
+import android.app.Activity
+import android.app.AlarmManager
+import android.content.ComponentName
+import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.hardware.Sensor
+import android.hardware.SensorEvent
+import android.hardware.SensorEventListener
+import android.hardware.SensorManager
+import android.hardware.camera2.CameraManager
+import android.media.AudioAttributes
+import android.media.AudioFormat
+import android.media.AudioManager
+import android.media.AudioTrack
+import android.net.Uri
+import android.os.Build
+import android.os.Bundle
+import android.os.PowerManager
+import android.os.VibrationEffect
+import android.os.Vibrator
+import android.os.VibratorManager
+import android.provider.Settings
+import android.speech.RecognitionListener
+import android.speech.RecognizerIntent
+import android.speech.SpeechRecognizer
+import android.speech.tts.TextToSpeech
+import android.speech.tts.UtteranceProgressListener
+import androidx.core.app.NotificationManagerCompat
+import androidx.core.content.ContextCompat
+import com.example.data.TalkLanguage
+import com.example.data.ZoyaCatalogs
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import java.util.Locale
+import kotlin.math.abs
+import kotlin.math.sin
+import kotlin.math.sqrt
+
+class DeviceHardwareHelper(private val context: Context) {
+
+    private var tts: TextToSpeech? = null
+    private var ttsReady = false
+    private var speechRecognizer: SpeechRecognizer? = null
+    private var sirenJob: Job? = null
+    private var sensorListener: SensorEventListener? = null
+
+    private val cameraManager = context.getSystemService(Context.CAMERA_SERVICE) as? CameraManager
+    private val audioManager = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+    private val sensorManager = context.getSystemService(Context.SENSOR_SERVICE) as? SensorManager
+
+    fun initTts(onSpeakingChanged: (Boolean) -> Unit) {
+        if (tts != null) return
+        tts = TextToSpeech(context.applicationContext) { status ->
+            ttsReady = status == TextToSpeech.SUCCESS
+            tts?.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
+                override fun onStart(utteranceId: String?) = onSpeakingChanged(true)
+                override fun onDone(utteranceId: String?) = onSpeakingChanged(false)
+                @Deprecated("Deprecated in Java")
+                override fun onError(utteranceId: String?) = onSpeakingChanged(false)
+            })
+        }
+    }
+
+    fun speak(text: String, language: TalkLanguage, rate: Float, pitch: Float) {
+        if (!ttsReady || text.isBlank()) return
+        val locale = Locale.forLanguageTag(language.localeTag)
+        val res = tts?.setLanguage(locale)
+        if (res == TextToSpeech.LANG_MISSING_DATA || res == TextToSpeech.LANG_NOT_SUPPORTED) {
+            tts?.setLanguage(Locale.US)
+        }
+        tts?.setSpeechRate(rate.coerceIn(0.6f, 1.8f))
+        tts?.setPitch(pitch.coerceIn(0.7f, 1.5f))
+        tts?.speak(text, TextToSpeech.QUEUE_FLUSH, null, "zoya_${System.currentTimeMillis()}")
+    }
+
+    fun stopSpeaking() {
+        tts?.stop()
+    }
+
+    fun startListening(
+        language: TalkLanguage,
+        onPartial: (String) -> Unit,
+        onResult: (String) -> Unit,
+        onError: (String) -> Unit
+    ) {
+        if (!SpeechRecognizer.isRecognitionAvailable(context)) {
+            onError("Speech recognition service unavailable on this device.")
+            return
+        }
+        stopListening()
+        val recognizer = SpeechRecognizer.createSpeechRecognizer(context)
+        speechRecognizer = recognizer
+        recognizer.setRecognitionListener(object : RecognitionListener {
+            override fun onReadyForSpeech(params: Bundle?) {}
+            override fun onBeginningOfSpeech() {}
+            override fun onRmsChanged(rmsdB: Float) {}
+            override fun onBufferReceived(buffer: ByteArray?) {}
+            override fun onEndOfSpeech() {}
+            override fun onError(error: Int) {
+                val msg = when (error) {
+                    SpeechRecognizer.ERROR_NO_MATCH -> "Kuch sunai nahi diya, dobara bolein."
+                    SpeechRecognizer.ERROR_AUDIO -> "Microphone audio error."
+                    SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS -> "Microphone permission required."
+                    else -> "Voice capture stopped ($error)."
+                }
+                onError(msg)
+            }
+
+            override fun onResults(results: Bundle?) {
+                val spoken = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull().orEmpty()
+                if (spoken.isNotBlank()) onResult(spoken) else onError("Kuch samajh nahi aaya.")
+            }
+
+            override fun onPartialResults(partialResults: Bundle?) {
+                val partial = partialResults?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull().orEmpty()
+                if (partial.isNotBlank()) onPartial(partial)
+            }
+
+            override fun onEvent(eventType: Int, params: Bundle?) {}
+        })
+
+        val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+            putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+            putExtra(RecognizerIntent.EXTRA_LANGUAGE, language.localeTag)
+            putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
+        }
+        recognizer.startListening(intent)
+    }
+
+    fun stopListening() {
+        runCatching {
+            speechRecognizer?.stopListening()
+            speechRecognizer?.destroy()
+        }
+        speechRecognizer = null
+    }
+
+    fun setTorch(enabled: Boolean): Boolean {
+        return try {
+            val camId = cameraManager?.cameraIdList?.firstOrNull { id ->
+                cameraManager.getCameraCharacteristics(id)
+                    .get(android.hardware.camera2.CameraCharacteristics.FLASH_INFO_AVAILABLE) == true
+            }
+            if (camId != null) {
+                cameraManager?.setTorchMode(camId, enabled)
+                true
+            } else false
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    fun setBrightness(activity: Activity?, level: Float) {
+        val clamped = level.coerceIn(0.05f, 1.0f)
+        activity?.window?.let { win ->
+            val lp = win.attributes
+            lp.screenBrightness = clamped
+            win.attributes = lp
+        }
+        if (Settings.System.canWrite(context)) {
+            runCatching {
+                Settings.System.putInt(
+                    context.contentResolver,
+                    Settings.System.SCREEN_BRIGHTNESS,
+                    (clamped * 255).toInt()
+                )
+            }
+        }
+    }
+
+    fun setRingerSound(on: Boolean) {
+        runCatching {
+            if (on) {
+                audioManager?.adjustStreamVolume(AudioManager.STREAM_MUSIC, AudioManager.ADJUST_UNMUTE, 0)
+            } else {
+                audioManager?.adjustStreamVolume(AudioManager.STREAM_MUSIC, AudioManager.ADJUST_MUTE, 0)
+            }
+        }
+    }
+
+    fun openWifiSettings() {
+        val intent = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            Intent(Settings.Panel.ACTION_WIFI)
+        } else {
+            Intent(Settings.ACTION_WIFI_SETTINGS)
+        }.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        runCatching { context.startActivity(intent) }
+    }
+
+    fun openBluetoothSettings() {
+        val intent = Intent(Settings.ACTION_BLUETOOTH_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        runCatching { context.startActivity(intent) }
+    }
+
+    fun openWhatsAppMessage(message: String) {
+        val encoded = Uri.encode(message)
+        val waIntent = Intent(Intent.ACTION_VIEW, Uri.parse("https://wa.me/?text=$encoded")).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        runCatching { context.startActivity(waIntent) }
+    }
+
+    fun openDialer(contactOrNumber: String) {
+        val intent = Intent(Intent.ACTION_DIAL, Uri.parse("tel:${Uri.encode(contactOrNumber)}")).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        runCatching { context.startActivity(intent) }
+    }
+
+    fun openExternalUrl(url: String) {
+        val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url)).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        runCatching { context.startActivity(intent) }
+    }
+
+    fun armTouchGuard(onIntruderDetected: (Float) -> Unit) {
+        disarmTouchGuard()
+        val accel = sensorManager?.getDefaultSensor(Sensor.TYPE_ACCELEROMETER) ?: return
+        var lastMag = 9.81f
+        var warmUpSamples = 0
+        val listener = object : SensorEventListener {
+            override fun onSensorChanged(event: SensorEvent) {
+                val x = event.values[0]
+                val y = event.values[1]
+                val z = event.values[2]
+                val mag = sqrt(x * x + y * y + z * z)
+                warmUpSamples++
+                if (warmUpSamples > 6) {
+                    val delta = abs(mag - lastMag)
+                    if (delta > 3.2f) {
+                        onIntruderDetected(delta)
+                    }
+                }
+                lastMag = mag
+            }
+
+            override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) {}
+        }
+        sensorListener = listener
+        sensorManager.registerListener(listener, accel, SensorManager.SENSOR_DELAY_NORMAL)
+    }
+
+    fun disarmTouchGuard() {
+        sensorListener?.let { sensorManager?.unregisterListener(it) }
+        sensorListener = null
+        stopSiren()
+    }
+
+    fun startSiren(scope: CoroutineScope) {
+        stopSiren()
+        vibratePulse()
+        sirenJob = scope.launch(Dispatchers.Default) {
+            val sampleRate = 22050
+            val bufSamples = sampleRate / 10
+            val buffer = ShortArray(bufSamples)
+            val track = AudioTrack.Builder()
+                .setAudioAttributes(
+                    AudioAttributes.Builder()
+                        .setUsage(AudioAttributes.USAGE_ALARM)
+                        .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+                        .build()
+                )
+                .setAudioFormat(
+                    AudioFormat.Builder()
+                        .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
+                        .setSampleRate(sampleRate)
+                        .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
+                        .build()
+                )
+                .setBufferSizeInBytes(bufSamples * 2)
+                .setTransferMode(AudioTrack.MODE_STREAM)
+                .build()
+
+            runCatching { track.play() }
+            var phase = 0.0
+            var tick = 0
+            while (isActive) {
+                val freq = if ((tick / 4) % 2 == 0) 980.0 else 1380.0
+                for (i in buffer.indices) {
+                    buffer[i] = (sin(phase) * Short.MAX_VALUE * 0.55).toInt().toShort()
+                    phase += 2.0 * Math.PI * freq / sampleRate
+                }
+                runCatching { track.write(buffer, 0, buffer.size) }
+                tick++
+                delay(60)
+            }
+            runCatching {
+                track.stop()
+                track.release()
+            }
+        }
+    }
+
+    fun stopSiren() {
+        sirenJob?.cancel()
+        sirenJob = null
+    }
+
+    private fun vibratePulse() {
+        runCatching {
+            val vibrator = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                val vm = context.getSystemService(Context.VIBRATOR_MANAGER_SERVICE) as VibratorManager
+                vm.defaultVibrator
+            } else {
+                @Suppress("DEPRECATION")
+                context.getSystemService(Context.VIBRATOR_SERVICE) as Vibrator
+            }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                vibrator.vibrate(VibrationEffect.createOneShot(450, VibrationEffect.DEFAULT_AMPLITUDE))
+            } else {
+                @Suppress("DEPRECATION")
+                vibrator.vibrate(450)
+            }
+        }
+    }
+
+    fun checkAllPermissions(): Map<String, Boolean> {
+        val result = mutableMapOf<String, Boolean>()
+        ZoyaCatalogs.permissions.forEach { spec ->
+            val granted = when {
+                spec.manifestPermissions.isNotEmpty() -> spec.manifestPermissions.all { perm ->
+                    ContextCompat.checkSelfPermission(context, perm) == PackageManager.PERMISSION_GRANTED
+                }
+                spec.specialKind == "overlay" -> Settings.canDrawOverlays(context)
+                spec.specialKind == "write_settings" -> Settings.System.canWrite(context)
+                spec.specialKind == "battery" -> {
+                    val pm = context.getSystemService(Context.POWER_SERVICE) as? PowerManager
+                    pm?.isIgnoringBatteryOptimizations(context.packageName) ?: false
+                }
+                spec.specialKind == "alarms" -> {
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                        val am = context.getSystemService(Context.ALARM_SERVICE) as? AlarmManager
+                        am?.canScheduleExactAlarms() ?: true
+                    } else true
+                }
+                spec.specialKind == "notification_listener" -> {
+                    NotificationManagerCompat.getEnabledListenerPackages(context).contains(context.packageName)
+                }
+                spec.specialKind == "accessibility" -> isAccessibilityEnabled()
+                spec.specialKind == "full_screen_intent" -> true
+                else -> true
+            }
+            result[spec.id] = granted
+        }
+        return result
+    }
+
+    private fun isAccessibilityEnabled(): Boolean {
+        val enabled = Settings.Secure.getString(
+            context.contentResolver,
+            Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES
+        ).orEmpty()
+        return enabled.contains(context.packageName)
+    }
+
+    fun openSpecialPermissionSettings(specialKind: String) {
+        val intent = when (specialKind) {
+            "accessibility" -> Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)
+            "notification_listener" -> Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)
+            "overlay" -> Intent(
+                Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                Uri.parse("package:${context.packageName}")
+            )
+            "battery" -> Intent(
+                Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
+                Uri.parse("package:${context.packageName}")
+            )
+            "alarms" -> if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                Intent(Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM)
+            } else {
+                Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:${context.packageName}"))
+            }
+            "write_settings" -> Intent(
+                Settings.ACTION_MANAGE_WRITE_SETTINGS,
+                Uri.parse("package:${context.packageName}")
+            )
+            "full_screen_intent" -> Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).apply {
+                putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)
+            }
+            else -> Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:${context.packageName}"))
+        }.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+
+        runCatching { context.startActivity(intent) }.onFailure {
+            val fallback = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:${context.packageName}"))
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            runCatching { context.startActivity(fallback) }
+        }
+    }
+
+    fun release() {
+        disarmTouchGuard()
+        stopListening()
+        tts?.shutdown()
+        tts = null
+    }
+}

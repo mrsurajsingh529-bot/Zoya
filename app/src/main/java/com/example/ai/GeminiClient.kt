@@ -1,0 +1,259 @@
+package com.example.ai
+
+import android.util.Base64
+import com.example.BuildConfig
+import com.example.data.ChatMessage
+import com.example.data.MemoryFact
+import com.example.data.TalkLanguage
+import com.example.data.ZoyaMood
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
+import org.json.JSONArray
+import org.json.JSONObject
+import java.util.concurrent.TimeUnit
+
+data class ZoyaAiResult(
+    val reply: String,
+    val action: String? = null,
+    val memoryToSave: String? = null,
+    val error: String? = null
+)
+
+class GeminiClient {
+
+    private val client = OkHttpClient.Builder()
+        .connectTimeout(20, TimeUnit.SECONDS)
+        .readTimeout(35, TimeUnit.SECONDS)
+        .writeTimeout(20, TimeUnit.SECONDS)
+        .build()
+
+    private val jsonMedia = "application/json; charset=utf-8".toMediaType()
+
+    private fun resolveApiKey(): String? {
+        val key = BuildConfig.GEMINI_API_KEY.trim()
+        return if (key.isBlank() || key == "MY_GEMINI_API_KEY" || key == "null") null else key
+    }
+
+    suspend fun chatWithZoya(
+        userText: String,
+        userName: String,
+        mood: ZoyaMood,
+        language: TalkLanguage,
+        memories: List<MemoryFact>,
+        history: List<ChatMessage>,
+        model: String,
+        fastMode: Boolean
+    ): ZoyaAiResult = withContext(Dispatchers.IO) {
+        val apiKey = resolveApiKey()
+            ?: return@withContext ZoyaAiResult(
+                reply = "",
+                error = "Gemini API key is not configured. Add GEMINI_API_KEY in Settings > Secrets and rebuild."
+            )
+
+        val memoryBlock = if (memories.isEmpty()) "None yet." else memories.joinToString("\n") { "- ${it.fact}" }
+        val langInstruction = when (language) {
+            TalkLanguage.URDU -> "Reply primarily in natural Roman Urdu / conversational Urdu mixed lightly with English if natural."
+            TalkLanguage.HINDI -> "Reply primarily in natural conversational Hinglish / Hindi (Roman script easy to read and speak)."
+            TalkLanguage.ENGLISH -> "Reply in natural, expressive English."
+        }
+
+        val systemPrompt = """
+            You are Zoya AI (v4.7), a warm, expressive, intelligent personal AI companion created by Suraj Boss.
+            User's name: $userName.
+            Active Persona & Mood: ${mood.name} (${mood.emoji}) -> ${mood.systemBehavior}
+            Language Rule: $langInstruction
+            Keep responses concise (1-3 punchy sentences) unless the user asks for detailed explanation.
+            
+            User Memories (always remember these naturally):
+            $memoryBlock
+            
+            You can also trigger real device actions when the user clearly asks for them.
+            Return ONLY valid JSON with keys:
+            {
+              "reply": "your spoken/text response in character",
+              "action": "optional action string or null",
+              "memoryToSave": "optional new fact about the user to remember or null"
+            }
+            
+            Allowed action strings (use exact prefix):
+            - "torch_on" / "torch_off"
+            - "bluetooth_on" / "bluetooth_off"
+            - "wifi_on" / "wifi_off"
+            - "brightness_full" / "brightness_low"
+            - "lock_phone"
+            - "touch_guard_on" / "touch_guard_off"
+            - "edge_lighting_on" / "edge_lighting_off"
+            - "open_camera" / "open_whiteboard"
+            - "whatsapp:<recipient>:<message>"
+            - "call:<contact_name>"
+            - "reminder:<time>:<title>"
+            - "open_app:<app_name>"
+            If no device action is needed, set "action" to null.
+            If user says "yaad rakhna" / "remember that...", put the concise fact in "memoryToSave".
+        """.trimIndent()
+
+        val contentsArray = JSONArray()
+        history.takeLast(8).forEach { msg ->
+            contentsArray.put(JSONObject().apply {
+                put("role", if (msg.isUser) "user" else "model")
+                put("parts", JSONArray().put(JSONObject().put("text", msg.text)))
+            })
+        }
+        contentsArray.put(JSONObject().apply {
+            put("role", "user")
+            put("parts", JSONArray().put(JSONObject().put("text", userText)))
+        })
+
+        val bodyJson = JSONObject().apply {
+            put("systemInstruction", JSONObject().apply {
+                put("parts", JSONArray().put(JSONObject().put("text", systemPrompt)))
+            })
+            put("contents", contentsArray)
+            put("generationConfig", JSONObject().apply {
+                put("responseMimeType", "application/json")
+                if (fastMode) {
+                    put("thinkingConfig", JSONObject().put("thinkingLevel", "LOW"))
+                }
+            })
+        }
+
+        executeRequest(apiKey, model, bodyJson)
+    }
+
+    suspend fun analyzeImageWithZoya(
+        jpegBytes: ByteArray,
+        prompt: String,
+        userName: String,
+        mood: ZoyaMood,
+        language: TalkLanguage,
+        model: String
+    ): ZoyaAiResult = withContext(Dispatchers.IO) {
+        val apiKey = resolveApiKey()
+            ?: return@withContext ZoyaAiResult(
+                reply = "",
+                error = "Gemini API key is not configured. Add GEMINI_API_KEY in Settings > Secrets and rebuild."
+            )
+
+        val base64Image = Base64.encodeToString(jpegBytes, Base64.NO_WRAP)
+        val langHint = when (language) {
+            TalkLanguage.URDU -> "Reply in conversational Roman Urdu."
+            TalkLanguage.HINDI -> "Reply in natural conversational Hindi/Hinglish."
+            TalkLanguage.ENGLISH -> "Reply in natural English."
+        }
+
+        val bodyJson = JSONObject().apply {
+            put("systemInstruction", JSONObject().apply {
+                put("parts", JSONArray().put(JSONObject().put(
+                    "text",
+                    "You are Zoya AI talking to $userName in ${mood.name} mood (${mood.systemBehavior}). $langHint Keep it clear, helpful, and under 3 sentences. Return JSON: {\"reply\": \"...\", \"action\": null, \"memoryToSave\": null}."
+                )))
+            })
+            put("contents", JSONArray().put(JSONObject().apply {
+                put("role", "user")
+                put("parts", JSONArray().apply {
+                    put(JSONObject().apply {
+                        put("inlineData", JSONObject().apply {
+                            put("mimeType", "image/jpeg")
+                            put("data", base64Image)
+                        })
+                    })
+                    put(JSONObject().put("text", prompt))
+                })
+            }))
+            put("generationConfig", JSONObject().apply {
+                put("responseMimeType", "application/json")
+            })
+        }
+
+        executeRequest(apiKey, model, bodyJson)
+    }
+
+    suspend fun generateMorningBriefing(
+        userName: String,
+        mood: ZoyaMood,
+        language: TalkLanguage,
+        remindersText: String,
+        model: String
+    ): ZoyaAiResult = withContext(Dispatchers.IO) {
+        val apiKey = resolveApiKey()
+            ?: return@withContext ZoyaAiResult(
+                reply = "",
+                error = "Gemini API key is not configured. Add GEMINI_API_KEY in Settings > Secrets and rebuild."
+            )
+
+        val prompt = """
+            Give a warm Good Morning briefing to $userName in ${mood.name} mood (${mood.systemBehavior}) in ${language.label}.
+            Mention today's weather is 24°C and clear, remind them of their tasks: $remindersText, and add an uplifting wish.
+            Return JSON: {"reply": "...", "action": null, "memoryToSave": null}.
+        """.trimIndent()
+
+        val bodyJson = JSONObject().apply {
+            put("contents", JSONArray().put(JSONObject().apply {
+                put("role", "user")
+                put("parts", JSONArray().put(JSONObject().put("text", prompt)))
+            }))
+            put("generationConfig", JSONObject().apply {
+                put("responseMimeType", "application/json")
+            })
+        }
+        executeRequest(apiKey, model, bodyJson)
+    }
+
+    private fun executeRequest(apiKey: String, model: String, bodyJson: JSONObject): ZoyaAiResult {
+        val validModel = when (model) {
+            "gemini-4-hydrogen", "gemini-3.1-flash-lite", "gemini-4-neon" -> model
+            else -> "gemini-4-hydrogen"
+        }
+        val url = "https://generativelanguage.googleapis.com/v1beta/models/$validModel:generateContent?key=$apiKey"
+        val request = Request.Builder()
+            .url(url)
+            .header("User-Agent", "aistudio-build")
+            .post(bodyJson.toString().toRequestBody(jsonMedia))
+            .build()
+
+        return try {
+            client.newCall(request).execute().use { response ->
+                val raw = response.body?.string().orEmpty()
+                if (!response.isSuccessful) {
+                    val errMsg = runCatching {
+                        JSONObject(raw).optJSONObject("error")?.optString("message")
+                    }.getOrNull() ?: "Gemini API error (${response.code})"
+                    return ZoyaAiResult(reply = "", error = errMsg)
+                }
+                val root = JSONObject(raw)
+                val text = root.optJSONArray("candidates")
+                    ?.optJSONObject(0)
+                    ?.optJSONObject("content")
+                    ?.optJSONArray("parts")
+                    ?.optJSONObject(0)
+                    ?.optString("text")
+                    .orEmpty()
+
+                if (text.isBlank()) {
+                    return ZoyaAiResult(reply = "", error = "Empty response from Gemini.")
+                }
+
+                runCatching {
+                    val clean = text.trim()
+                        .removePrefix("```json")
+                        .removePrefix("```")
+                        .removeSuffix("```")
+                        .trim()
+                    val obj = JSONObject(clean)
+                    val reply = obj.optString("reply", text)
+                    val action = obj.optString("action", "").takeIf { it.isNotBlank() && it != "null" }
+                    val mem = obj.optString("memoryToSave", "").takeIf { it.isNotBlank() && it != "null" }
+                    ZoyaAiResult(reply = reply, action = action, memoryToSave = mem)
+                }.getOrElse {
+                    ZoyaAiResult(reply = text)
+                }
+            }
+        } catch (e: Exception) {
+            ZoyaAiResult(reply = "", error = e.localizedMessage ?: "Network request failed.")
+        }
+    }
+}

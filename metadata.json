@@ -1,0 +1,11 @@
+{
+  "name": "Zoya AI",
+  "description": "Multilingual AI companion and voice assistant with 27 persona moods, 32 themes, 6 avatars, Edge Lighting Studio, Touch Guard anti-theft, Call Assistant, Live Camera, Whiteboard, and persistent memory.",
+  "requestFramePermissions": [
+    "camera",
+    "microphone"
+  ],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}
