@@ -332,7 +332,7 @@ fun ChatHistoryScreen(
                                 )
                                 Spacer(modifier = Modifier.height(4.dp))
                                 Text(
-                                    text = "${if (msg.isUser) state.userName else "Zoya (${msg.moodName})"} · ${fmt.format(Date(msg.timestamp))}",
+                                    text = "${if (msg.isUser) state.userName else "${state.assistantName.ifBlank { "Zoya" }} (${msg.moodName})"} · ${fmt.format(Date(msg.timestamp))}",
                                     color = Color.White.copy(alpha = 0.6f),
                                     fontSize = 10.sp
                                 )

@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   AlarmClock,
   AlertTriangle,
@@ -10,11 +10,16 @@ import {
   Brain,
   Camera,
   CheckCircle2,
+  ChevronDown,
   ChevronRight,
   Contact,
   Cpu,
+  ExternalLink,
+  Eye,
+  EyeOff,
   Heart,
   Layers,
+  Loader2,
   Lock,
   MessageSquare,
   Mic,
@@ -32,6 +37,7 @@ import {
   Trash2,
   UserCheck,
   Volume2,
+  Zap,
 } from 'lucide-react';
 import {
   EDGE_COLOR_PRESETS,
@@ -49,7 +55,7 @@ import type {
   ZoyaPersistentSettings,
   ZoyaTheme,
 } from '../data/zoyaTypes';
-import { openWhatsAppShare, requestBrowserPermission } from '../services/zoyaAudioAndDevice';
+import { getCuteVoicePreset, openWhatsAppShare, requestBrowserPermission } from '../services/zoyaAudioAndDevice';
 import {
   EdgeLightingOverlay,
   ZoyaAvatarImage,
@@ -118,7 +124,12 @@ export const SettingsScreen: React.FC<{
     { title: 'Auto Reply', subtitle: 'WhatsApp, Telegram, Instagram, SMS', icon: <MessageSquare className="w-5 h-5" />, target: 'AUTO_REPLY' },
     { title: 'Whiteboard', subtitle: 'Drawing + AI drawing', icon: <Paintbrush className="w-5 h-5" />, target: 'WHITEBOARD' },
     { title: 'Permissions', subtitle: `${allowedCount}/12 allowed`, icon: <ShieldCheck className="w-5 h-5" />, target: 'PERMISSIONS' },
-    { title: 'Gemini AI & models', subtitle: `${state.selectedModel} · Fast mode`, icon: <Cpu className="w-5 h-5" />, target: 'GEMINI_MODELS' },
+    {
+      title: 'Gemini AI & models',
+      subtitle: `${state.selectedModel} · ${state.geminiApiKey ? 'Key saved' : 'Add API key'}`,
+      icon: <Cpu className="w-5 h-5" />,
+      target: 'GEMINI_MODELS',
+    },
     { title: 'Memory', subtitle: `${kbUsed} KB / 20 MB`, icon: <Brain className="w-5 h-5" />, target: 'MEMORY' },
     { title: 'Creator Links & License', subtitle: 'Suraj Boss · YouTube, IG, WA', icon: <UserCheck className="w-5 h-5" />, target: 'CREATOR_LINKS' },
   ];
@@ -1131,66 +1142,290 @@ export const VoiceSpeedOverlayScreen: React.FC<{
   onBack: () => void;
   onUpdate: (patch: Partial<ZoyaPersistentSettings>) => void;
   onTestVoice: () => void;
-}> = ({ state, theme, onBack, onUpdate, onTestVoice }) => (
-  <div className="flex flex-col h-full w-full max-w-2xl mx-auto">
-    <ZoyaSubScreenTopBar title="Awaaz, Speed & Overlay" subtitle="Voice, fast mode, orb" onBack={onBack} />
-    <div className="p-4 space-y-3">
-      <div className="rounded-2xl p-4 border space-y-3" style={{ backgroundColor: theme.surface, borderColor: theme.surfaceBorder }}>
-        <div className="flex justify-between text-sm text-white">
-          <span>Voice Speed</span>
-          <span className="font-mono tabular-nums" style={{ color: theme.accent }}>{state.speechRate.toFixed(2)}x</span>
-        </div>
-        <input
-          type="range"
-          min={0.7}
-          max={1.6}
-          step={0.05}
-          value={state.speechRate}
-          onChange={(e) => onUpdate({ speechRate: Number(e.target.value) })}
-          className="w-full accent-[#FF6A1A] cursor-pointer"
-        />
-        <div className="flex justify-between text-sm text-white">
-          <span>Voice Pitch</span>
-          <span className="font-mono tabular-nums" style={{ color: theme.accent }}>{state.speechPitch.toFixed(2)}</span>
-        </div>
-        <input
-          type="range"
-          min={0.75}
-          max={1.4}
-          step={0.05}
-          value={state.speechPitch}
-          onChange={(e) => onUpdate({ speechPitch: Number(e.target.value) })}
-          className="w-full accent-[#FF6A1A] cursor-pointer"
-        />
-        <button
-          type="button"
-          onClick={onTestVoice}
-          className="w-full py-3 rounded-xl text-sm font-bold text-white cursor-pointer"
-          style={{ backgroundColor: theme.accent }}
-        >
-          Test Zoya Awaaz
-        </button>
-      </div>
+  onTestHindiCute: () => void;
+  onTestEnglishCute: () => void;
+}> = ({ state, theme, onBack, onUpdate, onTestVoice, onTestHindiCute, onTestEnglishCute }) => {
+  const cuteEnabled = state.cuteVoiceEnabled ?? true;
+  const naturalPause = state.naturalPauseEnabled ?? true;
+  const activePreset = getCuteVoicePreset(state.selectedLanguage);
+  const displayRate = cuteEnabled ? activePreset.rate : state.speechRate;
+  const displayPitch = cuteEnabled ? activePreset.pitch : state.speechPitch;
 
-      <ToggleRow
-        icon={<Layers className="w-5 h-5" />}
-        title="Floating Orb Overlay"
-        subtitle="Quick-access floating Zoya button"
-        checked={state.floatingOrbOverlay}
-        theme={theme}
-        onChange={(v) => onUpdate({ floatingOrbOverlay: v })}
-      />
-      <ToggleRow
-        icon={<Sparkles className="w-5 h-5" />}
-        title="3D Avatar Orb"
-        subtitle="Animated depth and halo pulse"
-        checked={state.orb3DEnabled}
-        theme={theme}
-        onChange={(v) => onUpdate({ orb3DEnabled: v })}
-      />
+  const [elKeyInput, setElKeyInput] = useState(state.elevenLabsApiKey ?? '');
+  const [elVoiceIdInput, setElVoiceIdInput] = useState(state.elevenLabsVoiceId || '21m00Tcm4TlvDq8ikWAM');
+  const [showElKey, setShowElKey] = useState(false);
+  const [elStatus, setElStatus] = useState<'UNSET' | 'CHECKING' | 'WORKING' | 'INVALID'>(
+    state.elevenLabsApiKey?.trim() ? 'WORKING' : 'UNSET'
+  );
+  const [elStatusMsg, setElStatusMsg] = useState(
+    state.elevenLabsApiKey?.trim() ? 'Working • Saved on this device.' : 'Optional • Browser Hindi Female voice active.'
+  );
+
+  useEffect(() => {
+    if (!elKeyInput && state.elevenLabsApiKey) {
+      setElKeyInput(state.elevenLabsApiKey);
+      setElStatus('WORKING');
+      setElStatusMsg('Working • Saved on this device.');
+    }
+  }, [state.elevenLabsApiKey]);
+
+  const handleSaveElevenKey = async () => {
+    const trimmed = elKeyInput.trim();
+    const voiceId = elVoiceIdInput.trim() || '21m00Tcm4TlvDq8ikWAM';
+    setElKeyInput(trimmed);
+    setElVoiceIdInput(voiceId);
+    onUpdate({ elevenLabsApiKey: trimmed, elevenLabsVoiceId: voiceId });
+
+    if (!trimmed) {
+      setElStatus('UNSET');
+      setElStatusMsg('Optional • Browser Hindi Female voice active.');
+      return;
+    }
+
+    setElStatus('CHECKING');
+    setElStatusMsg('Checking ElevenLabs API key...');
+    try {
+      const res = await fetch('/api/zoya/verify-elevenlabs-key', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ apiKey: trimmed }),
+      });
+      const data = await res.json();
+      if (res.ok && data.ok) {
+        setElStatus('WORKING');
+        setElStatusMsg(data.message || 'Working • Connected to ElevenLabs.');
+      } else {
+        setElStatus('INVALID');
+        setElStatusMsg(data.error || 'Key verification failed.');
+      }
+    } catch {
+      setElStatus('INVALID');
+      setElStatusMsg('Unable to verify ElevenLabs key right now.');
+    }
+  };
+
+  return (
+    <div className="flex flex-col h-full w-full max-w-2xl mx-auto">
+      <ZoyaSubScreenTopBar title="Awaaz, Speed & Overlay" subtitle="Natural female voice & pauses" onBack={onBack} />
+      <div className="flex-1 overflow-y-auto p-4 space-y-3">
+        <ToggleRow
+          icon={<Heart className="w-5 h-5" />}
+          title="Natural Hindi Female Voice"
+          subtitle="Real human tone · Hindi: 1.06 pitch, 0.88x (no robot)"
+          checked={cuteEnabled}
+          theme={theme}
+          onChange={(enabled) => {
+            if (enabled) {
+              const preset = getCuteVoicePreset(state.selectedLanguage);
+              onUpdate({
+                cuteVoiceEnabled: true,
+                speechRate: preset.rate,
+                speechPitch: preset.pitch,
+              });
+            } else {
+              onUpdate({ cuteVoiceEnabled: false });
+            }
+          }}
+        />
+
+        <ToggleRow
+          icon={<AudioLines className="w-5 h-5" />}
+          title="Natural Sentence Pauses"
+          subtitle="Har sentence ke baad halka sa ruk kar bolegi"
+          checked={naturalPause}
+          theme={theme}
+          onChange={(v) => onUpdate({ naturalPauseEnabled: v })}
+        />
+
+        <div className="rounded-2xl p-4 border space-y-3" style={{ backgroundColor: theme.surface, borderColor: theme.surfaceBorder }}>
+          <div className="flex justify-between text-sm text-white">
+            <span>Voice Speed</span>
+            <span className="font-mono tabular-nums" style={{ color: theme.accent }}>{displayRate.toFixed(2)}x</span>
+          </div>
+          <input
+            type="range"
+            min={0.7}
+            max={1.4}
+            step={0.02}
+            value={displayRate}
+            onChange={(e) => onUpdate({ cuteVoiceEnabled: false, speechRate: Number(e.target.value) })}
+            className="w-full accent-[#FF6A1A] cursor-pointer"
+          />
+          <div className="flex justify-between text-sm text-white">
+            <span>Voice Pitch</span>
+            <span className="font-mono tabular-nums" style={{ color: theme.accent }}>{displayPitch.toFixed(2)}</span>
+          </div>
+          <input
+            type="range"
+            min={0.8}
+            max={1.35}
+            step={0.02}
+            value={displayPitch}
+            onChange={(e) => onUpdate({ cuteVoiceEnabled: false, speechPitch: Number(e.target.value) })}
+            className="w-full accent-[#FF6A1A] cursor-pointer"
+          />
+          <button
+            type="button"
+            onClick={onTestVoice}
+            className="w-full py-3 rounded-xl text-sm font-bold text-white cursor-pointer"
+            style={{ backgroundColor: theme.accent }}
+          >
+            Test Zoya Awaaz
+          </button>
+          <div className="grid grid-cols-2 gap-2.5 pt-1">
+            <button
+              type="button"
+              onClick={onTestHindiCute}
+              className="py-2.5 px-3 rounded-xl text-xs font-semibold text-white border border-white/15 bg-white/5 hover:bg-white/10 transition cursor-pointer"
+            >
+              Test Hindi Natural
+            </button>
+            <button
+              type="button"
+              onClick={onTestEnglishCute}
+              className="py-2.5 px-3 rounded-xl text-xs font-semibold text-white border border-white/15 bg-white/5 hover:bg-white/10 transition cursor-pointer"
+            >
+              Test English Natural
+            </button>
+          </div>
+        </div>
+
+        {/* Optional ElevenLabs Ultra-Natural AI Voice Card */}
+        <div
+          className="rounded-2xl p-4 border space-y-3"
+          style={{ backgroundColor: theme.surface, borderColor: theme.surfaceBorder }}
+        >
+          <div className="flex items-start justify-between gap-2">
+            <div className="min-w-0">
+              <div className="text-sm font-bold text-white">Voice - ElevenLabs key (optional)</div>
+              <div className="text-xs text-white/60 mt-0.5">
+                Ultra-realistic human AI voice · falls back to browser Hindi Female voice
+              </div>
+            </div>
+            <div className="shrink-0 flex items-center gap-1.5 text-xs font-semibold pt-0.5">
+              {elStatus === 'WORKING' && (
+                <>
+                  <CheckCircle2 className="w-4 h-4 text-emerald-400" />
+                  <span className="text-emerald-400">Working</span>
+                </>
+              )}
+              {elStatus === 'CHECKING' && (
+                <>
+                  <Loader2 className="w-4 h-4 text-sky-400 animate-spin" />
+                  <span className="text-sky-400">Checking...</span>
+                </>
+              )}
+              {elStatus === 'INVALID' && (
+                <>
+                  <AlertTriangle className="w-4 h-4 text-amber-400" />
+                  <span className="text-amber-400">Not working</span>
+                </>
+              )}
+              {elStatus === 'UNSET' && (
+                <>
+                  <AlertTriangle className="w-4 h-4 text-amber-400" />
+                  <span className="text-amber-400">Add a key</span>
+                </>
+              )}
+            </div>
+          </div>
+
+          <div className="relative">
+            <input
+              type={showElKey ? 'text' : 'password'}
+              value={elKeyInput}
+              onChange={(e) => setElKeyInput(e.target.value)}
+              placeholder="Paste your ElevenLabs API key"
+              autoComplete="off"
+              spellCheck={false}
+              className="w-full rounded-xl px-3.5 py-2.5 pr-11 text-sm text-white placeholder-white/40 bg-black/35 border focus:outline-none"
+              style={{ borderColor: elStatus === 'WORKING' ? 'rgba(52, 211, 153, 0.5)' : theme.surfaceBorder }}
+            />
+            <button
+              type="button"
+              onClick={() => setShowElKey((v) => !v)}
+              aria-label={showElKey ? 'Hide ElevenLabs key' : 'Show ElevenLabs key'}
+              className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1.5 text-white/55 hover:text-white cursor-pointer"
+            >
+              {showElKey ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+            </button>
+          </div>
+
+          <div className="flex items-center gap-2">
+            <span className="text-xs text-white/55 shrink-0">Voice ID:</span>
+            <input
+              type="text"
+              value={elVoiceIdInput}
+              onChange={(e) => setElVoiceIdInput(e.target.value)}
+              placeholder="21m00Tcm4TlvDq8ikWAM"
+              className="flex-1 rounded-lg px-2.5 py-1.5 text-xs font-mono text-white/90 bg-black/30 border border-white/10 focus:outline-none"
+            />
+          </div>
+
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={handleSaveElevenKey}
+              disabled={elStatus === 'CHECKING'}
+              className="flex-1 py-2.5 rounded-xl text-sm font-bold text-white cursor-pointer disabled:opacity-60"
+              style={{
+                background: `linear-gradient(90deg, ${theme.accent}, ${theme.glow})`,
+              }}
+            >
+              {elStatus === 'CHECKING' ? 'Verifying...' : 'Save ElevenLabs key'}
+            </button>
+            {elKeyInput && (
+              <button
+                type="button"
+                onClick={() => {
+                  setElKeyInput('');
+                  onUpdate({ elevenLabsApiKey: '' });
+                  setElStatus('UNSET');
+                  setElStatusMsg('Optional • Browser Hindi Female voice active.');
+                }}
+                className="px-3.5 py-2.5 rounded-xl text-xs font-semibold text-white/75 border border-white/15 bg-white/5 hover:bg-white/10 cursor-pointer"
+              >
+                Clear
+              </button>
+            )}
+          </div>
+
+          <p className={`text-xs ${elStatus === 'WORKING' ? 'text-emerald-400' : elStatus === 'INVALID' ? 'text-amber-300' : 'text-white/60'}`}>
+            {elStatusMsg}
+          </p>
+
+          <a
+            href="https://elevenlabs.io/app/settings/api-keys"
+            target="_blank"
+            rel="noopener noreferrer"
+            className="inline-flex items-center gap-1.5 text-xs font-semibold hover:underline"
+            style={{ color: theme.accent }}
+          >
+            Get an ElevenLabs API key
+            <ExternalLink className="w-3.5 h-3.5" />
+          </a>
+        </div>
+
+        <ToggleRow
+          icon={<Layers className="w-5 h-5" />}
+          title="Floating Orb Overlay"
+          subtitle="Quick-access floating Zoya button"
+          checked={state.floatingOrbOverlay}
+          theme={theme}
+          onChange={(v) => onUpdate({ floatingOrbOverlay: v })}
+        />
+        <ToggleRow
+          icon={<Sparkles className="w-5 h-5" />}
+          title="3D Avatar Orb"
+          subtitle="Animated depth and halo pulse"
+          checked={state.orb3DEnabled}
+          theme={theme}
+          onChange={(v) => onUpdate({ orb3DEnabled: v })}
+        />
+      </div>
     </div>
-  </div>
-);
+  );
+};
 
 export const GeminiModelsScreen: React.FC<{
   state: ZoyaPersistentSettings;
@@ -1199,46 +1434,257 @@ export const GeminiModelsScreen: React.FC<{
   onUpdate: (patch: Partial<ZoyaPersistentSettings>) => void;
 }> = ({ state, theme, onBack, onUpdate }) => {
   const models = [
-    { id: 'gemini-4-hydrogen', desc: 'Gemini 4 Hydrogen · Recommended Fast & Smart' },
+    { id: 'gemini-4-hydrogen', desc: 'Gemini 4 Hydrogen · Fast + Smart' },
     { id: 'gemini-3.1-flash-lite', desc: 'Gemini 3.1 Flash Lite · Ultra-Low Latency' },
   ];
 
+  const [apiKeyInput, setApiKeyInput] = useState(state.geminiApiKey);
+  const [showKey, setShowKey] = useState(false);
+  const [modelExpanded, setModelExpanded] = useState(false);
+  const [keyStatus, setKeyStatus] = useState<'UNSET' | 'CHECKING' | 'WORKING' | 'INVALID'>(
+    state.geminiApiKey ? 'WORKING' : 'UNSET'
+  );
+  const [statusMessage, setStatusMessage] = useState<string>(
+    state.geminiApiKey ? 'Working • Saved on this device.' : 'No key to check.'
+  );
+
+  useEffect(() => {
+    if (!apiKeyInput && state.geminiApiKey) {
+      setApiKeyInput(state.geminiApiKey);
+      setKeyStatus('WORKING');
+      setStatusMessage('Working • Saved on this device.');
+    }
+  }, [state.geminiApiKey]);
+
+  const handleSaveKey = async () => {
+    const trimmed = apiKeyInput.trim();
+    setApiKeyInput(trimmed);
+    onUpdate({ geminiApiKey: trimmed });
+
+    if (!trimmed) {
+      setKeyStatus('UNSET');
+      setStatusMessage('No key to check.');
+      return;
+    }
+
+    setKeyStatus('CHECKING');
+    setStatusMessage('Checking Gemini API key...');
+
+    try {
+      const res = await fetch('/api/zoya/verify-key', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ apiKey: trimmed }),
+      });
+      const data = await res.json();
+      if (res.ok && data.ok) {
+        setKeyStatus('WORKING');
+        setStatusMessage(data.message || 'Working • Connected to Gemini.');
+      } else {
+        setKeyStatus('INVALID');
+        setStatusMessage(data.error || 'Key verification failed.');
+      }
+    } catch {
+      setKeyStatus('INVALID');
+      setStatusMessage('Unable to verify key right now.');
+    }
+  };
+
+  const handleClearKey = () => {
+    setApiKeyInput('');
+    onUpdate({ geminiApiKey: '' });
+    setKeyStatus('UNSET');
+    setStatusMessage('No key to check.');
+  };
+
+  const activeModelDesc = models.find((m) => m.id === state.selectedModel)?.desc ?? state.selectedModel;
+
   return (
     <div className="flex flex-col h-full w-full max-w-2xl mx-auto">
-      <ZoyaSubScreenTopBar title="Gemini AI & models" subtitle="Model selection & Fast mode" onBack={onBack} />
-      <div className="p-4 space-y-3">
+      <ZoyaSubScreenTopBar
+        title="Gemini AI & models"
+        subtitle={`v4.7 · by ${state.userName || 'Suraj Boss'}`}
+        onBack={onBack}
+      />
+      <div className="flex-1 overflow-y-auto p-4 space-y-3.5">
+        <p className="text-xs text-white/65 px-0.5 leading-relaxed">
+          Zoya talks and chats through your own Gemini key. Stored only on this device.
+        </p>
+
+        {/* LIA-style Gemini API Key Card */}
+        <div
+          className="rounded-2xl p-4 border space-y-3"
+          style={{ backgroundColor: theme.surface, borderColor: theme.surfaceBorder }}
+        >
+          <div className="flex items-start justify-between gap-2">
+            <div className="min-w-0">
+              <div className="text-base font-bold text-white">Gemini API key</div>
+              <div className="text-xs text-white/60 mt-0.5">
+                Powers live voice & AI replies · aistudio.google.com se free key
+              </div>
+            </div>
+            <div className="shrink-0 flex items-center gap-1.5 text-xs font-semibold pt-0.5">
+              {keyStatus === 'WORKING' && (
+                <>
+                  <CheckCircle2 className="w-4 h-4 text-emerald-400" />
+                  <span className="text-emerald-400">Working</span>
+                </>
+              )}
+              {keyStatus === 'CHECKING' && (
+                <>
+                  <Loader2 className="w-4 h-4 text-sky-400 animate-spin" />
+                  <span className="text-sky-400">Checking...</span>
+                </>
+              )}
+              {keyStatus === 'INVALID' && (
+                <>
+                  <AlertTriangle className="w-4 h-4 text-amber-400" />
+                  <span className="text-amber-400">Not working</span>
+                </>
+              )}
+              {keyStatus === 'UNSET' && (
+                <>
+                  <AlertTriangle className="w-4 h-4 text-amber-400" />
+                  <span className="text-amber-400">Add a key</span>
+                </>
+              )}
+            </div>
+          </div>
+
+          <div className="relative">
+            <input
+              type={showKey ? 'text' : 'password'}
+              value={apiKeyInput}
+              onChange={(e) => setApiKeyInput(e.target.value)}
+              placeholder="Paste your Gemini API key (Key yahan paste karo)"
+              autoComplete="off"
+              spellCheck={false}
+              className="w-full rounded-2xl bg-black/35 border px-4 py-3 pr-11 text-sm text-white placeholder:text-white/40 outline-none transition-colors"
+              style={{ borderColor: theme.surfaceBorder }}
+            />
+            <button
+              type="button"
+              onClick={() => setShowKey((prev) => !prev)}
+              aria-label={showKey ? 'Hide API key' : 'Show API key'}
+              className="absolute right-3 top-1/2 -translate-y-1/2 text-white/60 hover:text-white p-1 cursor-pointer"
+            >
+              {showKey ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+            </button>
+          </div>
+
+          <div className="flex items-center gap-2.5">
+            <button
+              type="button"
+              onClick={handleSaveKey}
+              disabled={keyStatus === 'CHECKING'}
+              className="flex-1 py-3 rounded-full text-sm font-bold text-white shadow-lg transition-opacity disabled:opacity-60 cursor-pointer"
+              style={{
+                background: `linear-gradient(90deg, ${theme.accent}, ${theme.accentSecondary})`,
+              }}
+            >
+              {keyStatus === 'CHECKING' ? 'Checking...' : 'Save Gemini key'}
+            </button>
+            {state.geminiApiKey && (
+              <button
+                type="button"
+                onClick={handleClearKey}
+                className="px-4 py-3 rounded-full text-xs font-semibold text-white/80 border border-white/20 hover:bg-white/5 cursor-pointer"
+              >
+                Clear
+              </button>
+            )}
+          </div>
+
+          <div
+            className="text-xs font-medium"
+            style={{
+              color:
+                keyStatus === 'WORKING'
+                  ? '#4ADE80'
+                  : keyStatus === 'CHECKING'
+                  ? '#60A5FA'
+                  : '#FBBF24',
+            }}
+          >
+            {statusMessage}
+          </div>
+
+          <a
+            href="https://aistudio.google.com/apikey"
+            target="_blank"
+            rel="noopener noreferrer"
+            className="inline-flex items-center gap-1.5 text-xs font-semibold hover:underline"
+            style={{ color: theme.accent }}
+          >
+            <span>Get a free key at Google AI Studio</span>
+            <ExternalLink className="w-3.5 h-3.5" />
+          </a>
+        </div>
+
+        {/* Expandable Model Selector Row */}
+        <button
+          type="button"
+          onClick={() => setModelExpanded((prev) => !prev)}
+          className="w-full flex items-center gap-3 p-3.5 rounded-2xl border text-left transition-colors cursor-pointer"
+          style={{
+            backgroundColor: theme.surface,
+            borderColor: modelExpanded ? theme.accent : theme.surfaceBorder,
+          }}
+        >
+          <span
+            className="w-10 h-10 rounded-xl flex items-center justify-center text-white shrink-0"
+            style={{ backgroundColor: theme.accent }}
+          >
+            <Cpu className="w-5 h-5" />
+          </span>
+          <div className="flex-1 min-w-0">
+            <div className="text-sm font-bold text-white truncate">Model</div>
+            <div className="text-xs text-white/60 truncate">{activeModelDesc}</div>
+          </div>
+          {modelExpanded ? (
+            <ChevronDown className="w-5 h-5 text-white/60 shrink-0" />
+          ) : (
+            <ChevronRight className="w-5 h-5 text-white/60 shrink-0" />
+          )}
+        </button>
+
+        {modelExpanded && (
+          <div className="space-y-2 pl-2">
+            {models.map((m) => {
+              const selected = state.selectedModel === m.id;
+              return (
+                <button
+                  key={m.id}
+                  type="button"
+                  onClick={() => {
+                    onUpdate({ selectedModel: m.id });
+                    setModelExpanded(false);
+                  }}
+                  className="w-full flex items-center gap-3 p-3.5 rounded-2xl border text-left cursor-pointer"
+                  style={{
+                    backgroundColor: theme.surface,
+                    borderColor: selected ? theme.accent : theme.surfaceBorder,
+                  }}
+                >
+                  <div className="flex-1 min-w-0">
+                    <div className="text-sm font-bold text-white truncate">{m.id}</div>
+                    <div className="text-xs text-white/60 truncate">{m.desc}</div>
+                  </div>
+                  {selected && <CheckCircle2 className="w-5 h-5 text-emerald-400 shrink-0" />}
+                </button>
+              );
+            })}
+          </div>
+        )}
+
         <ToggleRow
-          icon={<AudioLines className="w-5 h-5" />}
+          icon={<Zap className="w-5 h-5" />}
           title="Fast mode"
-          subtitle="Jaldi jawab (low thinking latency)"
+          subtitle="Jaldi jawab"
           checked={state.fastMode}
           theme={theme}
           onChange={(v) => onUpdate({ fastMode: v })}
         />
-        {models.map((m) => {
-          const selected = state.selectedModel === m.id;
-          return (
-            <button
-              key={m.id}
-              type="button"
-              onClick={() => onUpdate({ selectedModel: m.id })}
-              className="w-full flex items-center gap-3 p-3.5 rounded-2xl border text-left cursor-pointer"
-              style={{
-                backgroundColor: theme.surface,
-                borderColor: selected ? theme.accent : theme.surfaceBorder,
-              }}
-            >
-              <span className="w-10 h-10 rounded-xl flex items-center justify-center text-white shrink-0" style={{ backgroundColor: theme.accent }}>
-                <Cpu className="w-5 h-5" />
-              </span>
-              <div className="flex-1 min-w-0">
-                <div className="text-sm font-bold text-white truncate">{m.id}</div>
-                <div className="text-xs text-white/60 truncate">{m.desc}</div>
-              </div>
-              {selected && <CheckCircle2 className="w-5 h-5 text-emerald-400 shrink-0" />}
-            </button>
-          );
-        })}
       </div>
     </div>
   );
@@ -1249,8 +1695,37 @@ export const CreatorLinksScreen: React.FC<{
   theme: ZoyaTheme;
   onBack: () => void;
   onOpenChatHistory: () => void;
-}> = ({ state, theme, onBack, onOpenChatHistory }) => {
+  onUpdate: (patch: Partial<ZoyaPersistentSettings>) => void;
+}> = ({ state, theme, onBack, onOpenChatHistory, onUpdate }) => {
   const avatar = getAvatarById(state.selectedAvatarId);
+  const currentBoss = state.userName || 'Suraj Boss';
+  const currentChar = state.assistantName || 'Zoya';
+  const [bossDraft, setBossDraft] = useState(currentBoss);
+  const [charDraft, setCharDraft] = useState(currentChar);
+  const [savedFlag, setSavedFlag] = useState(false);
+
+  useEffect(() => {
+    setBossDraft(currentBoss);
+  }, [currentBoss]);
+
+  useEffect(() => {
+    setCharDraft(currentChar);
+  }, [currentChar]);
+
+  const handleSaveNames = (e: React.FormEvent) => {
+    e.preventDefault();
+    const cleanBoss = bossDraft.trim() || 'Suraj Boss';
+    const cleanChar = charDraft.trim() || 'Zoya';
+    setBossDraft(cleanBoss);
+    setCharDraft(cleanChar);
+    onUpdate({
+      userName: cleanBoss,
+      assistantName: cleanChar,
+    });
+    setSavedFlag(true);
+    window.setTimeout(() => setSavedFlag(false), 2200);
+  };
+
   return (
     <div className="flex flex-col h-full w-full max-w-2xl mx-auto">
       <ZoyaSubScreenTopBar title="Creator Links" onBack={onBack} />
@@ -1258,8 +1733,8 @@ export const CreatorLinksScreen: React.FC<{
         <div className="w-24 h-24 rounded-full overflow-hidden border-2" style={{ borderColor: theme.accent }}>
           <ZoyaAvatarImage avatar={avatar} className="w-full h-full" />
         </div>
-        <h2 className="mt-3 text-xl font-bold text-white">Suraj Boss</h2>
-        <p className="text-xs text-white/60">Creator · Zoya AI v4.7</p>
+        <h2 className="mt-3 text-xl font-bold text-white">{currentBoss}</h2>
+        <p className="text-xs text-white/60">Creator · {currentChar} AI v4.7</p>
 
         <div className="w-full max-w-sm mt-6 space-y-2.5">
           {[
@@ -1280,7 +1755,7 @@ export const CreatorLinksScreen: React.FC<{
           ))}
           <button
             type="button"
-            onClick={() => openWhatsAppShare('Assalamualaikum! Checking out Zoya AI v4.7')}
+            onClick={() => openWhatsAppShare(`Assalamualaikum! Checking out ${currentChar} AI v4.7`)}
             className="w-full py-3 rounded-xl text-center text-sm font-bold text-white bg-emerald-500 hover:opacity-90 cursor-pointer"
           >
             WhatsApp
@@ -1300,6 +1775,91 @@ export const CreatorLinksScreen: React.FC<{
               <div className="text-xs text-white/60">Tap to open Chat History ({state.chatMessages.length} msgs)</div>
             </div>
           </button>
+
+          {/* Boss & Character Name Customization Card */}
+          <form
+            onSubmit={handleSaveNames}
+            className="w-full mt-3 p-4 rounded-2xl border space-y-3"
+            style={{ backgroundColor: theme.surface, borderColor: theme.surfaceBorder }}
+          >
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2.5 min-w-0">
+                <span
+                  className="w-9 h-9 rounded-xl flex items-center justify-center text-white shrink-0"
+                  style={{ backgroundColor: theme.accent }}
+                >
+                  <UserCheck className="w-4 h-4" />
+                </span>
+                <div className="min-w-0">
+                  <div className="text-sm font-bold text-white">Name Settings</div>
+                  <div className="text-[11px] text-white/60">Boss aur Character ka naam badlein</div>
+                </div>
+              </div>
+              {savedFlag && (
+                <span className="inline-flex items-center gap-1 text-xs font-semibold text-emerald-400 shrink-0">
+                  <CheckCircle2 className="w-3.5 h-3.5" />
+                  Saved
+                </span>
+              )}
+            </div>
+
+            <div className="space-y-2.5">
+              <div>
+                <label className="block text-xs font-semibold text-white/75 mb-1">
+                  Boss Name (Aapka Naam)
+                </label>
+                <input
+                  type="text"
+                  value={bossDraft}
+                  onChange={(e) => setBossDraft(e.target.value)}
+                  placeholder="Suraj Boss"
+                  maxLength={40}
+                  className="w-full rounded-xl bg-black/35 border px-3.5 py-2.5 text-sm text-white placeholder:text-white/40 outline-none focus:border-white/40"
+                  style={{ borderColor: theme.surfaceBorder }}
+                />
+              </div>
+
+              <div>
+                <label className="block text-xs font-semibold text-white/75 mb-1">
+                  Character Name (AI Naam)
+                </label>
+                <input
+                  type="text"
+                  value={charDraft}
+                  onChange={(e) => setCharDraft(e.target.value)}
+                  placeholder="Zoya"
+                  maxLength={40}
+                  className="w-full rounded-xl bg-black/35 border px-3.5 py-2.5 text-sm text-white placeholder:text-white/40 outline-none focus:border-white/40"
+                  style={{ borderColor: theme.surfaceBorder }}
+                />
+              </div>
+            </div>
+
+            <div className="flex items-center gap-2 pt-0.5">
+              <button
+                type="submit"
+                className="flex-1 py-2.5 rounded-xl text-sm font-bold text-white cursor-pointer transition-opacity hover:opacity-95"
+                style={{
+                  background: `linear-gradient(90deg, ${theme.accent}, ${theme.glow})`,
+                }}
+              >
+                Save Names
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setBossDraft('Suraj Boss');
+                  setCharDraft('Zoya');
+                  onUpdate({ userName: 'Suraj Boss', assistantName: 'Zoya' });
+                  setSavedFlag(true);
+                  window.setTimeout(() => setSavedFlag(false), 2200);
+                }}
+                className="px-3.5 py-2.5 rounded-xl text-xs font-semibold text-white/75 border border-white/15 bg-white/5 hover:bg-white/10 cursor-pointer"
+              >
+                Reset
+              </button>
+            </div>
+          </form>
         </div>
       </div>
     </div>

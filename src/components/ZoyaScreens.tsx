@@ -73,9 +73,11 @@ export const DrawerSidebar: React.FC<{
           <ZoyaAvatarImage avatar={avatar} className="w-full h-full" />
         </div>
         <div className="min-w-0 flex-1">
-          <div className="font-display font-bold text-base text-white truncate">Zoya AI</div>
+          <div className="font-display font-bold text-base text-white truncate">
+            {(state.assistantName || 'Zoya').trim()} AI
+          </div>
           <div className="text-xs truncate" style={{ color: theme.accent }}>
-            v4.7 · by Suraj Boss
+            v4.7 · by {state.userName || 'Suraj Boss'}
           </div>
           <button
             type="button"
@@ -91,7 +93,7 @@ export const DrawerSidebar: React.FC<{
               className="w-1.5 h-1.5 rounded-full"
               style={{ backgroundColor: state.wakeWordEnabled ? '#10B981' : 'rgba(255,255,255,0.45)' }}
             />
-            {state.wakeWordEnabled ? 'Hey Zoya ON' : 'Hey Zoya OFF'}
+            {state.wakeWordEnabled ? `Hey ${state.assistantName || 'Zoya'} ON` : `Hey ${state.assistantName || 'Zoya'} OFF`}
           </button>
         </div>
         {onClose && (
@@ -206,8 +208,15 @@ export const HomeScreen: React.FC<{
 
         <div className="flex flex-col items-center lg:items-start flex-1">
           <div className="flex items-center gap-2">
-            <AudioLines className="w-5 h-5" style={{ color: theme.accent }} />
-            <span className="font-display text-xl font-bold text-white whitespace-nowrap">Zoya AI</span>
+            <span
+              className="w-7 h-7 rounded-full overflow-hidden border-2 shrink-0 shadow-md"
+              style={{ borderColor: theme.accent, boxShadow: `0 0 12px ${theme.glow}66` }}
+            >
+              <ZoyaAvatarImage avatar={avatar} className="w-full h-full" />
+            </span>
+            <span className="font-display text-xl font-bold text-white whitespace-nowrap">
+              {(state.assistantName || 'Zoya').trim()} AI
+            </span>
           </div>
           <span className="text-xs text-white/60">Your voice, my world</span>
         </div>
@@ -500,11 +509,12 @@ export const LiveTalkScreen: React.FC<{
 export const ChatHistoryScreen: React.FC<{
   messages: ChatMessage[];
   userName: string;
+  assistantName?: string;
   theme: ZoyaTheme;
   onBack: () => void;
   onSend: (text: string) => void;
   onClear: () => void;
-}> = ({ messages, userName, theme, onBack, onSend, onClear }) => {
+}> = ({ messages, userName, assistantName = 'Zoya', theme, onBack, onSend, onClear }) => {
   const [draft, setDraft] = useState('');
 
   const handleSend = (e: React.FormEvent) => {
@@ -551,7 +561,7 @@ export const ChatHistoryScreen: React.FC<{
               >
                 <p>{msg.text}</p>
                 <p className="text-[11px] text-white/60 mt-1">
-                  {msg.isUser ? userName : `Zoya (${msg.moodName})`} ·{' '}
+                  {msg.isUser ? userName : `${assistantName} (${msg.moodName})`} ·{' '}
                   {new Date(msg.timestamp).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
                 </p>
               </div>

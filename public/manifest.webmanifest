@@ -1,0 +1,23 @@
+{
+  "name": "Zoya AI",
+  "short_name": "Zoya AI",
+  "description": "Multilingual AI companion and voice assistant with 27 persona moods, 32 themes, 6 avatars, Edge Lighting Studio, Touch Guard, Call Assistant, Live Camera, Whiteboard, and persistent memory.",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#0C0404",
+  "theme_color": "#230A08",
+  "icons": [
+    {
+      "src": "/icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any maskable"
+    },
+    {
+      "src": "/icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any maskable"
+    }
+  ]
+}

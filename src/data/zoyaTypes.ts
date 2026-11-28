@@ -115,6 +115,7 @@ export interface VoiceOverlayBanner {
 
 export interface ZoyaPersistentSettings {
   userName: string;
+  assistantName: string;
   selectedThemeId: string;
   selectedAvatarId: string;
   selectedMoodId: string;
@@ -122,6 +123,11 @@ export interface ZoyaPersistentSettings {
   wakeWordEnabled: boolean;
   fastMode: boolean;
   selectedModel: string;
+  geminiApiKey: string;
+  elevenLabsApiKey: string;
+  elevenLabsVoiceId: string;
+  cuteVoiceEnabled: boolean;
+  naturalPauseEnabled: boolean;
   speechRate: number;
   speechPitch: number;
   orb3DEnabled: boolean;

@@ -18,6 +18,7 @@ class ZoyaPreferences(private val context: Context) {
 
     private object Keys {
         val USER_NAME = stringPreferencesKey("user_name")
+        val ASSISTANT_NAME = stringPreferencesKey("assistant_name")
         val THEME_ID = stringPreferencesKey("theme_id")
         val AVATAR_ID = stringPreferencesKey("avatar_id")
         val MOOD_ID = stringPreferencesKey("mood_id")
@@ -25,6 +26,11 @@ class ZoyaPreferences(private val context: Context) {
         val WAKE_WORD = booleanPreferencesKey("wake_word")
         val FAST_MODE = booleanPreferencesKey("fast_mode")
         val MODEL = stringPreferencesKey("model")
+        val GEMINI_API_KEY = stringPreferencesKey("gemini_api_key")
+        val ELEVENLABS_API_KEY = stringPreferencesKey("elevenlabs_api_key")
+        val ELEVENLABS_VOICE_ID = stringPreferencesKey("elevenlabs_voice_id")
+        val CUTE_VOICE = booleanPreferencesKey("cute_voice")
+        val NATURAL_PAUSE = booleanPreferencesKey("natural_pause")
         val SPEECH_RATE = floatPreferencesKey("speech_rate")
         val SPEECH_PITCH = floatPreferencesKey("speech_pitch")
         val ORB_3D = booleanPreferencesKey("orb_3d")
@@ -51,6 +57,7 @@ class ZoyaPreferences(private val context: Context) {
     val stateFlow: Flow<ZoyaUiState> = context.dataStore.data.map { prefs ->
         ZoyaUiState(
             userName = prefs[Keys.USER_NAME] ?: "Suraj Boss",
+            assistantName = prefs[Keys.ASSISTANT_NAME] ?: "Zoya",
             selectedThemeId = prefs[Keys.THEME_ID] ?: "obsidian_ember",
             selectedAvatarId = prefs[Keys.AVATAR_ID] ?: "zoya_classic",
             selectedMoodId = prefs[Keys.MOOD_ID] ?: "bestie",
@@ -60,8 +67,13 @@ class ZoyaPreferences(private val context: Context) {
             wakeWordEnabled = prefs[Keys.WAKE_WORD] ?: false,
             fastMode = prefs[Keys.FAST_MODE] ?: true,
             selectedModel = prefs[Keys.MODEL] ?: "gemini-4-hydrogen",
-            speechRate = prefs[Keys.SPEECH_RATE] ?: 1.05f,
-            speechPitch = prefs[Keys.SPEECH_PITCH] ?: 1.08f,
+            geminiApiKey = prefs[Keys.GEMINI_API_KEY] ?: "",
+            elevenLabsApiKey = prefs[Keys.ELEVENLABS_API_KEY] ?: "",
+            elevenLabsVoiceId = prefs[Keys.ELEVENLABS_VOICE_ID] ?: "21m00Tcm4TlvDq8ikWAM",
+            cuteVoiceEnabled = prefs[Keys.CUTE_VOICE] ?: true,
+            naturalPauseEnabled = prefs[Keys.NATURAL_PAUSE] ?: true,
+            speechRate = prefs[Keys.SPEECH_RATE] ?: 0.88f,
+            speechPitch = prefs[Keys.SPEECH_PITCH] ?: 1.06f,
             orb3DEnabled = prefs[Keys.ORB_3D] ?: true,
             floatingOrbOverlay = prefs[Keys.FLOATING_ORB] ?: false,
             edgeLightingEnabled = prefs[Keys.EDGE_ENABLED] ?: true,
@@ -89,6 +101,7 @@ class ZoyaPreferences(private val context: Context) {
     suspend fun saveSettings(state: ZoyaUiState) {
         context.dataStore.edit { prefs ->
             prefs[Keys.USER_NAME] = state.userName
+            prefs[Keys.ASSISTANT_NAME] = state.assistantName
             prefs[Keys.THEME_ID] = state.selectedThemeId
             prefs[Keys.AVATAR_ID] = state.selectedAvatarId
             prefs[Keys.MOOD_ID] = state.selectedMoodId
@@ -96,6 +109,11 @@ class ZoyaPreferences(private val context: Context) {
             prefs[Keys.WAKE_WORD] = state.wakeWordEnabled
             prefs[Keys.FAST_MODE] = state.fastMode
             prefs[Keys.MODEL] = state.selectedModel
+            prefs[Keys.GEMINI_API_KEY] = state.geminiApiKey
+            prefs[Keys.ELEVENLABS_API_KEY] = state.elevenLabsApiKey
+            prefs[Keys.ELEVENLABS_VOICE_ID] = state.elevenLabsVoiceId
+            prefs[Keys.CUTE_VOICE] = state.cuteVoiceEnabled
+            prefs[Keys.NATURAL_PAUSE] = state.naturalPauseEnabled
             prefs[Keys.SPEECH_RATE] = state.speechRate
             prefs[Keys.SPEECH_PITCH] = state.speechPitch
             prefs[Keys.ORB_3D] = state.orb3DEnabled

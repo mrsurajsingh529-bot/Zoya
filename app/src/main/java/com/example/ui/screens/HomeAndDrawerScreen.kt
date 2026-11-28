@@ -136,8 +136,10 @@ fun ZoyaDrawerContent(
                 )
                 Spacer(modifier = Modifier.width(12.dp))
                 Column(modifier = Modifier.weight(1f)) {
-                    Text("Zoya AI", color = Color.White, fontSize = 18.sp, fontWeight = FontWeight.Bold)
-                    Text("v4.7 • by Suraj Boss", color = theme.accent.copy(alpha = 0.9f), fontSize = 11.sp)
+                    val charName = state.assistantName.ifBlank { "Zoya" }
+                    val bossName = state.userName.ifBlank { "Suraj Boss" }
+                    Text("$charName AI", color = Color.White, fontSize = 18.sp, fontWeight = FontWeight.Bold)
+                    Text("v4.7 • by $bossName", color = theme.accent.copy(alpha = 0.9f), fontSize = 11.sp)
                     Spacer(modifier = Modifier.height(6.dp))
                     WakeWordPill(
                         enabled = state.wakeWordEnabled,
@@ -350,15 +352,18 @@ fun ZoyaHomeScreen(
                 modifier = Modifier.weight(1f)
             ) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    Icon(
-                        imageVector = Icons.Rounded.GraphicEq,
-                        contentDescription = null,
-                        tint = theme.accent,
-                        modifier = Modifier.size(20.dp)
+                    Image(
+                        painter = painterResource(id = avatar.drawableRes),
+                        contentDescription = "Zoya AI Logo",
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier
+                            .size(28.dp)
+                            .clip(CircleShape)
+                            .border(1.5.dp, theme.accent, CircleShape)
                     )
-                    Spacer(modifier = Modifier.width(6.dp))
+                    Spacer(modifier = Modifier.width(8.dp))
                     Text(
-                        text = "Zoya AI",
+                        text = "${state.assistantName.ifBlank { "Zoya" }} AI",
                         color = Color.White,
                         fontSize = 20.sp,
                         fontWeight = FontWeight.Bold

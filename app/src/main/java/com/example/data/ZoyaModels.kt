@@ -131,9 +131,17 @@ data class VoiceOverlayBanner(
     val visible: Boolean = true
 )
 
+enum class ApiKeyStatus {
+    UNSET,
+    CHECKING,
+    WORKING,
+    INVALID
+}
+
 data class ZoyaUiState(
     val currentScreen: AppScreen = AppScreen.HOME,
     val userName: String = "Suraj Boss",
+    val assistantName: String = "Zoya",
     val selectedThemeId: String = "obsidian_ember",
     val selectedAvatarId: String = "zoya_classic",
     val selectedMoodId: String = "bestie",
@@ -144,8 +152,15 @@ data class ZoyaUiState(
     val isSpeaking: Boolean = false,
     val fastMode: Boolean = true,
     val selectedModel: String = "gemini-4-hydrogen",
-    val speechRate: Float = 1.05f,
-    val speechPitch: Float = 1.08f,
+    val geminiApiKey: String = "",
+    val apiKeyStatus: ApiKeyStatus = ApiKeyStatus.UNSET,
+    val apiKeyStatusMessage: String = "No key to check.",
+    val elevenLabsApiKey: String = "",
+    val elevenLabsVoiceId: String = "21m00Tcm4TlvDq8ikWAM",
+    val cuteVoiceEnabled: Boolean = true,
+    val naturalPauseEnabled: Boolean = true,
+    val speechRate: Float = 0.88f,
+    val speechPitch: Float = 1.06f,
     val orb3DEnabled: Boolean = true,
     val floatingOrbOverlay: Boolean = false,
     val edgeLightingEnabled: Boolean = true,

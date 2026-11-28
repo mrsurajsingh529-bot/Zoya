@@ -5,6 +5,7 @@ import android.app.Application
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.ai.GeminiClient
+import com.example.data.ApiKeyStatus
 import com.example.data.AppScreen
 import com.example.data.AutoReplyRule
 import com.example.data.ChatMessage
@@ -41,10 +42,13 @@ class ZoyaViewModel(application: Application) : AndroidViewModel(application) {
         }
         viewModelScope.launch {
             val loaded = prefs.stateFlow.first()
+            val hasSavedKey = loaded.geminiApiKey.isNotBlank()
             _uiState.update {
                 loaded.copy(
                     currentScreen = AppScreen.HOME,
-                    permissionGrantedMap = hardware.checkAllPermissions()
+                    permissionGrantedMap = hardware.checkAllPermissions(),
+                    apiKeyStatus = if (hasSavedKey) ApiKeyStatus.WORKING else ApiKeyStatus.UNSET,
+                    apiKeyStatusMessage = if (hasSavedKey) "Working • Saved on this phone." else "No key to check."
                 )
             }
         }
@@ -127,8 +131,74 @@ class ZoyaViewModel(application: Application) : AndroidViewModel(application) {
         persist()
     }
 
+    fun setGeminiApiKey(key: String) {
+        val clean = key.trim()
+        if (clean.isBlank()) {
+            _uiState.update {
+                it.copy(
+                    geminiApiKey = "",
+                    apiKeyStatus = ApiKeyStatus.UNSET,
+                    apiKeyStatusMessage = "No key to check.",
+                    apiErrorBanner = null
+                )
+            }
+            persist()
+            return
+        }
+
+        _uiState.update {
+            it.copy(
+                geminiApiKey = clean,
+                apiKeyStatus = ApiKeyStatus.CHECKING,
+                apiKeyStatusMessage = "Checking Gemini API key...",
+                apiErrorBanner = null
+            )
+        }
+        persist()
+
+        viewModelScope.launch {
+            val (ok, msg) = gemini.verifyApiKey(clean)
+            if (_uiState.value.geminiApiKey == clean) {
+                _uiState.update {
+                    it.copy(
+                        apiKeyStatus = if (ok) ApiKeyStatus.WORKING else ApiKeyStatus.INVALID,
+                        apiKeyStatusMessage = msg
+                    )
+                }
+            }
+        }
+    }
+
     fun setVoiceSettings(rate: Float, pitch: Float) {
-        _uiState.update { it.copy(speechRate = rate, speechPitch = pitch) }
+        _uiState.update { it.copy(cuteVoiceEnabled = false, speechRate = rate, speechPitch = pitch) }
+        persist()
+    }
+
+    fun setCuteVoiceEnabled(enabled: Boolean) {
+        val lang = _uiState.value.selectedLanguage
+        val isHindiOrUrdu = lang == TalkLanguage.HINDI || lang == TalkLanguage.URDU
+        _uiState.update {
+            it.copy(
+                cuteVoiceEnabled = enabled,
+                speechRate = if (enabled) (if (isHindiOrUrdu) 0.88f else 0.94f) else it.speechRate,
+                speechPitch = if (enabled) (if (isHindiOrUrdu) 1.06f else 1.10f) else it.speechPitch
+            )
+        }
+        persist()
+    }
+
+    fun setNaturalPauseEnabled(enabled: Boolean) {
+        _uiState.update { it.copy(naturalPauseEnabled = enabled) }
+        persist()
+    }
+
+    fun setElevenLabsSettings(apiKey: String, voiceId: String) {
+        _uiState.update {
+            it.copy(
+                elevenLabsApiKey = apiKey.trim(),
+                elevenLabsVoiceId = voiceId.trim().ifBlank { "21m00Tcm4TlvDq8ikWAM" }
+            )
+        }
         persist()
     }
 
@@ -167,6 +237,13 @@ class ZoyaViewModel(application: Application) : AndroidViewModel(application) {
         persist()
     }
 
+    fun updateNames(bossName: String, characterName: String) {
+        val cleanBoss = bossName.trim().ifBlank { "Suraj Boss" }
+        val cleanChar = characterName.trim().ifBlank { "Zoya" }
+        _uiState.update { it.copy(userName = cleanBoss, assistantName = cleanChar) }
+        persist()
+    }
+
     fun sendMessage(text: String, activity: Activity? = null, speakReply: Boolean = true) {
         val clean = text.trim()
         if (clean.isBlank()) return
@@ -195,12 +272,14 @@ class ZoyaViewModel(application: Application) : AndroidViewModel(application) {
             val result = gemini.chatWithZoya(
                 userText = clean,
                 userName = state.userName,
+                assistantName = state.assistantName,
                 mood = mood,
                 language = state.selectedLanguage,
                 memories = state.memories,
                 history = state.chatMessages,
                 model = state.selectedModel,
-                fastMode = state.fastMode
+                fastMode = state.fastMode,
+                apiKeyOverride = state.geminiApiKey
             )
 
             if (result.error != null) {
@@ -306,9 +385,11 @@ class ZoyaViewModel(application: Application) : AndroidViewModel(application) {
                 jpegBytes = jpegBytes,
                 prompt = prompt,
                 userName = state.userName,
+                assistantName = state.assistantName,
                 mood = mood,
                 language = state.selectedLanguage,
-                model = state.selectedModel
+                model = state.selectedModel,
+                apiKeyOverride = state.geminiApiKey
             )
             _uiState.update { it.copy(isThinking = false) }
             if (result.error != null) {
@@ -333,10 +414,12 @@ class ZoyaViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             val result = gemini.generateMorningBriefing(
                 userName = state.userName,
+                assistantName = state.assistantName,
                 mood = mood,
                 language = state.selectedLanguage,
                 remindersText = remindersText,
-                model = state.selectedModel
+                model = state.selectedModel,
+                apiKeyOverride = state.geminiApiKey
             )
             _uiState.update { it.copy(isThinking = false) }
             val text = if (result.error != null) {
@@ -351,7 +434,27 @@ class ZoyaViewModel(application: Application) : AndroidViewModel(application) {
 
     fun speakText(text: String) {
         val s = _uiState.value
-        hardware.speak(text, s.selectedLanguage, s.speechRate, s.speechPitch)
+        hardware.speak(
+            text = text,
+            language = s.selectedLanguage,
+            rate = s.speechRate,
+            pitch = s.speechPitch,
+            cuteVoiceEnabled = s.cuteVoiceEnabled,
+            naturalPauseEnabled = s.naturalPauseEnabled,
+            elevenLabsApiKey = s.elevenLabsApiKey,
+            elevenLabsVoiceId = s.elevenLabsVoiceId
+        )
+    }
+
+    fun speakCute(text: String, lang: String) {
+        val s = _uiState.value
+        hardware.speakCute(
+            text = text,
+            lang = lang,
+            naturalPauseEnabled = s.naturalPauseEnabled,
+            elevenLabsApiKey = s.elevenLabsApiKey,
+            elevenLabsVoiceId = s.elevenLabsVoiceId
+        )
     }
 
     fun dismissVoiceBanner() {

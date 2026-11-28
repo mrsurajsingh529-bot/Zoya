@@ -33,27 +33,64 @@ class GeminiClient {
 
     private val jsonMedia = "application/json; charset=utf-8".toMediaType()
 
-    private fun resolveApiKey(): String? {
+    private fun resolveApiKey(userProvidedKey: String? = null): String? {
+        val custom = userProvidedKey?.trim().orEmpty()
+        if (custom.isNotBlank() && custom != "MY_GEMINI_API_KEY" && custom != "null") {
+            return custom
+        }
         val key = BuildConfig.GEMINI_API_KEY.trim()
         return if (key.isBlank() || key == "MY_GEMINI_API_KEY" || key == "null") null else key
+    }
+
+    suspend fun verifyApiKey(rawKey: String): Pair<Boolean, String> = withContext(Dispatchers.IO) {
+        val trimmed = rawKey.trim()
+        if (trimmed.isBlank() || trimmed == "MY_GEMINI_API_KEY" || trimmed == "null") {
+            return@withContext false to "No key to check."
+        }
+        val url = "https://generativelanguage.googleapis.com/v1beta/models?key=$trimmed"
+        val request = Request.Builder()
+            .url(url)
+            .header("User-Agent", "aistudio-build")
+            .get()
+            .build()
+
+        try {
+            client.newCall(request).execute().use { response ->
+                val raw = response.body?.string().orEmpty()
+                if (response.isSuccessful) {
+                    true to "Working • Connected to Gemini."
+                } else {
+                    val errMsg = runCatching {
+                        JSONObject(raw).optJSONObject("error")?.optString("message")
+                    }.getOrNull()?.takeIf { it.isNotBlank() }
+                        ?: "Key rejected (HTTP ${response.code})."
+                    false to errMsg
+                }
+            }
+        } catch (e: Exception) {
+            false to (e.localizedMessage ?: "Network error while checking key.")
+        }
     }
 
     suspend fun chatWithZoya(
         userText: String,
         userName: String,
+        assistantName: String = "Zoya",
         mood: ZoyaMood,
         language: TalkLanguage,
         memories: List<MemoryFact>,
         history: List<ChatMessage>,
         model: String,
-        fastMode: Boolean
+        fastMode: Boolean,
+        apiKeyOverride: String = ""
     ): ZoyaAiResult = withContext(Dispatchers.IO) {
-        val apiKey = resolveApiKey()
+        val apiKey = resolveApiKey(apiKeyOverride)
             ?: return@withContext ZoyaAiResult(
                 reply = "",
-                error = "Gemini API key is not configured. Add GEMINI_API_KEY in Settings > Secrets and rebuild."
+                error = "Gemini API key is not configured. Open Settings > Gemini AI & models to paste and save your key."
             )
 
+        val safeAssistantName = assistantName.trim().ifBlank { "Zoya" }
         val memoryBlock = if (memories.isEmpty()) "None yet." else memories.joinToString("\n") { "- ${it.fact}" }
         val langInstruction = when (language) {
             TalkLanguage.URDU -> "Reply primarily in natural Roman Urdu / conversational Urdu mixed lightly with English if natural."
@@ -62,8 +99,9 @@ class GeminiClient {
         }
 
         val systemPrompt = """
-            You are Zoya AI (v4.7), a warm, expressive, intelligent personal AI companion created by Suraj Boss.
+            You are $safeAssistantName AI (v4.7), a warm, expressive, intelligent personal AI companion created by $userName.
             User's name: $userName.
+            Your character name: $safeAssistantName.
             Active Persona & Mood: ${mood.name} (${mood.emoji}) -> ${mood.systemBehavior}
             Language Rule: $langInstruction
             Keep responses concise (1-3 punchy sentences) unless the user asks for detailed explanation.
@@ -128,16 +166,19 @@ class GeminiClient {
         jpegBytes: ByteArray,
         prompt: String,
         userName: String,
+        assistantName: String = "Zoya",
         mood: ZoyaMood,
         language: TalkLanguage,
-        model: String
+        model: String,
+        apiKeyOverride: String = ""
     ): ZoyaAiResult = withContext(Dispatchers.IO) {
-        val apiKey = resolveApiKey()
+        val apiKey = resolveApiKey(apiKeyOverride)
             ?: return@withContext ZoyaAiResult(
                 reply = "",
-                error = "Gemini API key is not configured. Add GEMINI_API_KEY in Settings > Secrets and rebuild."
+                error = "Gemini API key is not configured. Open Settings > Gemini AI & models to paste and save your key."
             )
 
+        val safeAssistantName = assistantName.trim().ifBlank { "Zoya" }
         val base64Image = Base64.encodeToString(jpegBytes, Base64.NO_WRAP)
         val langHint = when (language) {
             TalkLanguage.URDU -> "Reply in conversational Roman Urdu."
@@ -149,7 +190,7 @@ class GeminiClient {
             put("systemInstruction", JSONObject().apply {
                 put("parts", JSONArray().put(JSONObject().put(
                     "text",
-                    "You are Zoya AI talking to $userName in ${mood.name} mood (${mood.systemBehavior}). $langHint Keep it clear, helpful, and under 3 sentences. Return JSON: {\"reply\": \"...\", \"action\": null, \"memoryToSave\": null}."
+                    "You are $safeAssistantName AI talking to $userName in ${mood.name} mood (${mood.systemBehavior}). $langHint Keep it clear, helpful, and under 3 sentences. Return JSON: {\"reply\": \"...\", \"action\": null, \"memoryToSave\": null}."
                 )))
             })
             put("contents", JSONArray().put(JSONObject().apply {
@@ -174,19 +215,22 @@ class GeminiClient {
 
     suspend fun generateMorningBriefing(
         userName: String,
+        assistantName: String = "Zoya",
         mood: ZoyaMood,
         language: TalkLanguage,
         remindersText: String,
-        model: String
+        model: String,
+        apiKeyOverride: String = ""
     ): ZoyaAiResult = withContext(Dispatchers.IO) {
-        val apiKey = resolveApiKey()
+        val apiKey = resolveApiKey(apiKeyOverride)
             ?: return@withContext ZoyaAiResult(
                 reply = "",
-                error = "Gemini API key is not configured. Add GEMINI_API_KEY in Settings > Secrets and rebuild."
+                error = "Gemini API key is not configured. Open Settings > Gemini AI & models to paste and save your key."
             )
 
+        val safeAssistantName = assistantName.trim().ifBlank { "Zoya" }
         val prompt = """
-            Give a warm Good Morning briefing to $userName in ${mood.name} mood (${mood.systemBehavior}) in ${language.label}.
+            You are $safeAssistantName AI. Give a warm Good Morning briefing to $userName in ${mood.name} mood (${mood.systemBehavior}) in ${language.label}.
             Mention today's weather is 24°C and clear, remind them of their tasks: $remindersText, and add an uplifting wish.
             Return JSON: {"reply": "...", "action": null, "memoryToSave": null}.
         """.trimIndent()

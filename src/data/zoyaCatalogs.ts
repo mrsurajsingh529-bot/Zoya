@@ -160,6 +160,7 @@ export const DEFAULT_AUTO_REPLIES: AutoReplyRule[] = [
 
 export const DEFAULT_PERSISTENT_STATE: ZoyaPersistentSettings = {
   userName: 'Suraj Boss',
+  assistantName: 'Zoya',
   selectedThemeId: 'obsidian_ember',
   selectedAvatarId: 'zoya_classic',
   selectedMoodId: 'bestie',
@@ -167,8 +168,13 @@ export const DEFAULT_PERSISTENT_STATE: ZoyaPersistentSettings = {
   wakeWordEnabled: false,
   fastMode: true,
   selectedModel: 'gemini-4-hydrogen',
-  speechRate: 1.05,
-  speechPitch: 1.08,
+  geminiApiKey: '',
+  elevenLabsApiKey: '',
+  elevenLabsVoiceId: '21m00Tcm4TlvDq8ikWAM',
+  cuteVoiceEnabled: true,
+  naturalPauseEnabled: true,
+  speechRate: 0.88,
+  speechPitch: 1.06,
   orb3DEnabled: true,
   floatingOrbOverlay: false,
   edgeLightingEnabled: true,

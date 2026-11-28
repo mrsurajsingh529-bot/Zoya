@@ -12,8 +12,12 @@ const __dirname = path.dirname(__filename);
 
 const PORT = Number(process.env.PORT) || 3000;
 
-function getAiClient(): GoogleGenAI | null {
-  const key = process.env.GEMINI_API_KEY?.trim();
+function getAiClient(customKey?: string): GoogleGenAI | null {
+  const override = customKey?.trim();
+  const key =
+    override && override !== 'MY_GEMINI_API_KEY'
+      ? override
+      : process.env.GEMINI_API_KEY?.trim();
   if (!key || key === 'MY_GEMINI_API_KEY') return null;
   return new GoogleGenAI({
     apiKey: key,
@@ -36,14 +40,150 @@ async function startServer() {
 
   app.get('/api/health', (_req, res) => {
     const key = process.env.GEMINI_API_KEY?.trim();
+    const elKey = process.env.ELEVENLABS_API_KEY?.trim();
     res.json({
       ok: true,
       aiConfigured: Boolean(key && key !== 'MY_GEMINI_API_KEY'),
+      elevenLabsConfigured: Boolean(elKey),
     });
   });
 
+  app.post('/api/zoya/verify-key', async (req, res) => {
+    const rawKey = typeof req.body?.apiKey === 'string' ? req.body.apiKey.trim() : '';
+    if (!rawKey || rawKey === 'MY_GEMINI_API_KEY') {
+      return res.status(400).json({ ok: false, error: 'No key to check.' });
+    }
+
+    try {
+      const response = await fetch(
+        `https://generativelanguage.googleapis.com/v1beta/models?key=${encodeURIComponent(rawKey)}`,
+        {
+          method: 'GET',
+          headers: { 'User-Agent': 'aistudio-build' },
+        }
+      );
+      if (response.ok) {
+        return res.json({ ok: true, message: 'Working • Connected to Gemini.' });
+      }
+      const errData = (await response.json().catch(() => null)) as
+        | { error?: { message?: string } }
+        | null;
+      const errMsg = errData?.error?.message || `Key rejected (HTTP ${response.status}).`;
+      return res.status(400).json({ ok: false, error: errMsg });
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : 'Network error while checking key.';
+      return res.status(502).json({ ok: false, error: msg });
+    }
+  });
+
+  app.post('/api/zoya/verify-elevenlabs-key', async (req, res) => {
+    const rawKey = typeof req.body?.apiKey === 'string' ? req.body.apiKey.trim() : '';
+    if (!rawKey) {
+      return res.status(400).json({ ok: false, error: 'No key to check.' });
+    }
+
+    try {
+      const response = await fetch('https://api.elevenlabs.io/v1/user', {
+        method: 'GET',
+        headers: {
+          'xi-api-key': rawKey,
+          Accept: 'application/json',
+        },
+      });
+      if (response.ok) {
+        return res.json({ ok: true, message: 'Working • Connected to ElevenLabs.' });
+      }
+      const errData = (await response.json().catch(() => null)) as
+        | { detail?: { message?: string } | string }
+        | null;
+      const detail =
+        typeof errData?.detail === 'string'
+          ? errData.detail
+          : errData?.detail?.message || `Key rejected (HTTP ${response.status}).`;
+      return res.status(400).json({ ok: false, error: detail });
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : 'Network error while checking ElevenLabs key.';
+      return res.status(502).json({ ok: false, error: msg });
+    }
+  });
+
+  app.post('/api/zoya/tts', async (req, res) => {
+    const headerKey =
+      typeof req.headers['x-elevenlabs-api-key'] === 'string'
+        ? req.headers['x-elevenlabs-api-key'].trim()
+        : '';
+    const apiKey = headerKey || process.env.ELEVENLABS_API_KEY?.trim() || '';
+    if (!apiKey) {
+      return res.status(503).json({ error: 'ElevenLabs API key not configured.' });
+    }
+
+    const rawText = typeof req.body?.text === 'string' ? req.body.text.trim() : '';
+    if (!rawText) {
+      return res.status(400).json({ error: 'Text is required for speech synthesis.' });
+    }
+    const cleanText = rawText.slice(0, 2000);
+    const requestedVoiceId =
+      typeof req.body?.voiceId === 'string' ? req.body.voiceId.trim() : '21m00Tcm4TlvDq8ikWAM';
+    const safeVoiceId = /^[A-Za-z0-9]{10,40}$/.test(requestedVoiceId)
+      ? requestedVoiceId
+      : '21m00Tcm4TlvDq8ikWAM';
+    const requestedSpeed =
+      typeof req.body?.speed === 'number' && Number.isFinite(req.body.speed)
+        ? Math.max(0.75, Math.min(1.15, req.body.speed))
+        : 0.9;
+
+    // Gentle sentence pause formatting so ElevenLabs breathes naturally between sentences
+    const pacedText = cleanText
+      .replace(/([.!?।])\s+/g, '$1 ... ')
+      .replace(/\n+/g, ' ... ');
+
+    try {
+      const upstream = await fetch(
+        `https://api.elevenlabs.io/v1/text-to-speech/${encodeURIComponent(safeVoiceId)}`,
+        {
+          method: 'POST',
+          headers: {
+            'xi-api-key': apiKey,
+            'Content-Type': 'application/json',
+            Accept: 'audio/mpeg',
+          },
+          body: JSON.stringify({
+            text: pacedText,
+            model_id: 'eleven_multilingual_v2',
+            voice_settings: {
+              stability: 0.42,
+              similarity_boost: 0.82,
+              style: 0.35,
+              use_speaker_boost: true,
+              speed: requestedSpeed,
+            },
+          }),
+        }
+      );
+
+      if (!upstream.ok) {
+        const errBody = await upstream.text().catch(() => '');
+        return res.status(upstream.status >= 400 && upstream.status < 500 ? 400 : 502).json({
+          error: errBody || `ElevenLabs TTS failed (${upstream.status}).`,
+        });
+      }
+
+      const audioBuffer = Buffer.from(await upstream.arrayBuffer());
+      res.setHeader('Content-Type', 'audio/mpeg');
+      res.setHeader('Cache-Control', 'no-store');
+      return res.send(audioBuffer);
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : 'ElevenLabs TTS request failed.';
+      return res.status(502).json({ error: msg });
+    }
+  });
+
   app.post('/api/zoya/chat', async (req, res) => {
-    const ai = getAiClient();
+    const customKey =
+      typeof req.headers['x-gemini-api-key'] === 'string'
+        ? req.headers['x-gemini-api-key']
+        : undefined;
+    const ai = getAiClient(customKey);
     if (!ai) {
       return res.status(503).json({
         error: 'Gemini API key is not configured. Check Settings > Secrets.',
@@ -54,6 +194,7 @@ async function startServer() {
       const {
         userText,
         userName = 'Suraj Boss',
+        assistantName = 'Zoya',
         moodName = 'Bestie',
         moodEmoji = '✌️',
         moodBehavior = '',
@@ -63,6 +204,11 @@ async function startServer() {
         model: requestedModel,
         fastMode = true,
       } = req.body ?? {};
+
+      const safeAssistantName =
+        typeof assistantName === 'string' && assistantName.trim()
+          ? assistantName.trim().slice(0, 40)
+          : 'Zoya';
 
       if (!userText || typeof userText !== 'string') {
         return res.status(400).json({ error: 'Message text is required.' });
@@ -80,8 +226,9 @@ async function startServer() {
           ? 'Reply primarily in natural conversational Hinglish / Roman Hindi.'
           : 'Reply in natural, expressive English.';
 
-      const systemInstruction = `You are Zoya AI (v4.7), a warm, expressive, intelligent personal AI companion created by Suraj Boss.
+      const systemInstruction = `You are ${safeAssistantName} AI (v4.7), a warm, expressive, intelligent personal AI companion created by ${userName}.
 User's name: ${userName}.
+Your character name: ${safeAssistantName}.
 Active Persona & Mood: ${moodName} (${moodEmoji}) -> ${moodBehavior}
 Language Rule: ${langInstruction}
 Keep responses concise (1-3 punchy, natural sentences) unless detailed explanation is requested.
@@ -156,7 +303,11 @@ If the user says "yaad rakhna" or shares a personal preference/fact to remember,
   });
 
   app.post('/api/zoya/vision', async (req, res) => {
-    const ai = getAiClient();
+    const customKey =
+      typeof req.headers['x-gemini-api-key'] === 'string'
+        ? req.headers['x-gemini-api-key']
+        : undefined;
+    const ai = getAiClient(customKey);
     if (!ai) {
       return res.status(503).json({
         error: 'Gemini API key is not configured. Check Settings > Secrets.',
@@ -169,11 +320,17 @@ If the user says "yaad rakhna" or shares a personal preference/fact to remember,
         mimeType = 'image/jpeg',
         prompt = 'Describe what you see and respond warmly.',
         userName = 'Suraj Boss',
+        assistantName = 'Zoya',
         moodName = 'Bestie',
         moodBehavior = '',
         language = 'Hindi',
         model: requestedModel,
       } = req.body ?? {};
+
+      const safeAssistantName =
+        typeof assistantName === 'string' && assistantName.trim()
+          ? assistantName.trim().slice(0, 40)
+          : 'Zoya';
 
       if (!imageBase64 || typeof imageBase64 !== 'string') {
         return res.status(400).json({ error: 'Image data is required.' });
@@ -196,7 +353,7 @@ If the user says "yaad rakhna" or shares a personal preference/fact to remember,
           ],
         },
         config: {
-          systemInstruction: `You are Zoya AI talking to ${userName} in ${moodName} mood (${moodBehavior}). ${langHint} Keep your response clear and under 3 sentences.`,
+          systemInstruction: `You are ${safeAssistantName} AI talking to ${userName} in ${moodName} mood (${moodBehavior}). ${langHint} Keep your response clear and under 3 sentences.`,
         },
       });
 
@@ -208,7 +365,11 @@ If the user says "yaad rakhna" or shares a personal preference/fact to remember,
   });
 
   app.post('/api/zoya/briefing', async (req, res) => {
-    const ai = getAiClient();
+    const customKey =
+      typeof req.headers['x-gemini-api-key'] === 'string'
+        ? req.headers['x-gemini-api-key']
+        : undefined;
+    const ai = getAiClient(customKey);
     if (!ai) {
       return res.status(503).json({
         error: 'Gemini API key is not configured. Check Settings > Secrets.',
@@ -218,6 +379,7 @@ If the user says "yaad rakhna" or shares a personal preference/fact to remember,
     try {
       const {
         userName = 'Suraj Boss',
+        assistantName = 'Zoya',
         moodName = 'Bestie',
         moodBehavior = '',
         language = 'Hindi',
@@ -225,9 +387,14 @@ If the user says "yaad rakhna" or shares a personal preference/fact to remember,
         model: requestedModel,
       } = req.body ?? {};
 
+      const safeAssistantName =
+        typeof assistantName === 'string' && assistantName.trim()
+          ? assistantName.trim().slice(0, 40)
+          : 'Zoya';
+
       const response = await ai.models.generateContent({
         model: resolveValidModel(requestedModel),
-        contents: `Give a warm Good Morning briefing to ${userName} in ${moodName} mood (${moodBehavior}) in ${language}. Mention today's weather (24°C, clear sky), remind them of their schedule (${remindersText}), and add a motivational wish in 2-3 short sentences.`,
+        contents: `You are ${safeAssistantName} AI. Give a warm Good Morning briefing to ${userName} in ${moodName} mood (${moodBehavior}) in ${language}. Mention today's weather (24°C, clear sky), remind them of their schedule (${remindersText}), and add a motivational wish in 2-3 short sentences.`,
       });
 
       res.json({ reply: response.text ?? '' });

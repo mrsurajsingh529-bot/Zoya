@@ -26,6 +26,7 @@ import type {
 } from './data/zoyaTypes';
 import {
   openWhatsAppShare,
+  speakCute,
   speakZoya,
   startVoiceRecognition,
   startWebSiren,
@@ -92,7 +93,12 @@ function loadInitialSettings(): ZoyaPersistentSettings {
       ...DEFAULT_PERSISTENT_STATE,
       ...parsed,
       userName: migratedUserName,
+      assistantName: parsed.assistantName?.trim() || 'Zoya',
       memories: migratedMemories,
+      elevenLabsApiKey: parsed.elevenLabsApiKey ?? '',
+      elevenLabsVoiceId: parsed.elevenLabsVoiceId || '21m00Tcm4TlvDq8ikWAM',
+      cuteVoiceEnabled: parsed.cuteVoiceEnabled ?? true,
+      naturalPauseEnabled: parsed.naturalPauseEnabled ?? true,
       hardwareState: {
         ...DEFAULT_PERSISTENT_STATE.hardwareState,
         ...(parsed.hardwareState ?? {}),
@@ -120,6 +126,7 @@ export default function App() {
   const [lastReply, setLastReply] = useState('');
   const [apiError, setApiError] = useState<string | null>(null);
   const [briefingText, setBriefingText] = useState<string | null>(null);
+  const [serverElevenLabs, setServerElevenLabs] = useState(false);
 
   const [touchGuardArmed, setTouchGuardArmed] = useState(false);
   const [touchGuardAlarm, setTouchGuardAlarm] = useState(false);
@@ -181,6 +188,15 @@ export default function App() {
     setApiError(null);
   };
 
+  useEffect(() => {
+    fetch('/api/health')
+      .then((r) => r.json())
+      .then((d) => {
+        if (d?.elevenLabsConfigured) setServerElevenLabs(true);
+      })
+      .catch(() => {});
+  }, []);
+
   const speak = (text: string) => {
     speakZoya(
       text,
@@ -188,7 +204,14 @@ export default function App() {
       settings.speechRate,
       settings.speechPitch,
       () => setIsSpeaking(true),
-      () => setIsSpeaking(false)
+      () => setIsSpeaking(false),
+      settings.cuteVoiceEnabled ?? true,
+      {
+        naturalPause: settings.naturalPauseEnabled ?? true,
+        elevenLabsApiKey: settings.elevenLabsApiKey,
+        elevenLabsVoiceId: settings.elevenLabsVoiceId || '21m00Tcm4TlvDq8ikWAM',
+        useServerElevenLabs: serverElevenLabs,
+      }
     );
   };
 
@@ -310,12 +333,17 @@ export default function App() {
     setLastTranscript(clean);
 
     try {
+      const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+      if (settings.geminiApiKey.trim()) {
+        headers['x-gemini-api-key'] = settings.geminiApiKey.trim();
+      }
       const res = await fetch('/api/zoya/chat', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers,
         body: JSON.stringify({
           userText: clean,
           userName: settings.userName,
+          assistantName: settings.assistantName || 'Zoya',
           moodName: mood.name,
           moodEmoji: mood.emoji,
           moodBehavior: mood.systemBehavior,
@@ -406,13 +434,18 @@ export default function App() {
     setIsThinking(true);
     setApiError(null);
     try {
+      const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+      if (settings.geminiApiKey.trim()) {
+        headers['x-gemini-api-key'] = settings.geminiApiKey.trim();
+      }
       const res = await fetch('/api/zoya/vision', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers,
         body: JSON.stringify({
           imageBase64: dataUrl,
           prompt,
           userName: settings.userName,
+          assistantName: settings.assistantName || 'Zoya',
           moodName: mood.name,
           moodBehavior: mood.systemBehavior,
           language: settings.selectedLanguage,
@@ -443,11 +476,16 @@ export default function App() {
         .join(', ') || 'No pending reminders';
 
     try {
+      const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+      if (settings.geminiApiKey.trim()) {
+        headers['x-gemini-api-key'] = settings.geminiApiKey.trim();
+      }
       const res = await fetch('/api/zoya/briefing', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers,
         body: JSON.stringify({
           userName: settings.userName,
+          assistantName: settings.assistantName || 'Zoya',
           moodName: mood.name,
           moodBehavior: mood.systemBehavior,
           language: settings.selectedLanguage,
@@ -561,6 +599,7 @@ export default function App() {
           <ChatHistoryScreen
             messages={settings.chatMessages}
             userName={settings.userName}
+            assistantName={settings.assistantName || 'Zoya'}
             theme={theme}
             onBack={navigateBack}
             onSend={sendMessage}
@@ -764,7 +803,39 @@ export default function App() {
             theme={theme}
             onBack={navigateBack}
             onUpdate={updateSettings}
-            onTestVoice={() => speak('Assalamualaikum! Main Zoya hoon, aapki voice assistant.')}
+            onTestVoice={() => {
+              const firstName = settings.userName.split(/\s+/)[0] || 'Suraj';
+              const charName = settings.assistantName || 'Zoya';
+              if (settings.selectedLanguage === 'English') {
+                speak(`Hii ${firstName}, I am ${charName}. How are you today?`);
+              } else {
+                speak(`Hii ${firstName}, kaise ho aap? Main ${charName} hoon, bilkul aapke saath.`);
+              }
+            }}
+            onTestHindiCute={() => {
+              const firstName = settings.userName.split(/\s+/)[0] || 'Suraj';
+              const charName = settings.assistantName || 'Zoya';
+              speakCute(`Hii ${firstName}, kaise ho aap? Main ${charName} hoon, bilkul real dost ki tarah baat kar rahi hoon.`, 'hindi', {
+                naturalPause: settings.naturalPauseEnabled ?? true,
+                elevenLabsApiKey: settings.elevenLabsApiKey,
+                elevenLabsVoiceId: settings.elevenLabsVoiceId || '21m00Tcm4TlvDq8ikWAM',
+                useServerElevenLabs: serverElevenLabs,
+                onStart: () => setIsSpeaking(true),
+                onEnd: () => setIsSpeaking(false),
+              });
+            }}
+            onTestEnglishCute={() => {
+              const firstName = settings.userName.split(/\s+/)[0] || 'Suraj';
+              const charName = settings.assistantName || 'Zoya';
+              speakCute(`Hii ${firstName}, I am ${charName}. How are you? Tell me everything, I am listening carefully.`, 'english', {
+                naturalPause: settings.naturalPauseEnabled ?? true,
+                elevenLabsApiKey: settings.elevenLabsApiKey,
+                elevenLabsVoiceId: settings.elevenLabsVoiceId || '21m00Tcm4TlvDq8ikWAM',
+                useServerElevenLabs: serverElevenLabs,
+                onStart: () => setIsSpeaking(true),
+                onEnd: () => setIsSpeaking(false),
+              });
+            }}
           />
         )}
         {screen === 'GEMINI_MODELS' && (
@@ -781,6 +852,7 @@ export default function App() {
             theme={theme}
             onBack={navigateBack}
             onOpenChatHistory={() => navigateTo('CHAT_HISTORY')}
+            onUpdate={updateSettings}
           />
         )}
       </main>

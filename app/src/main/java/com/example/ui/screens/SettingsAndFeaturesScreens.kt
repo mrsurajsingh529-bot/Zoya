@@ -2,6 +2,7 @@ package com.example.ui.screens
 
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -33,10 +34,12 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.automirrored.rounded.Message
+import androidx.compose.material.icons.automirrored.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.Alarm
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.BatteryChargingFull
 import androidx.compose.material.icons.rounded.Bluetooth
+import androidx.compose.material.icons.rounded.Bolt
 import androidx.compose.material.icons.rounded.Brush
 import androidx.compose.material.icons.rounded.Call
 import androidx.compose.material.icons.rounded.CallEnd
@@ -47,6 +50,7 @@ import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.Face
 import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.GraphicEq
+import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.Layers
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.Memory
@@ -62,6 +66,8 @@ import androidx.compose.material.icons.rounded.SettingsApplications
 import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material.icons.rounded.VerifiedUser
+import androidx.compose.material.icons.rounded.Visibility
+import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.material.icons.rounded.Warning
 import androidx.compose.material.icons.rounded.WbSunny
 import androidx.compose.material3.Button
@@ -71,6 +77,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
@@ -79,6 +86,7 @@ import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -93,6 +101,8 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -100,6 +110,7 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import com.example.data.ApiKeyStatus
 import com.example.data.AppScreen
 import com.example.data.EdgeStyle
 import com.example.data.ZoyaCatalogs
@@ -148,7 +159,12 @@ fun SettingsScreen(
         SettingsMenuEntry("Auto Reply", "WhatsApp, Telegram, Instagram, SMS", Icons.AutoMirrored.Rounded.Message, AppScreen.AUTO_REPLY),
         SettingsMenuEntry("Whiteboard", "Drawing + AI drawing", Icons.Rounded.Brush, AppScreen.WHITEBOARD),
         SettingsMenuEntry("Permissions", "$allowedCount/12 allowed", Icons.Rounded.Security, AppScreen.PERMISSIONS),
-        SettingsMenuEntry("Gemini AI & models", "${state.selectedModel} • Fast mode", Icons.Rounded.Tune, AppScreen.GEMINI_MODELS),
+        SettingsMenuEntry(
+            "Gemini AI & models",
+            "${state.selectedModel} • ${if (state.apiKeyStatus == ApiKeyStatus.WORKING) "Key working" else if (state.geminiApiKey.isNotBlank()) "Key saved" else "Add API key"}",
+            Icons.Rounded.Tune,
+            AppScreen.GEMINI_MODELS
+        ),
         SettingsMenuEntry("Memory", "$memKb KB / 20 MB", Icons.Rounded.Memory, AppScreen.MEMORY),
         SettingsMenuEntry("Creator Links & License", "Suraj Boss • YouTube, IG, WA", Icons.Rounded.VerifiedUser, AppScreen.CREATOR_LINKS)
     )
@@ -1623,8 +1639,21 @@ fun VoiceSpeedOverlayScreen(
     theme: ZoyaTheme,
     viewModel: ZoyaViewModel
 ) {
-    var rate by remember { mutableFloatStateOf(state.speechRate) }
-    var pitch by remember { mutableFloatStateOf(state.speechPitch) }
+    val isHindiOrUrdu = state.selectedLanguage == com.example.data.TalkLanguage.HINDI ||
+        state.selectedLanguage == com.example.data.TalkLanguage.URDU
+    val targetRate = if (state.cuteVoiceEnabled) (if (isHindiOrUrdu) 0.88f else 0.94f) else state.speechRate
+    val targetPitch = if (state.cuteVoiceEnabled) (if (isHindiOrUrdu) 1.06f else 1.10f) else state.speechPitch
+    var rate by remember(state.cuteVoiceEnabled, state.selectedLanguage, state.speechRate) {
+        mutableFloatStateOf(targetRate)
+    }
+    var pitch by remember(state.cuteVoiceEnabled, state.selectedLanguage, state.speechPitch) {
+        mutableFloatStateOf(targetPitch)
+    }
+    var elKeyInput by remember(state.elevenLabsApiKey) { mutableStateOf(state.elevenLabsApiKey) }
+    var elVoiceInput by remember(state.elevenLabsVoiceId) { mutableStateOf(state.elevenLabsVoiceId) }
+    var showElKey by remember { mutableStateOf(false) }
+
+    val firstName = state.userName.trim().split(Regex("\\s+")).firstOrNull()?.ifBlank { "Suraj" } ?: "Suraj"
 
     Column(
         modifier = Modifier
@@ -1634,7 +1663,7 @@ fun VoiceSpeedOverlayScreen(
     ) {
         ZoyaSubScreenTopBar(
             title = "Awaaz, Speed & Overlay",
-            subtitle = "Voice, fast mode, orb",
+            subtitle = "Natural female voice & pauses",
             theme = theme,
             onBack = { viewModel.navigateBack() }
         )
@@ -1643,6 +1672,24 @@ fun VoiceSpeedOverlayScreen(
             verticalArrangement = Arrangement.spacedBy(12.dp),
             modifier = Modifier.padding(16.dp)
         ) {
+            ZoyaToggleRow(
+                icon = Icons.Rounded.Favorite,
+                title = "Natural Hindi Female Voice",
+                subtitle = "Real human tone · Hindi: 1.06 pitch, 0.88x (no robot)",
+                checked = state.cuteVoiceEnabled,
+                theme = theme,
+                onCheckedChange = { viewModel.setCuteVoiceEnabled(it) }
+            )
+
+            ZoyaToggleRow(
+                icon = Icons.Rounded.GraphicEq,
+                title = "Natural Sentence Pauses",
+                subtitle = "Har sentence ke baad halka sa ruk kar bolegi",
+                checked = state.naturalPauseEnabled,
+                theme = theme,
+                onCheckedChange = { viewModel.setNaturalPauseEnabled(it) }
+            )
+
             ZoyaCardSurface(theme = theme) {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Text("Voice Speed: ${String.format(Locale.US, "%.2fx", rate)}", color = Color.White, fontWeight = FontWeight.SemiBold)
@@ -1652,7 +1699,7 @@ fun VoiceSpeedOverlayScreen(
                             rate = it
                             viewModel.setVoiceSettings(rate, pitch)
                         },
-                        valueRange = 0.7f..1.6f,
+                        valueRange = 0.7f..1.4f,
                         colors = SliderDefaults.colors(thumbColor = Color.White, activeTrackColor = theme.accent)
                     )
                     Text("Voice Pitch: ${String.format(Locale.US, "%.2f", pitch)}", color = Color.White, fontWeight = FontWeight.SemiBold)
@@ -1662,15 +1709,112 @@ fun VoiceSpeedOverlayScreen(
                             pitch = it
                             viewModel.setVoiceSettings(rate, pitch)
                         },
-                        valueRange = 0.75f..1.4f,
+                        valueRange = 0.8f..1.35f,
                         colors = SliderDefaults.colors(thumbColor = Color.White, activeTrackColor = theme.accent)
                     )
                     Button(
-                        onClick = { viewModel.speakText("Assalamualaikum! Main Zoya hoon, aapki voice assistant.") },
+                        onClick = {
+                            val sample = if (state.selectedLanguage == com.example.data.TalkLanguage.ENGLISH) {
+                                "Hii $firstName, how are you today? Take a small breath, I am right here with you."
+                            } else {
+                                "Hii $firstName, kaise ho aap? Main Zoya hoon, bilkul aapke saath."
+                            }
+                            viewModel.speakText(sample)
+                        },
                         colors = ButtonDefaults.buttonColors(containerColor = theme.accent),
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         Text("Test Zoya Awaaz", color = Color.White, fontWeight = FontWeight.Bold)
+                    }
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Button(
+                            onClick = {
+                                viewModel.speakCute(
+                                    "Hii $firstName, kaise ho aap? Main Zoya hoon, bilkul real dost ki tarah baat kar rahi hoon.",
+                                    "hindi"
+                                )
+                            },
+                            colors = ButtonDefaults.buttonColors(containerColor = Color.White.copy(alpha = 0.08f)),
+                            border = BorderStroke(1.dp, Color.White.copy(alpha = 0.16f)),
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Text("Test Hindi Natural", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                        }
+                        Button(
+                            onClick = {
+                                viewModel.speakCute(
+                                    "Hii $firstName, how are you? Tell me everything, I am listening carefully.",
+                                    "english"
+                                )
+                            },
+                            colors = ButtonDefaults.buttonColors(containerColor = Color.White.copy(alpha = 0.08f)),
+                            border = BorderStroke(1.dp, Color.White.copy(alpha = 0.16f)),
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Text("Test English Natural", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                        }
+                    }
+                }
+            }
+
+            ZoyaCardSurface(theme = theme) {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        "Voice - ElevenLabs key (optional)",
+                        color = Color.White,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 15.sp
+                    )
+                    Text(
+                        "Ultra-realistic human AI voice · falls back to Android Hindi Female voice",
+                        color = Color.White.copy(alpha = 0.65f),
+                        fontSize = 12.sp
+                    )
+                    OutlinedTextField(
+                        value = elKeyInput,
+                        onValueChange = { elKeyInput = it },
+                        placeholder = { Text("Paste your ElevenLabs API key", color = Color.White.copy(alpha = 0.45f)) },
+                        singleLine = true,
+                        visualTransformation = if (showElKey) VisualTransformation.None else PasswordVisualTransformation(),
+                        trailingIcon = {
+                            IconButton(onClick = { showElKey = !showElKey }) {
+                                Icon(
+                                    imageVector = if (showElKey) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility,
+                                    contentDescription = "Toggle ElevenLabs key visibility",
+                                    tint = Color.White.copy(alpha = 0.7f)
+                                )
+                            }
+                        },
+                        colors = OutlinedTextFieldDefaults.colors(
+                            focusedTextColor = Color.White,
+                            unfocusedTextColor = Color.White,
+                            focusedBorderColor = theme.accent,
+                            unfocusedBorderColor = theme.surfaceBorder
+                        ),
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    OutlinedTextField(
+                        value = elVoiceInput,
+                        onValueChange = { elVoiceInput = it },
+                        label = { Text("ElevenLabs Voice ID", color = Color.White.copy(alpha = 0.65f)) },
+                        singleLine = true,
+                        colors = OutlinedTextFieldDefaults.colors(
+                            focusedTextColor = Color.White,
+                            unfocusedTextColor = Color.White,
+                            focusedBorderColor = theme.accent,
+                            unfocusedBorderColor = theme.surfaceBorder
+                        ),
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    Button(
+                        onClick = { viewModel.setElevenLabsSettings(elKeyInput, elVoiceInput) },
+                        colors = ButtonDefaults.buttonColors(containerColor = theme.accent),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text("Save ElevenLabs key", color = Color.White, fontWeight = FontWeight.Bold)
                     }
                 }
             }
@@ -1702,10 +1846,30 @@ fun GeminiModelsScreen(
     viewModel: ZoyaViewModel
 ) {
     val models = listOf(
-        "gemini-4-hydrogen" to "Gemini 4 Hydrogen (Recommended • Fast + Smart)",
+        "gemini-4-hydrogen" to "Gemini 4 Hydrogen (Fast + Smart)",
         "gemini-3.1-flash-lite" to "Gemini 3.1 Flash Lite (Ultra-Low Latency)",
         "gemini-4-neon" to "Gemini 4 Neon (Deep Reasoning)"
     )
+
+    var apiKeyInput by remember { mutableStateOf(state.geminiApiKey) }
+    var showKey by remember { mutableStateOf(false) }
+    var modelMenuExpanded by remember { mutableStateOf(false) }
+
+    LaunchedEffect(state.geminiApiKey) {
+        if (apiKeyInput.isBlank() && state.geminiApiKey.isNotBlank()) {
+            apiKeyInput = state.geminiApiKey
+        }
+    }
+
+    val activeModelLabel = models.firstOrNull { it.first == state.selectedModel }?.second
+        ?: state.selectedModel
+
+    val (badgeLabel, badgeColor) = when (state.apiKeyStatus) {
+        ApiKeyStatus.WORKING -> "Working" to Color(0xFF4ADE80)
+        ApiKeyStatus.CHECKING -> "Checking..." to Color(0xFF60A5FA)
+        ApiKeyStatus.INVALID -> "Not working" to Color(0xFFFBBF24)
+        ApiKeyStatus.UNSET -> "Add a key" to Color(0xFFFBBF24)
+    }
 
     Column(
         modifier = Modifier
@@ -1715,44 +1879,252 @@ fun GeminiModelsScreen(
     ) {
         ZoyaSubScreenTopBar(
             title = "Gemini AI & models",
-            subtitle = "Model selection & Fast mode",
+            subtitle = "v4.7 • by Suraj Boss",
             theme = theme,
             onBack = { viewModel.navigateBack() }
         )
 
         Column(
             verticalArrangement = Arrangement.spacedBy(12.dp),
-            modifier = Modifier.padding(16.dp)
+            modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp)
         ) {
-            ZoyaToggleRow(
-                icon = Icons.Rounded.GraphicEq,
-                title = "Fast mode",
-                subtitle = "Jaldi jawab (low thinking latency)",
-                checked = state.fastMode,
-                theme = theme,
-                onCheckedChange = { viewModel.setFastMode(it) }
+            Text(
+                text = "Zoya talks through your own Gemini key. Stored only on this phone.",
+                color = Color.White.copy(alpha = 0.62f),
+                fontSize = 12.sp
             )
 
-            models.forEach { (id, desc) ->
-                val selected = state.selectedModel == id
-                ZoyaCardSurface(
-                    theme = theme,
-                    highlighted = selected,
-                    onClick = { viewModel.selectModel(id) }
-                ) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        ZoyaIconBadge(icon = Icons.Rounded.Tune, theme = theme)
-                        Spacer(modifier = Modifier.width(12.dp))
+            ZoyaCardSurface(theme = theme) {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
                         Column(modifier = Modifier.weight(1f)) {
-                            Text(id, color = Color.White, fontWeight = FontWeight.Bold, fontSize = 14.sp)
-                            Text(desc, color = Color.White.copy(alpha = 0.6f), fontSize = 12.sp)
+                            Text(
+                                text = "Gemini API key",
+                                color = Color.White,
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 14.5.sp
+                            )
+                            Spacer(modifier = Modifier.height(2.dp))
+                            Text(
+                                text = "aistudio.google.com se free key",
+                                color = Color.White.copy(alpha = 0.6f),
+                                fontSize = 11.5.sp
+                            )
                         }
-                        if (selected) {
-                            Icon(Icons.Rounded.CheckCircle, contentDescription = null, tint = Color(0xFF10B981))
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Icon(
+                                imageVector = if (state.apiKeyStatus == ApiKeyStatus.WORKING) {
+                                    Icons.Rounded.CheckCircle
+                                } else {
+                                    Icons.Rounded.Warning
+                                },
+                                contentDescription = null,
+                                tint = badgeColor,
+                                modifier = Modifier.size(14.dp)
+                            )
+                            Text(
+                                text = badgeLabel,
+                                color = badgeColor,
+                                fontSize = 11.5.sp,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                        }
+                    }
+
+                    OutlinedTextField(
+                        value = apiKeyInput,
+                        onValueChange = { apiKeyInput = it },
+                        placeholder = {
+                            Text(
+                                text = "Key yahan paste karo",
+                                color = Color.White.copy(alpha = 0.45f),
+                                fontSize = 13.sp
+                            )
+                        },
+                        singleLine = true,
+                        visualTransformation = if (showKey) VisualTransformation.None else PasswordVisualTransformation(),
+                        trailingIcon = {
+                            IconButton(onClick = { showKey = !showKey }) {
+                                Icon(
+                                    imageVector = if (showKey) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility,
+                                    contentDescription = if (showKey) "Hide key" else "Show key",
+                                    tint = Color.White.copy(alpha = 0.65f)
+                                )
+                            }
+                        },
+                        colors = OutlinedTextFieldDefaults.colors(
+                            focusedTextColor = Color.White,
+                            unfocusedTextColor = Color.White,
+                            focusedContainerColor = Color.Black.copy(alpha = 0.34f),
+                            unfocusedContainerColor = Color.Black.copy(alpha = 0.34f),
+                            focusedBorderColor = theme.accent,
+                            unfocusedBorderColor = theme.surfaceBorder.copy(alpha = 0.9f),
+                            cursorColor = theme.accent
+                        ),
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    )
+
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Box(
+                            contentAlignment = Alignment.Center,
+                            modifier = Modifier
+                                .width(140.dp)
+                                .height(42.dp)
+                                .clip(CircleShape)
+                                .background(
+                                    Brush.horizontalGradient(
+                                        listOf(theme.accent, theme.accentSecondary)
+                                    )
+                                )
+                                .clickable {
+                                    val trimmed = apiKeyInput.trim()
+                                    apiKeyInput = trimmed
+                                    viewModel.setGeminiApiKey(trimmed)
+                                }
+                        ) {
+                            Text(
+                                text = "Save",
+                                color = Color.White,
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 14.sp
+                            )
+                        }
+
+                        if (state.geminiApiKey.isNotBlank()) {
+                            TextButton(
+                                onClick = {
+                                    apiKeyInput = ""
+                                    viewModel.setGeminiApiKey("")
+                                }
+                            ) {
+                                Text(
+                                    text = "Clear",
+                                    color = Color.White.copy(alpha = 0.72f),
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                            }
+                        }
+                    }
+
+                    Text(
+                        text = state.apiKeyStatusMessage,
+                        color = badgeColor,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Medium
+                    )
+
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(8.dp))
+                            .clickable {
+                                viewModel.hardware.openExternalUrl("https://aistudio.google.com/apikey")
+                            }
+                            .padding(vertical = 2.dp)
+                    ) {
+                        Text(
+                            text = "Get a free key at Google AI Studio",
+                            color = theme.accent,
+                            fontSize = 12.5.sp,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Rounded.OpenInNew,
+                            contentDescription = null,
+                            tint = theme.accent,
+                            modifier = Modifier.size(14.dp)
+                        )
+                    }
+                }
+            }
+
+            Spacer(modifier = Modifier.height(14.dp))
+
+            ZoyaCardSurface(
+                theme = theme,
+                highlighted = modelMenuExpanded,
+                onClick = { modelMenuExpanded = !modelMenuExpanded }
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    ZoyaIconBadge(icon = Icons.Rounded.Tune, theme = theme)
+                    Spacer(modifier = Modifier.width(12.dp))
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Model",
+                            color = Color.White,
+                            fontWeight = FontWeight.SemiBold,
+                            fontSize = 15.sp
+                        )
+                        Text(
+                            text = activeModelLabel,
+                            color = Color.White.copy(alpha = 0.58f),
+                            fontSize = 12.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    Icon(
+                        imageVector = if (modelMenuExpanded) {
+                            Icons.Rounded.KeyboardArrowDown
+                        } else {
+                            Icons.AutoMirrored.Rounded.KeyboardArrowRight
+                        },
+                        contentDescription = null,
+                        tint = Color.White.copy(alpha = 0.6f)
+                    )
+                }
+            }
+
+            AnimatedVisibility(visible = modelMenuExpanded) {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    models.forEach { (id, desc) ->
+                        val selected = state.selectedModel == id
+                        ZoyaCardSurface(
+                            theme = theme,
+                            highlighted = selected,
+                            onClick = {
+                                viewModel.selectModel(id)
+                                modelMenuExpanded = false
+                            }
+                        ) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(id, color = Color.White, fontWeight = FontWeight.Bold, fontSize = 13.5.sp)
+                                    Text(desc, color = Color.White.copy(alpha = 0.6f), fontSize = 11.5.sp)
+                                }
+                                if (selected) {
+                                    Icon(Icons.Rounded.CheckCircle, contentDescription = null, tint = Color(0xFF10B981))
+                                }
+                            }
                         }
                     }
                 }
             }
+
+            ZoyaToggleRow(
+                icon = Icons.Rounded.Bolt,
+                title = "Fast mode",
+                subtitle = "Jaldi jawab",
+                checked = state.fastMode,
+                theme = theme,
+                onCheckedChange = { viewModel.setFastMode(it) }
+            )
         }
     }
 }
@@ -1764,6 +2136,11 @@ fun CreatorLinksScreen(
     viewModel: ZoyaViewModel
 ) {
     val avatar = ZoyaCatalogs.getAvatar(state.selectedAvatarId)
+    val currentBoss = state.userName.ifBlank { "Suraj Boss" }
+    val currentChar = state.assistantName.ifBlank { "Zoya" }
+    var bossDraft by remember(currentBoss) { mutableStateOf(currentBoss) }
+    var charDraft by remember(currentChar) { mutableStateOf(currentChar) }
+    var savedFlag by remember { mutableStateOf(false) }
 
     Column(
         modifier = Modifier
@@ -1774,7 +2151,7 @@ fun CreatorLinksScreen(
     ) {
         ZoyaSubScreenTopBar(
             title = "Creator Links",
-            subtitle = "v4.7 • by Suraj Boss",
+            subtitle = "v4.7 • by $currentBoss",
             theme = theme,
             onBack = { viewModel.navigateBack() }
         )
@@ -1791,8 +2168,8 @@ fun CreatorLinksScreen(
                 .border(2.5.dp, theme.accent, CircleShape)
         )
         Spacer(modifier = Modifier.height(12.dp))
-        Text("Suraj Boss", color = Color.White, fontSize = 22.sp, fontWeight = FontWeight.Bold)
-        Text("Creator • Zoya AI v4.7", color = Color.White.copy(alpha = 0.62f), fontSize = 13.sp)
+        Text(currentBoss, color = Color.White, fontSize = 22.sp, fontWeight = FontWeight.Bold)
+        Text("Creator • $currentChar AI v4.7", color = Color.White.copy(alpha = 0.62f), fontSize = 13.sp)
 
         Spacer(modifier = Modifier.height(22.dp))
 
@@ -1812,7 +2189,7 @@ fun CreatorLinksScreen(
                 viewModel.hardware.openExternalUrl("https://t.me")
             }
             CreatorBrandButton("WhatsApp", Color(0xFF22C55E)) {
-                viewModel.hardware.openWhatsAppMessage("Assalamualaikum! Checking out Zoya AI v4.7")
+                viewModel.hardware.openWhatsAppMessage("Assalamualaikum! Checking out $currentChar AI v4.7")
             }
 
             Spacer(modifier = Modifier.height(8.dp))
@@ -1823,6 +2200,92 @@ fun CreatorLinksScreen(
                     Column(modifier = Modifier.weight(1f)) {
                         Text("License Active • Pro Edition", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 14.sp)
                         Text("Tap to open Chat History (${state.chatMessages.size} msgs)", color = Color.White.copy(alpha = 0.6f), fontSize = 12.sp)
+                    }
+                }
+            }
+
+            // Boss & Character Name Settings Card
+            ZoyaCardSurface(theme = theme) {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        ZoyaIconBadge(icon = Icons.Rounded.Face, theme = theme)
+                        Spacer(modifier = Modifier.width(10.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("Name Settings", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 15.sp)
+                            Text("Boss aur Character ka naam badlein", color = Color.White.copy(alpha = 0.62f), fontSize = 11.5.sp)
+                        }
+                        if (savedFlag) {
+                            Text("Saved", color = Color(0xFF34D399), fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                        }
+                    }
+
+                    OutlinedTextField(
+                        value = bossDraft,
+                        onValueChange = {
+                            bossDraft = it
+                            savedFlag = false
+                        },
+                        label = { Text("Boss Name (Aapka Naam)", color = Color.White.copy(alpha = 0.7f)) },
+                        singleLine = true,
+                        colors = OutlinedTextFieldDefaults.colors(
+                            focusedTextColor = Color.White,
+                            unfocusedTextColor = Color.White,
+                            focusedBorderColor = theme.accent,
+                            unfocusedBorderColor = theme.surfaceBorder
+                        ),
+                        modifier = Modifier.fillMaxWidth()
+                    )
+
+                    OutlinedTextField(
+                        value = charDraft,
+                        onValueChange = {
+                            charDraft = it
+                            savedFlag = false
+                        },
+                        label = { Text("Character Name (AI Naam)", color = Color.White.copy(alpha = 0.7f)) },
+                        singleLine = true,
+                        colors = OutlinedTextFieldDefaults.colors(
+                            focusedTextColor = Color.White,
+                            unfocusedTextColor = Color.White,
+                            focusedBorderColor = theme.accent,
+                            unfocusedBorderColor = theme.surfaceBorder
+                        ),
+                        modifier = Modifier.fillMaxWidth()
+                    )
+
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Button(
+                            onClick = {
+                                val cleanBoss = bossDraft.trim().ifBlank { "Suraj Boss" }
+                                val cleanChar = charDraft.trim().ifBlank { "Zoya" }
+                                bossDraft = cleanBoss
+                                charDraft = cleanChar
+                                viewModel.updateNames(cleanBoss, cleanChar)
+                                savedFlag = true
+                            },
+                            colors = ButtonDefaults.buttonColors(containerColor = theme.accent),
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Text("Save Names", color = Color.White, fontWeight = FontWeight.Bold)
+                        }
+                        Button(
+                            onClick = {
+                                bossDraft = "Suraj Boss"
+                                charDraft = "Zoya"
+                                viewModel.updateNames("Suraj Boss", "Zoya")
+                                savedFlag = true
+                            },
+                            colors = ButtonDefaults.buttonColors(containerColor = Color.White.copy(alpha = 0.08f)),
+                            border = BorderStroke(1.dp, Color.White.copy(alpha = 0.16f))
+                        ) {
+                            Text("Reset", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                        }
                     }
                 }
             }
