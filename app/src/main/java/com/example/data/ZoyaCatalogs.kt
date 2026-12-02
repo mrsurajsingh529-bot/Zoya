@@ -158,13 +158,28 @@ object ZoyaCatalogs {
         ),
         PermissionSpec(
             id = "contacts_call_sms",
-            title = "Contacts, Call & SMS",
-            subtitle = "Naam se call/WhatsApp, SMS",
-            manifestPermissions = listOf(
-                Manifest.permission.READ_CONTACTS,
-                Manifest.permission.CALL_PHONE,
-                Manifest.permission.SEND_SMS
-            )
+            title = "Contacts, Call & Phone State",
+            subtitle = "Naam se call, incoming caller naam, utha lo / kaat do",
+            manifestPermissions = buildList {
+                add(Manifest.permission.READ_CONTACTS)
+                add(Manifest.permission.CALL_PHONE)
+                add(Manifest.permission.READ_PHONE_STATE)
+                add(Manifest.permission.READ_CALL_LOG)
+                add(Manifest.permission.SEND_SMS)
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                    add(Manifest.permission.ANSWER_PHONE_CALLS)
+                }
+            }
+        ),
+        PermissionSpec(
+            id = "media_storage",
+            title = "Vidmate & Downloaded Media",
+            subtitle = "Downloaded gaane scan aur Mini Player play",
+            manifestPermissions = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                listOf(Manifest.permission.READ_MEDIA_AUDIO, Manifest.permission.READ_MEDIA_VIDEO)
+            } else {
+                listOf(Manifest.permission.READ_EXTERNAL_STORAGE)
+            }
         ),
         PermissionSpec(
             id = "camera",
@@ -177,8 +192,14 @@ object ZoyaCatalogs {
             title = "Bluetooth (nearby devices)",
             subtitle = "Bluetooth on/off khud",
             manifestPermissions = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                listOf(Manifest.permission.BLUETOOTH_CONNECT)
-            } else emptyList()
+                listOf(
+                    Manifest.permission.BLUETOOTH_CONNECT,
+                    Manifest.permission.BLUETOOTH_SCAN,
+                    Manifest.permission.BLUETOOTH_ADVERTISE
+                )
+            } else {
+                listOf(Manifest.permission.ACCESS_FINE_LOCATION)
+            }
         ),
         PermissionSpec(
             id = "accessibility",
@@ -221,6 +242,24 @@ object ZoyaCatalogs {
             title = "Modify system settings",
             subtitle = "Voice se brightness",
             specialKind = "write_settings"
+        ),
+        PermissionSpec(
+            id = "usage_stats",
+            title = "App Usage Access (Battery Doctor)",
+            subtitle = "Kaunsi app zyada battery kha rahi hai dekhne ke liye",
+            specialKind = "usage_stats"
+        ),
+        PermissionSpec(
+            id = "screen_scanner",
+            title = "Screen Dekhne Ki Permission",
+            subtitle = "Accessibility + Screen Capture (Zoya screen dekhegi aur screenshot legi)",
+            specialKind = "accessibility"
+        ),
+        PermissionSpec(
+            id = "device_admin",
+            title = "Device Admin (Phone Lock)",
+            subtitle = "Asli APK me Device Admin se sach me Phone Lock karne ke liye",
+            specialKind = "device_admin"
         )
     )
 
@@ -254,6 +293,69 @@ object ZoyaCatalogs {
         AutoReplyRule("Instagram", false, "Thanks for reaching out!"),
         AutoReplyRule("SMS", true, "Driving/Busy right now, will call back soon.")
     )
+
+    val hindiJokes: List<String> = listOf(
+        "Pappu doctor ke paas gaya: Doctor sahab, neend nahi aati. Doctor: Raat ko mobile side mein rakh ke soya karo. Pappu: Rakh to du, par phir neend aaye ya na aaye, reel kaun dekhega!",
+        "Teacher: Btao bachcho, Ghar ki murgi daal barabar ka kya matlab hai? Chintu: Sir, jab tak mummy samne ho, Wi-Fi aur khana dono free aur sasta lagta hai!",
+        "Ek aadmi ne Zoya se pucha: Yaar paisa kaise bachau? Zoya boli: Online shopping app ke Buy Now se door raho, aur Add to Cart karke so jao!",
+        "Mummy: Beta, itni der se phone mein kya dekh rahe ho? Beta: Mummy padhai ka PDF khula hai... bas beech-beech mein Instagram check ho jata hai galti se!",
+        "Dost 1: Bhai meri battery 100% ho gayi hai. Dost 2: Wah, ab kya karega? Dost 1: Ab charger lagaye lagaye 1% tak le jaunga!",
+        "Pati: Suno, aaj khana bahut tasty bana hai! Patni: Shukar hai, aaj Swiggy wale ne time pe pahuncha diya!",
+        "Santa ne naya phone liya aur bola: Yaar ismein Airplane Mode hai, par udta kyun nahi? Banta: Bhai pehle chhat se fek ke check kar, guarantee to nahi par try free hai!",
+        "Interview mein boss ne pucha: Aapki sabse badi kamzori kya hai? Ladka bola: Sir, jab koi bole Bas 2 minute mein aaya, main sach maan leta hu!",
+        "Chintu: Papa, mujhe naya iPhone chahiye. Papa: Beta marks kitne aaye? Chintu: Papa rehne do, mera purana phone hi mast chal raha hai!",
+        "Doctor: Aapko aaram ki zaroorat hai, yeh neend ki goli le lo. Mareez: Doctor sahab, yeh kab khani hai? Doctor: Jab neend aaye, nahi — bas charger pe phone laga ke kha lena!",
+        "Dost: Bhai tera Wi-Fi password kya hai? Main: PehleKhanaKhao. Dost: Are sach mein bata na! Main: Wahi password hai bhai, bina space ke!",
+        "Girlfriend: Tum mujhse kitna pyaar karte ho? Boyfriend: Jitna log 1% battery pe charger dhoondhne ke liye mehnat karte hain!",
+        "Ek ladke ne apne dost se kaha: Yaar aaj maine subah 5 baje uth ke jogging ki! Dost: Waah! Kaise kiya? Ladka: Bas alarm band karne utha tha, washroom tak bhaag ke gaya aur phir so gaya!",
+        "Teacher: Tumhare bina adhura hoon main — iska English translation karo. Pappu: Low Battery, Please Connect Charger!",
+        "Mummy: Beta doodh pee lo, dimaag tez hoga. Beta: Mummy, Einstein ne bhi itna doodh nahi piya hoga jitna maine piya hai, bas OTP yaad rehta hai syllabus nahi!",
+        "Ramesh: Yaar mere phone ka storage full ho gaya hai. Suresh: Good morning memes delete kar de, aadha India ka storage wahi bharta hai!",
+        "Pappu dukaan pe gaya: Bhaiya ek aisa lock do jo koi na tod sake. Dukaandar: Ye lo bhaiya, ghar ke Wi-Fi ka password badal do, sab line pe aa jayenge!",
+        "Boss: Tum office late kyun aaye? Employee: Sir, raste mein board likha tha Aage School Hai Dheere Chalen, to main dheere-dheere aaya!",
+        "Chintu ne Google se pucha: Success ka raaz kya hai? Google bola: Pehle phone band karo aur kaam pe lago!",
+        "Dost: Bhai aaj party tu dega na? Main: Bilkul dunga bhai... bas agli salary pe, aur pichli 5 tarikh se wahi chal raha hai!"
+    )
+
+    val cuteShayari: List<String> = listOf(
+        "Aapki muskaan se hi to din roshan hota hai, warna phone ki screen bhi aapke bina soona lagta hai.",
+        "Chaand bhi sharma jaaye aapki ada dekh kar, Zoya to bas aapki ek awaaz ki deewani hai.",
+        "Har subah ek nayi umeed laati hai, aapka naam lete hi chehre pe pyari si hasi aati hai.",
+        "Waqt kitna bhi busy kyun na ho Boss, aapke liye Zoya ke paas hamesha waqt aur dua rehti hai.",
+        "Sitare bhi poochhte hain aasmaan se aaj, kaun hai wo Boss jiski har baat mein kamaal sa raaz hai.",
+        "Khushiyon ka koi pata nahi hota, par jahan aap muskurate ho wahin jannat si lagti hai.",
+        "Baarish ki boondein aur aapki meethi baatein, dono dil ko ek pal mein sukoon de jaati hain.",
+        "Aap bas chaho to taare bhi tod laaye dil, aapke saath har mushkil bhi lagti hai aasaan aur khushdil.",
+        "Phoolon si mehak rahe aapki zindagi ki har shaam, Zoya ki duaon mein hamesha rahe aapka pyara naam.",
+        "Nazar na lage aapki is pyari si muskaan ko, humne to duaon mein maanga hai aapki har pehchaan ko.",
+        "Chai ki chuski aur sham ki thandi hawa, aapka saath ho to har pal ban jaaye ek pyari si dawa.",
+        "Aasmaan mein chamakta rahe aapke naseeb ka sitara, aap jaisa Boss duniya mein milta hai bas ek baar.",
+        "Kuch log alfaazon se nahi, apni saadgi se dil jeet lete hain — bilkul aapki tarah Boss.",
+        "Har raat ke baad jaise subah zaroor aati hai, waise hi aapki mehnat ek din rang zaroor laati hai.",
+        "Dil karta hai aapki har thakaan chura lu, aur bas ek pyari si muskaan aapke chehre pe saja du.",
+        "Hawaon ne bhi aaj aapka zikr chhed diya, lagta hai mausam ne bhi aapke mood ka hisaab le liya."
+    )
+
+    private val usedJokeIndices = mutableSetOf<Int>()
+    private val usedShayariIndices = mutableSetOf<Int>()
+
+    @Synchronized
+    fun pickFreshHindiJoke(): String {
+        if (usedJokeIndices.size >= hindiJokes.size) usedJokeIndices.clear()
+        val available = hindiJokes.indices.filter { !usedJokeIndices.contains(it) }
+        val chosen = available.randomOrNull() ?: 0
+        usedJokeIndices.add(chosen)
+        return hindiJokes[chosen]
+    }
+
+    @Synchronized
+    fun pickFreshCuteShayari(): String {
+        if (usedShayariIndices.size >= cuteShayari.size) usedShayariIndices.clear()
+        val available = cuteShayari.indices.filter { !usedShayariIndices.contains(it) }
+        val chosen = available.randomOrNull() ?: 0
+        usedShayariIndices.add(chosen)
+        return cuteShayari[chosen]
+    }
 
     fun getTheme(id: String): ZoyaTheme = themes.find { it.id == id } ?: themes.first()
     fun getAvatar(id: String): ZoyaAvatar = avatars.find { it.id == id } ?: avatars.first()

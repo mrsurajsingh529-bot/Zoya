@@ -3,14 +3,24 @@ package com.example.ui.screens
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -19,6 +29,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -35,6 +46,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.automirrored.rounded.Message
 import androidx.compose.material.icons.automirrored.rounded.OpenInNew
+import androidx.compose.material.icons.rounded.AcUnit
 import androidx.compose.material.icons.rounded.Alarm
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.BatteryChargingFull
@@ -46,24 +58,37 @@ import androidx.compose.material.icons.rounded.CallEnd
 import androidx.compose.material.icons.rounded.CameraAlt
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Contacts
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.Face
 import androidx.compose.material.icons.rounded.Favorite
+import androidx.compose.material.icons.rounded.FlipCameraAndroid
 import androidx.compose.material.icons.rounded.GraphicEq
+import androidx.compose.material.icons.rounded.HealthAndSafety
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.Layers
+import androidx.compose.material.icons.rounded.LibraryMusic
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.Memory
 import androidx.compose.material.icons.rounded.Mic
+import androidx.compose.material.icons.rounded.MusicNote
+import androidx.compose.material.icons.rounded.NightlightRound
 import androidx.compose.material.icons.rounded.Notifications
 import androidx.compose.material.icons.rounded.NotificationsActive
 import androidx.compose.material.icons.rounded.Palette
+import androidx.compose.material.icons.rounded.Pause
+import androidx.compose.material.icons.rounded.PhotoLibrary
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Psychology
 import androidx.compose.material.icons.rounded.RecordVoiceOver
+import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Security
 import androidx.compose.material.icons.rounded.SettingsApplications
 import androidx.compose.material.icons.rounded.Shield
+import androidx.compose.material.icons.rounded.SkipNext
+import androidx.compose.material.icons.rounded.SkipPrevious
+import androidx.compose.material.icons.rounded.Thermostat
+import androidx.compose.material.icons.rounded.Timer
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material.icons.rounded.VerifiedUser
 import androidx.compose.material.icons.rounded.Visibility
@@ -72,6 +97,8 @@ import androidx.compose.material.icons.rounded.Warning
 import androidx.compose.material.icons.rounded.WbSunny
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Checkbox
+import androidx.compose.material3.CheckboxDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
@@ -89,6 +116,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -97,8 +125,14 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.drawscope.clipPath
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.unit.IntOffset
+import kotlin.math.roundToInt
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
@@ -107,15 +141,45 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.platform.LocalContext
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import android.Manifest
+import android.annotation.SuppressLint
+import android.content.pm.PackageManager
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.media.MediaActionSound
+import android.net.Uri
+import android.view.ViewGroup
+import android.webkit.WebChromeClient
+import android.webkit.WebView
+import android.webkit.WebViewClient
+import androidx.camera.core.CameraSelector
+import androidx.camera.core.ImageCapture
+import androidx.camera.core.ImageCaptureException
+import androidx.camera.core.ImageProxy
+import androidx.camera.core.Preview
+import androidx.camera.lifecycle.ProcessCameraProvider
+import androidx.camera.view.PreviewView
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.viewinterop.AndroidView
+import androidx.compose.ui.window.Dialog
+import androidx.core.content.ContextCompat
+import com.example.MainActivity
 import com.example.data.ApiKeyStatus
 import com.example.data.AppScreen
 import com.example.data.EdgeStyle
+import com.example.data.IntruderLog
+import com.example.data.LocalMediaTrack
+import com.example.data.ReminderItem
 import com.example.data.ZoyaCatalogs
 import com.example.data.ZoyaTheme
 import com.example.data.ZoyaUiState
+import com.example.system.AutoCarePersonaHelper
+import com.example.system.ZoyaAccessibilityService
+import com.example.system.ZoyaNotificationService
 import com.example.ui.ZoyaViewModel
 import com.example.ui.components.EdgeLightingOverlay
 import com.example.ui.components.ZoyaCardSurface
@@ -123,6 +187,10 @@ import com.example.ui.components.ZoyaIconBadge
 import com.example.ui.components.ZoyaSubScreenTopBar
 import com.example.ui.components.ZoyaToggleRow
 import com.example.ui.components.ZoyaWaveformStrip
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
+import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -146,7 +214,7 @@ fun SettingsScreen(
 
     val items = listOf(
         SettingsMenuEntry("Voice se Unlock / Lock", "PIN/pattern, secret word", Icons.Rounded.Lock, AppScreen.VOICE_LOCK),
-        SettingsMenuEntry("Call Assistant (v4.7)", "Naam + utha lo / kaat do", Icons.Rounded.Call, AppScreen.CALL_ASSISTANT),
+        SettingsMenuEntry("Call Assistant (v5.0)", "Real call naam + utha lo / kaat do", Icons.Rounded.Call, AppScreen.CALL_ASSISTANT),
         SettingsMenuEntry("Reminders (v4.7)", "\"8 baje yaad dilana\" (${state.reminders.size})", Icons.Rounded.Alarm, AppScreen.REMINDERS),
         SettingsMenuEntry("Good Morning Briefing", "roz subah Zoya ki awaaz", Icons.Rounded.WbSunny, AppScreen.GOOD_MORNING),
         SettingsMenuEntry("Awaaz, Speed & Overlay", "Voice, fast mode, orb", Icons.Rounded.GraphicEq, AppScreen.VOICE_SPEED_OVERLAY),
@@ -155,10 +223,34 @@ fun SettingsScreen(
         SettingsMenuEntry("Avatar, 3D & Overlays", "6 avatars, 3D, overlays", Icons.Rounded.Face, AppScreen.AVATAR_3D),
         SettingsMenuEntry("Edge Lighting Studio", "5 styles • ${state.edgeStyle.label}", Icons.Rounded.AutoAwesome, AppScreen.EDGE_LIGHTING),
         SettingsMenuEntry("Message Announcer", "Zoya message padhti hai", Icons.Rounded.NotificationsActive, AppScreen.MESSAGE_ANNOUNCER),
+        SettingsMenuEntry(
+            "Battery Doctor & Announcer",
+            "${state.batteryLevel}% • ${state.batteryBackupText}",
+            Icons.Rounded.BatteryChargingFull,
+            AppScreen.BATTERY_ANNOUNCER
+        ),
+        SettingsMenuEntry(
+            "Phone Cooler",
+            "Faltu background apps band karein • ${String.format(Locale.US, "%.1f°C", state.batteryTempC)}",
+            Icons.Rounded.AcUnit,
+            AppScreen.PHONE_COOLER
+        ),
+        SettingsMenuEntry(
+            "Screen Scanner & Download",
+            "${if (state.screenPermissionEnabled) "Permission ON" else "Permission OFF"} • Scan, Screenshot & Tracker",
+            Icons.Rounded.Visibility,
+            AppScreen.SCREEN_SCANNER
+        ),
+        SettingsMenuEntry(
+            "Auto Care Mission",
+            "${if (state.autoCareEnabled) "ON" else "OFF"} • ${state.autoCareThresholdMinutes}m break + Night 11PM",
+            Icons.Rounded.HealthAndSafety,
+            AppScreen.AUTO_CARE
+        ),
         SettingsMenuEntry("Touch Guard (anti-theft)", "phone chhuye to alarm", Icons.Rounded.Shield, AppScreen.TOUCH_GUARD),
         SettingsMenuEntry("Auto Reply", "WhatsApp, Telegram, Instagram, SMS", Icons.AutoMirrored.Rounded.Message, AppScreen.AUTO_REPLY),
         SettingsMenuEntry("Whiteboard", "Drawing + AI drawing", Icons.Rounded.Brush, AppScreen.WHITEBOARD),
-        SettingsMenuEntry("Permissions", "$allowedCount/12 allowed", Icons.Rounded.Security, AppScreen.PERMISSIONS),
+        SettingsMenuEntry("Permissions", "$allowedCount/${ZoyaCatalogs.permissions.size} allowed", Icons.Rounded.Security, AppScreen.PERMISSIONS),
         SettingsMenuEntry(
             "Gemini AI & models",
             "${state.selectedModel} • ${if (state.apiKeyStatus == ApiKeyStatus.WORKING) "Key working" else if (state.geminiApiKey.isNotBlank()) "Key saved" else "Add API key"}",
@@ -186,6 +278,80 @@ fun SettingsScreen(
             verticalArrangement = Arrangement.spacedBy(10.dp),
             modifier = Modifier.fillMaxSize()
         ) {
+            item {
+                val a11yGranted = state.permissionGrantedMap["accessibility"] == true
+                val ready = state.screenPermissionEnabled && a11yGranted
+                ZoyaCardSurface(
+                    theme = theme,
+                    highlighted = !ready
+                ) {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            ZoyaIconBadge(
+                                icon = if (ready) Icons.Rounded.Visibility else Icons.Rounded.VisibilityOff,
+                                theme = theme
+                            )
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "Screen Dekhne Ki Permission",
+                                    color = Color.White,
+                                    fontSize = 15.sp,
+                                    fontWeight = FontWeight.Bold
+                                )
+                                Text(
+                                    text = when {
+                                        ready -> "ON hai • Zoya aapki screen dekh, padh aur screenshot le sakti hai"
+                                        state.screenPermissionEnabled && !a11yGranted -> "Accessibility Service me Zoya ko ON karein"
+                                        else -> "OFF hai • Screen scan aur screenshot ke liye permission ON karein"
+                                    },
+                                    color = Color.White.copy(alpha = 0.68f),
+                                    fontSize = 12.sp
+                                )
+                            }
+                        }
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Button(
+                                onClick = {
+                                    viewModel.setScreenPermissionEnabled(
+                                        enabled = !state.screenPermissionEnabled,
+                                        openAccessibilityIfNeeded = true
+                                    )
+                                },
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = if (ready) Color(0xFF10B981) else theme.accent
+                                ),
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Text(
+                                    text = if (ready) "Screen Permission ON Hai ✓" else "Screen Dekhne Ki Permission ON Karo",
+                                    color = Color.White,
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            if (state.screenPermissionEnabled && !a11yGranted) {
+                                Button(
+                                    onClick = { viewModel.hardware.openSpecialPermissionSettings("accessibility") },
+                                    colors = ButtonDefaults.buttonColors(containerColor = theme.surfaceBorder),
+                                    shape = RoundedCornerShape(12.dp)
+                                ) {
+                                    Text("Accessibility", color = Color.White, fontSize = 12.sp)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
             items(items) { entry ->
                 ZoyaCardSurface(theme = theme, onClick = { viewModel.navigateTo(entry.target) }) {
                     Row(
@@ -240,14 +406,27 @@ fun PermissionsScreen(
         onDispose { lifecycleOwner.lifecycle.removeObserver(obs) }
     }
 
+    var lastTappedPermId by remember { mutableStateOf<String?>(null) }
+
     val launcher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions()
-    ) {
+    ) { results ->
         viewModel.refreshPermissions()
+        val anyDenied = results.values.any { !it }
+        if (anyDenied) {
+            if (lastTappedPermId == "notifications") {
+                viewModel.hardware.openSpecialPermissionSettings("notifications_settings")
+            } else {
+                viewModel.hardware.openSpecialPermissionSettings("app_info")
+            }
+        }
     }
 
     val allowedCount = ZoyaCatalogs.permissions.count { state.permissionGrantedMap[it.id] == true }
     val allOk = allowedCount == ZoyaCatalogs.permissions.size
+    val needsRestrictedHint =
+        state.permissionGrantedMap["notification_access"] != true ||
+            state.permissionGrantedMap["accessibility"] != true
 
     fun iconForPerm(id: String): ImageVector = when (id) {
         "mic" -> Icons.Rounded.Mic
@@ -261,6 +440,9 @@ fun PermissionsScreen(
         "battery" -> Icons.Rounded.BatteryChargingFull
         "alarms" -> Icons.Rounded.Alarm
         "full_screen_alarm" -> Icons.Rounded.Warning
+        "media_storage" -> Icons.Rounded.LibraryMusic
+        "usage_stats" -> Icons.Rounded.BatteryChargingFull
+        "screen_scanner" -> Icons.Rounded.Visibility
         else -> Icons.Rounded.WbSunny
     }
 
@@ -271,7 +453,7 @@ fun PermissionsScreen(
     ) {
         ZoyaSubScreenTopBar(
             title = "Permissions",
-            subtitle = "v4.7 • by Suraj Boss",
+            subtitle = "v5.0 • by Suraj Boss",
             theme = theme,
             onBack = { viewModel.navigateBack() }
         )
@@ -282,6 +464,7 @@ fun PermissionsScreen(
             modifier = Modifier.fillMaxSize()
         ) {
             item {
+                val totalPerms = ZoyaCatalogs.permissions.size
                 Surface(
                     color = if (allOk) Color(0xFF0E3A26).copy(alpha = 0.85f) else theme.surface,
                     shape = RoundedCornerShape(14.dp),
@@ -292,12 +475,36 @@ fun PermissionsScreen(
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Text(
-                        text = if (allOk) "12/12 allowed • sab theek" else "$allowedCount/12 allowed • tap to fix",
+                        text = if (allOk) "$totalPerms/$totalPerms allowed • sab theek" else "$allowedCount/$totalPerms allowed • tap to fix",
                         color = if (allOk) Color(0xFF4ADE80) else Color(0xFFFBBF24),
                         fontSize = 13.sp,
                         fontWeight = FontWeight.SemiBold,
                         modifier = Modifier.padding(horizontal = 14.dp, vertical = 11.dp)
                     )
+                }
+            }
+
+            if (needsRestrictedHint) {
+                item {
+                    ZoyaCardSurface(
+                        theme = theme,
+                        onClick = { viewModel.hardware.openSpecialPermissionSettings("app_info") }
+                    ) {
+                        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Text(
+                                text = "Android 13/14+ Notification Access Restricted?",
+                                color = Color.White,
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                            Text(
+                                text = "Agar toggle band/disabled dikhe to yahan tap karke App Info kholen → upar ⋮ menu → 'Allow restricted settings' dabaye.",
+                                color = Color.White.copy(alpha = 0.72f),
+                                fontSize = 11.sp,
+                                lineHeight = 15.sp
+                            )
+                        }
+                    }
                 }
             }
 
@@ -307,8 +514,18 @@ fun PermissionsScreen(
                     theme = theme,
                     highlighted = !granted,
                     onClick = {
-                        if (spec.manifestPermissions.isNotEmpty()) {
+                        lastTappedPermId = spec.id
+                        if (spec.id == "screen_scanner") {
+                            viewModel.setScreenPermissionEnabled(
+                                enabled = !state.screenPermissionEnabled,
+                                openAccessibilityIfNeeded = true
+                            )
+                        } else if (spec.id == "notifications" && granted) {
+                            viewModel.hardware.openSpecialPermissionSettings("notifications_settings")
+                        } else if (spec.manifestPermissions.isNotEmpty()) {
                             launcher.launch(spec.manifestPermissions.toTypedArray())
+                        } else if (spec.id == "notifications") {
+                            viewModel.hardware.openSpecialPermissionSettings("notifications_settings")
                         } else if (spec.specialKind != null) {
                             viewModel.hardware.openSpecialPermissionSettings(spec.specialKind)
                         }
@@ -746,12 +963,48 @@ fun EdgeLightingStudioScreen(
 }
 
 @Composable
+private fun rememberDecodedIntruderBitmap(photoPath: String): Bitmap? {
+    var bmp by remember(photoPath) { mutableStateOf<Bitmap?>(null) }
+    LaunchedEffect(photoPath) {
+        bmp = if (photoPath.isBlank()) {
+            null
+        } else {
+            withContext(Dispatchers.IO) {
+                runCatching {
+                    val file = File(photoPath)
+                    if (!file.exists()) null else BitmapFactory.decodeFile(file.absolutePath)
+                }.getOrNull()
+            }
+        }
+    }
+    return bmp
+}
+
+@Composable
 fun TouchGuardScreen(
     state: ZoyaUiState,
     theme: ZoyaTheme,
     viewModel: ZoyaViewModel
 ) {
-    val fmt = remember { SimpleDateFormat("dd MMM, hh:mm:ss a", Locale.getDefault()) }
+    val context = LocalContext.current
+    val dateFmt = remember { SimpleDateFormat("dd MMM yyyy", Locale.getDefault()) }
+    val timeFmt = remember { SimpleDateFormat("hh:mm:ss a", Locale.getDefault()) }
+    val hasCameraPermission = ContextCompat.checkSelfPermission(
+        context,
+        Manifest.permission.CAMERA
+    ) == PackageManager.PERMISSION_GRANTED
+    val cameraPermissionLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        viewModel.refreshPermissions()
+        if (granted) {
+            viewModel.speakCute("Camera permission mil gayi Boss! Ab main intruder photo khinch sakti hoon.", "hindi")
+        }
+    }
+
+    val selectedLog = remember(state.selectedIntruderLogId, state.intruderLogs) {
+        state.intruderLogs.firstOrNull { it.id == state.selectedIntruderLogId }
+    }
 
     Column(
         modifier = Modifier
@@ -760,7 +1013,7 @@ fun TouchGuardScreen(
     ) {
         ZoyaSubScreenTopBar(
             title = "Touch Guard (anti-theft)",
-            subtitle = "Anti-theft: siren + accelerometer + log",
+            subtitle = "\"Mere phone ka dhyan rakhna\" · Silent Front Photo + Gallery",
             theme = theme,
             onBack = { viewModel.navigateBack() }
         )
@@ -770,6 +1023,37 @@ fun TouchGuardScreen(
             verticalArrangement = Arrangement.spacedBy(12.dp),
             modifier = Modifier.fillMaxSize()
         ) {
+            if (!hasCameraPermission) {
+                item {
+                    ZoyaCardSurface(
+                        theme = theme,
+                        highlighted = true,
+                        onClick = { cameraPermissionLauncher.launch(Manifest.permission.CAMERA) }
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+                            ZoyaIconBadge(icon = Icons.Rounded.CameraAlt, theme = theme, bgColor = Color(0xFFF59E0B))
+                            Spacer(modifier = Modifier.width(12.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "Camera Permission Zaroori Hai",
+                                    color = Color(0xFFFBBF24),
+                                    fontSize = 13.sp,
+                                    fontWeight = FontWeight.Bold
+                                )
+                                Text(
+                                    text = "Boss camera ki permission de do, tabhi photo khinch paunga",
+                                    color = Color.White.copy(alpha = 0.72f),
+                                    fontSize = 11.sp
+                                )
+                            }
+                            TextButton(onClick = { cameraPermissionLauncher.launch(Manifest.permission.CAMERA) }) {
+                                Text("Allow", color = theme.accent, fontWeight = FontWeight.Bold)
+                            }
+                        }
+                    }
+                }
+            }
+
             item {
                 ZoyaCardSurface(theme = theme, highlighted = state.touchGuardArmed) {
                     Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.fillMaxWidth()) {
@@ -803,7 +1087,7 @@ fun TouchGuardScreen(
                             fontWeight = FontWeight.Bold
                         )
                         Text(
-                            text = "Phone ko koi uthaye ya hilaye toh tez siren bajta hai.",
+                            text = "Phone hile (Accel > 3.0) ya Screen ON ho toh front camera chupchap photo khinch kar DCIM/Zoya Guard me save karta hai.",
                             color = Color.White.copy(alpha = 0.65f),
                             fontSize = 12.sp,
                             textAlign = TextAlign.Center
@@ -811,7 +1095,12 @@ fun TouchGuardScreen(
                         Spacer(modifier = Modifier.height(14.dp))
                         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                             Button(
-                                onClick = { viewModel.toggleTouchGuard() },
+                                onClick = {
+                                    if (!hasCameraPermission) {
+                                        cameraPermissionLauncher.launch(Manifest.permission.CAMERA)
+                                    }
+                                    viewModel.toggleTouchGuard()
+                                },
                                 colors = ButtonDefaults.buttonColors(
                                     containerColor = if (state.touchGuardArmed) Color(0xFFEF4444) else theme.accent
                                 )
@@ -822,7 +1111,137 @@ fun TouchGuardScreen(
                                 onClick = { viewModel.simulateTouchGuardTrigger() },
                                 colors = ButtonDefaults.buttonColors(containerColor = Color.White.copy(alpha = 0.14f))
                             ) {
-                                Text("Test Siren", color = Color.White)
+                                Text("Test Siren + Photo", color = Color.White)
+                            }
+                        }
+                    }
+                }
+            }
+
+            if (state.intruderLogs.isEmpty()) {
+                item {
+                    Surface(
+                        color = Color(0xFF064E3B).copy(alpha = 0.42f),
+                        shape = RoundedCornerShape(20.dp),
+                        border = BorderStroke(1.5.dp, Color(0xFF10B981).copy(alpha = 0.7f)),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.padding(16.dp)
+                        ) {
+                            Box(
+                                contentAlignment = Alignment.Center,
+                                modifier = Modifier
+                                    .size(48.dp)
+                                    .clip(CircleShape)
+                                    .background(Color(0xFF10B981).copy(alpha = 0.22f))
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.CheckCircle,
+                                    contentDescription = "Phone Safe",
+                                    tint = Color(0xFF34D399),
+                                    modifier = Modifier.size(30.dp)
+                                )
+                            }
+                            Spacer(modifier = Modifier.width(12.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "No Intruder Found - Phone Safe",
+                                    color = Color(0xFF6EE7B7),
+                                    fontSize = 15.sp,
+                                    fontWeight = FontWeight.Bold
+                                )
+                                Text(
+                                    text = "Aapke jaane ke baad kisi ne aapke phone ko touch nahi kiya.",
+                                    color = Color.White.copy(alpha = 0.75f),
+                                    fontSize = 12.sp
+                                )
+                            }
+                        }
+                    }
+                }
+            } else {
+                item {
+                    val latest = state.intruderLogs.first()
+                    val latestBitmap = rememberDecodedIntruderBitmap(latest.photoPath)
+                    Surface(
+                        color = Color(0xFF450A0A).copy(alpha = 0.45f),
+                        shape = RoundedCornerShape(20.dp),
+                        border = BorderStroke(1.5.dp, Color(0xFFEF4444).copy(alpha = 0.7f)),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { viewModel.selectIntruderLog(latest.id) }
+                    ) {
+                        Column(modifier = Modifier.padding(14.dp)) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Warning,
+                                    contentDescription = null,
+                                    tint = Color(0xFFFCA5A5),
+                                    modifier = Modifier.size(20.dp)
+                                )
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Text(
+                                    text = "Latest Intruder Alert · Tap photo to zoom",
+                                    color = Color(0xFFFECACA),
+                                    fontSize = 13.sp,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
+                            Spacer(modifier = Modifier.height(10.dp))
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Box(
+                                    contentAlignment = Alignment.Center,
+                                    modifier = Modifier
+                                        .size(74.dp)
+                                        .clip(RoundedCornerShape(14.dp))
+                                        .background(Color.Black.copy(alpha = 0.45f))
+                                        .border(1.dp, Color.White.copy(alpha = 0.2f), RoundedCornerShape(14.dp))
+                                ) {
+                                    if (latestBitmap != null) {
+                                        Image(
+                                            bitmap = latestBitmap.asImageBitmap(),
+                                            contentDescription = "Latest Intruder Photo",
+                                            contentScale = ContentScale.Crop,
+                                            modifier = Modifier.fillMaxSize()
+                                        )
+                                    } else {
+                                        Icon(
+                                            imageVector = Icons.Rounded.CameraAlt,
+                                            contentDescription = null,
+                                            tint = Color.White.copy(alpha = 0.55f),
+                                            modifier = Modifier.size(28.dp)
+                                        )
+                                    }
+                                }
+                                Spacer(modifier = Modifier.width(12.dp))
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = latest.detail,
+                                        color = Color.White,
+                                        fontSize = 13.sp,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                    Text(
+                                        text = "Date: ${dateFmt.format(Date(latest.timestamp))} · Time: ${timeFmt.format(Date(latest.timestamp))}",
+                                        color = Color.White.copy(alpha = 0.8f),
+                                        fontSize = 11.sp
+                                    )
+                                    Text(
+                                        text = "Speed: ${String.format(Locale.US, "%.1f", latest.gForce)} m/s² · ${latest.triggerSource}",
+                                        color = Color(0xFFFCA5A5),
+                                        fontSize = 11.sp,
+                                        fontWeight = FontWeight.SemiBold
+                                    )
+                                    if (latest.galleryUri.isNotBlank()) {
+                                        Text(
+                                            text = "Saved in Gallery: DCIM/Zoya Guard",
+                                            color = Color(0xFF6EE7B7),
+                                            fontSize = 10.sp
+                                        )
+                                    }
+                                }
                             }
                         }
                     }
@@ -849,20 +1268,160 @@ fun TouchGuardScreen(
                     }
                 }
             } else {
-                items(state.intruderLogs) { log ->
-                    ZoyaCardSurface(theme = theme) {
+                items(state.intruderLogs, key = { it.id }) { log ->
+                    val thumb = rememberDecodedIntruderBitmap(log.photoPath)
+                    ZoyaCardSurface(
+                        theme = theme,
+                        onClick = { viewModel.selectIntruderLog(log.id) }
+                    ) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
-                            ZoyaIconBadge(icon = Icons.Rounded.Warning, theme = theme, bgColor = Color(0xFFEF4444))
+                            Box(
+                                contentAlignment = Alignment.Center,
+                                modifier = Modifier
+                                    .size(56.dp)
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .background(Color(0xFFEF4444).copy(alpha = 0.18f))
+                                    .border(1.dp, Color.White.copy(alpha = 0.16f), RoundedCornerShape(12.dp))
+                            ) {
+                                if (thumb != null) {
+                                    Image(
+                                        bitmap = thumb.asImageBitmap(),
+                                        contentDescription = "Intruder thumbnail",
+                                        contentScale = ContentScale.Crop,
+                                        modifier = Modifier.fillMaxSize()
+                                    )
+                                } else {
+                                    Icon(Icons.Rounded.Warning, contentDescription = null, tint = Color(0xFFEF4444))
+                                }
+                            }
                             Spacer(modifier = Modifier.width(12.dp))
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(log.detail, color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
                                 Text(
-                                    text = "${fmt.format(Date(log.timestamp))} • Motion ${String.format(Locale.US, "%.1f", log.gForce)} m/s²",
+                                    text = "${dateFmt.format(Date(log.timestamp))} • ${timeFmt.format(Date(log.timestamp))}",
+                                    color = Color.White.copy(alpha = 0.7f),
+                                    fontSize = 11.sp
+                                )
+                                Text(
+                                    text = "Speed ${String.format(Locale.US, "%.1f", log.gForce)} m/s² • ${log.triggerSource}" +
+                                        if (log.photoPath.isNotBlank()) " • Photo Ready" else "",
                                     color = Color.White.copy(alpha = 0.55f),
                                     fontSize = 11.sp
                                 )
                             }
+                            IconButton(onClick = { viewModel.deleteIntruderLog(log.id) }) {
+                                Icon(Icons.Rounded.Delete, contentDescription = "Delete log", tint = Color.White.copy(alpha = 0.55f))
+                            }
                         }
+                    }
+                }
+            }
+        }
+    }
+
+    if (selectedLog != null) {
+        IntruderPhotoDialog(
+            log = selectedLog,
+            theme = theme,
+            dateFmt = dateFmt,
+            timeFmt = timeFmt,
+            onDismiss = { viewModel.selectIntruderLog(null) },
+            onDelete = { viewModel.deleteIntruderLog(selectedLog.id) }
+        )
+    }
+}
+
+@Composable
+private fun IntruderPhotoDialog(
+    log: IntruderLog,
+    theme: ZoyaTheme,
+    dateFmt: SimpleDateFormat,
+    timeFmt: SimpleDateFormat,
+    onDismiss: () -> Unit,
+    onDelete: () -> Unit
+) {
+    val fullBmp = rememberDecodedIntruderBitmap(log.photoPath)
+    Dialog(onDismissRequest = onDismiss) {
+        Surface(
+            color = Color(0xFF140B10),
+            shape = RoundedCornerShape(24.dp),
+            border = BorderStroke(1.5.dp, Color(0xFFEF4444).copy(alpha = 0.65f)),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Column(modifier = Modifier.padding(16.dp)) {
+                Text(
+                    text = "Intruder Capture Details",
+                    color = Color.White,
+                    fontSize = 16.sp,
+                    fontWeight = FontWeight.Bold
+                )
+                Spacer(modifier = Modifier.height(10.dp))
+                Box(
+                    contentAlignment = Alignment.Center,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(300.dp)
+                        .clip(RoundedCornerShape(16.dp))
+                        .background(Color.Black)
+                ) {
+                    if (fullBmp != null) {
+                        Image(
+                            bitmap = fullBmp.asImageBitmap(),
+                            contentDescription = "Full Intruder Photo",
+                            contentScale = ContentScale.Fit,
+                            modifier = Modifier.fillMaxSize()
+                        )
+                    } else {
+                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                            Icon(
+                                imageVector = Icons.Rounded.CameraAlt,
+                                contentDescription = null,
+                                tint = Color.White.copy(alpha = 0.45f),
+                                modifier = Modifier.size(48.dp)
+                            )
+                            Spacer(modifier = Modifier.height(6.dp))
+                            Text(
+                                text = "Is event ke saath photo file nahi mili.",
+                                color = Color.White.copy(alpha = 0.65f),
+                                fontSize = 12.sp
+                            )
+                        }
+                    }
+                }
+                Spacer(modifier = Modifier.height(12.dp))
+                Text(log.detail, color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                Text(
+                    text = "Date: ${dateFmt.format(Date(log.timestamp))} · Time: ${timeFmt.format(Date(log.timestamp))}",
+                    color = Color.White.copy(alpha = 0.75f),
+                    fontSize = 12.sp
+                )
+                Text(
+                    text = "Speed: ${String.format(Locale.US, "%.1f", log.gForce)} m/s² · Trigger: ${log.triggerSource}",
+                    color = Color(0xFFFCA5A5),
+                    fontSize = 12.sp
+                )
+                if (log.galleryUri.isNotBlank()) {
+                    Text(
+                        text = "Gallery Album: DCIM/Zoya Guard",
+                        color = Color(0xFF6EE7B7),
+                        fontSize = 11.sp
+                    )
+                }
+                Spacer(modifier = Modifier.height(14.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
+                    Button(
+                        onClick = onDelete,
+                        colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFEF4444).copy(alpha = 0.25f)),
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Text("Delete", color = Color(0xFFFCA5A5))
+                    }
+                    Button(
+                        onClick = onDismiss,
+                        colors = ButtonDefaults.buttonColors(containerColor = theme.accent),
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Text("Close", color = Color.White)
                     }
                 }
             }
@@ -902,12 +1461,136 @@ fun TouchGuardAlarmOverlay(
 }
 
 @Composable
+fun FindMyPhoneOverlay(
+    onStop: () -> Unit
+) {
+    val flashTransition = rememberInfiniteTransition(label = "findPhoneFlash")
+    val flashAlpha by flashTransition.animateFloat(
+        initialValue = 0.15f,
+        targetValue = 1.0f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 360, easing = LinearEasing),
+            repeatMode = RepeatMode.Reverse
+        ),
+        label = "findPhoneFlashAlpha"
+    )
+    val pulseScale by flashTransition.animateFloat(
+        initialValue = 0.94f,
+        targetValue = 1.06f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 480, easing = LinearEasing),
+            repeatMode = RepeatMode.Reverse
+        ),
+        label = "findPhonePulse"
+    )
+
+    Box(
+        contentAlignment = Alignment.Center,
+        modifier = Modifier
+            .fillMaxSize()
+            .background(Color(0xFF1A0502))
+            .clickable(onClick = onStop)
+    ) {
+        // Flashing radiant background layer
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(
+                    Brush.verticalGradient(
+                        listOf(
+                            Color(0xFFFF4D00).copy(alpha = flashAlpha * 0.85f),
+                            Color(0xFFFF7A18).copy(alpha = flashAlpha * 0.55f),
+                            Color(0xFFB91C1C).copy(alpha = flashAlpha * 0.78f)
+                        )
+                    )
+                )
+        )
+
+        Column(
+            horizontalAlignment = Alignment.CenterHorizontally,
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 24.dp)
+        ) {
+            Box(
+                contentAlignment = Alignment.Center,
+                modifier = Modifier
+                    .size((108f * pulseScale).dp)
+                    .clip(CircleShape)
+                    .background(Color.White.copy(alpha = 0.16f + flashAlpha * 0.14f))
+                    .border(3.dp, Color.White.copy(alpha = 0.7f), CircleShape)
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.NotificationsActive,
+                    contentDescription = "Phone Yaha Hai",
+                    tint = Color.White,
+                    modifier = Modifier.size(56.dp)
+                )
+            }
+
+            Spacer(modifier = Modifier.height(26.dp))
+
+            Text(
+                text = "BOSS MAI YAHA HU! 📱",
+                color = Color.White,
+                fontSize = 34.sp,
+                fontWeight = FontWeight.Black,
+                lineHeight = 42.sp,
+                textAlign = androidx.compose.ui.text.style.TextAlign.Center
+            )
+
+            Spacer(modifier = Modifier.height(12.dp))
+
+            Text(
+                text = "🔊 Full Alarm  •  🔦 Flash 5x  •  📳 Vibrate 3x",
+                color = Color.White.copy(alpha = 0.9f),
+                fontSize = 14.sp,
+                fontWeight = FontWeight.SemiBold,
+                textAlign = androidx.compose.ui.text.style.TextAlign.Center
+            )
+
+            Spacer(modifier = Modifier.height(34.dp))
+
+            Surface(
+                color = Color.White,
+                shape = RoundedCornerShape(28.dp),
+                shadowElevation = 10.dp,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable(onClick = onStop)
+            ) {
+                Text(
+                    text = "MIL GAYA! TAP TO STOP",
+                    color = Color(0xFF9A1B00),
+                    fontSize = 16.sp,
+                    fontWeight = FontWeight.ExtraBold,
+                    textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                    modifier = Modifier.padding(vertical = 16.dp)
+                )
+            }
+
+            Spacer(modifier = Modifier.height(12.dp))
+
+            Text(
+                text = "Screen pe kahin bhi tap karein ya bolein \"Mil gaya Zoya\"",
+                color = Color.White.copy(alpha = 0.78f),
+                fontSize = 12.sp,
+                textAlign = androidx.compose.ui.text.style.TextAlign.Center
+            )
+        }
+    }
+}
+
+@Composable
 fun CallAssistantScreen(
     state: ZoyaUiState,
     theme: ZoyaTheme,
     viewModel: ZoyaViewModel
 ) {
     var testName by remember { mutableStateOf("Ammi") }
+    val context = LocalContext.current
+    val hostActivity = context as? MainActivity
+    val callPermGranted = state.permissionGrantedMap["contacts_call_sms"] == true
 
     Column(
         modifier = Modifier
@@ -916,8 +1599,8 @@ fun CallAssistantScreen(
             .verticalScroll(rememberScrollState())
     ) {
         ZoyaSubScreenTopBar(
-            title = "Call Assistant (v4.7)",
-            subtitle = "Naam bole, utha lo / kaat do",
+            title = "Call Assistant (v5.0)",
+            subtitle = "Real Call Naam + Hands-Free Utha lo / Kaat do",
             theme = theme,
             onBack = { viewModel.navigateBack() }
         )
@@ -926,10 +1609,43 @@ fun CallAssistantScreen(
             verticalArrangement = Arrangement.spacedBy(12.dp),
             modifier = Modifier.padding(16.dp)
         ) {
+            // Real Call Permissions Status Card
+            ZoyaCardSurface(theme = theme, highlighted = !callPermGranted) {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(
+                            text = if (callPermGranted) "Real Call Permissions Ready ✅" else "Call Permissions Required ⚠️",
+                            color = if (callPermGranted) Color(0xFF4ADE80) else Color(0xFFFBBF24),
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 14.sp
+                        )
+                    }
+                    Text(
+                        text = "READ_CONTACTS, READ_PHONE_STATE, READ_CALL_LOG, CALL_PHONE, ANSWER_PHONE_CALLS — real incoming call par Zoya naam 2 baar bolegi.",
+                        color = Color.White.copy(alpha = 0.7f),
+                        fontSize = 12.sp,
+                        lineHeight = 16.sp
+                    )
+                    if (!callPermGranted) {
+                        Button(
+                            onClick = { hostActivity?.requestCallPermissions() },
+                            colors = ButtonDefaults.buttonColors(containerColor = theme.accent),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text("Allow Call Permissions", color = Color.White, fontWeight = FontWeight.Bold)
+                        }
+                    }
+                }
+            }
+
             ZoyaToggleRow(
                 icon = Icons.Rounded.Call,
-                title = "Caller Name Announcer",
-                subtitle = "Caller ka naam Zoya ki awaaz mein",
+                title = "Real Caller Name Announcer",
+                subtitle = "Incoming call pe Contact naam / Unknown number 2x bole",
                 checked = state.callAssistantEnabled,
                 theme = theme,
                 onCheckedChange = { viewModel.setCallAssistant(it, state.callAutoAnswerSpeaker) }
@@ -937,15 +1653,30 @@ fun CallAssistantScreen(
             ZoyaToggleRow(
                 icon = Icons.Rounded.RecordVoiceOver,
                 title = "Auto-answer + Speaker",
-                subtitle = "Hands-free \"Utha lo\" / \"Kaat do\"",
+                subtitle = "Hands-free \"Utha lo\" / \"Kaat do\" voice control",
                 checked = state.callAutoAnswerSpeaker,
                 theme = theme,
                 onCheckedChange = { viewModel.setCallAssistant(state.callAssistantEnabled, it) }
             )
 
             ZoyaCardSurface(theme = theme) {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text("Real Voice Commands", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 14.sp)
+                    Text("• \"Hey Zoya, Ammi ko call lagao\" → Direct real call", color = Color.White.copy(alpha = 0.78f), fontSize = 12.sp)
+                    Text("• \"Hey Zoya, 9876543210 pe call karo\" → Confirm karke call", color = Color.White.copy(alpha = 0.78f), fontSize = 12.sp)
+                    Text("• Call aane par: \"Utha lo\" (Speaker ON) / \"Kaat do\"", color = Color.White.copy(alpha = 0.78f), fontSize = 12.sp)
+                }
+            }
+
+            ZoyaCardSurface(theme = theme) {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Text("Live Incoming Call Simulator", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 15.sp)
+                    Text(
+                        text = "Preview me test karne ke liye hai, asli APK me real call pe kaam karega",
+                        color = Color(0xFFFBBF24),
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.SemiBold
+                    )
                     OutlinedTextField(
                         value = testName,
                         onValueChange = { testName = it },
@@ -959,12 +1690,24 @@ fun CallAssistantScreen(
                         ),
                         modifier = Modifier.fillMaxWidth()
                     )
-                    Button(
-                        onClick = { viewModel.triggerTestIncomingCall(testName.ifBlank { "Ammi" }) },
-                        colors = ButtonDefaults.buttonColors(containerColor = theme.accent),
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
                         modifier = Modifier.fillMaxWidth()
                     ) {
-                        Text("Simulate Incoming Call", color = Color.White, fontWeight = FontWeight.Bold)
+                        Button(
+                            onClick = { viewModel.triggerTestIncomingCall(testName.ifBlank { "Ammi" }, "+91 98765 43210") },
+                            colors = ButtonDefaults.buttonColors(containerColor = theme.accent),
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Text("Simulate Incoming Call", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                        }
+                        Button(
+                            onClick = { viewModel.triggerTestIncomingCall("Unknown Number", "9876543210") },
+                            colors = ButtonDefaults.buttonColors(containerColor = theme.surfaceBorder),
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Text("Test Unknown", color = Color.White, fontWeight = FontWeight.SemiBold, fontSize = 12.sp)
+                        }
                     }
                 }
             }
@@ -1079,7 +1822,10 @@ fun GoodMorningScreen(
                     horizontalAlignment = Alignment.CenterHorizontally,
                     modifier = Modifier.fillMaxWidth()
                 ) {
-                    Text("5:30", color = Color.White, fontSize = 42.sp, fontWeight = FontWeight.Light)
+                    val nowClock = remember(state.lastBriefingText, state.isSpeaking) {
+                        SimpleDateFormat("h:mm", Locale.getDefault()).format(Date())
+                    }
+                    Text(nowClock, color = Color.White, fontSize = 42.sp, fontWeight = FontWeight.Light)
                     Text("Morning Briefing Preview", color = Color.White.copy(alpha = 0.6f), fontSize = 12.sp)
                     Spacer(modifier = Modifier.height(14.dp))
 
@@ -1110,6 +1856,23 @@ fun GoodMorningScreen(
                                 ) {
                                     Text("Mausam", color = Color.White.copy(alpha = 0.75f), fontSize = 13.sp)
                                     Text("24°C, saaf", color = Color.White, fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
+                                }
+                            }
+                            if (state.lastBriefingText.isNotBlank()) {
+                                Spacer(modifier = Modifier.height(10.dp))
+                                Surface(
+                                    color = theme.accent.copy(alpha = 0.14f),
+                                    shape = RoundedCornerShape(12.dp),
+                                    border = BorderStroke(1.dp, theme.accent.copy(alpha = 0.35f)),
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Text(
+                                        text = state.lastBriefingText,
+                                        color = Color.White.copy(alpha = 0.92f),
+                                        fontSize = 13.sp,
+                                        lineHeight = 19.sp,
+                                        modifier = Modifier.padding(12.dp)
+                                    )
                                 }
                             }
                             Spacer(modifier = Modifier.height(12.dp))
@@ -1350,6 +2113,34 @@ fun VoiceLockScreen(
                     }
                 }
             }
+
+            val adminActive = remember(state.isPhoneLocked, state.currentScreen) {
+                viewModel.hardware.isDeviceAdminActive()
+            }
+            ZoyaCardSurface(theme = theme) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    ZoyaIconBadge(icon = Icons.Rounded.Security, theme = theme)
+                    Spacer(modifier = Modifier.width(12.dp))
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("Device Admin (Real Phone Lock)", color = Color.White, fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
+                        Text(
+                            if (adminActive) "Active ✓ — \"Phone Lock Karo\" se real screen lock hogi"
+                            else "Activate karein taaki Device Admin se real screen lock ho",
+                            color = if (adminActive) Color(0xFF4ADE80) else Color.White.copy(alpha = 0.68f),
+                            fontSize = 12.sp
+                        )
+                    }
+                    if (!adminActive) {
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Button(
+                            onClick = { viewModel.hardware.requestDeviceAdminActivation(null) },
+                            colors = ButtonDefaults.buttonColors(containerColor = theme.accent)
+                        ) {
+                            Text("Enable", color = Color.White, fontSize = 12.sp)
+                        }
+                    }
+                }
+            }
         }
     }
 }
@@ -1376,10 +2167,13 @@ fun PhoneLockOverlay(
                 .fillMaxSize()
                 .padding(vertical = 32.dp)
         ) {
+            val liveClock = remember {
+                java.text.SimpleDateFormat("h:mm", java.util.Locale.getDefault()).format(java.util.Date())
+            }
             Column(horizontalAlignment = Alignment.CenterHorizontally) {
                 Icon(Icons.Rounded.Lock, contentDescription = null, tint = Color.White, modifier = Modifier.size(28.dp))
                 Spacer(modifier = Modifier.height(10.dp))
-                Text("5:30", color = Color.White, fontSize = 56.sp, fontWeight = FontWeight.Light)
+                Text(liveClock, color = Color.White, fontSize = 56.sp, fontWeight = FontWeight.Light)
                 Text("Zoya Voice Lock • Say \"${state.voiceLockSecretWord}\"", color = Color.White.copy(alpha = 0.65f), fontSize = 13.sp)
             }
 
@@ -1439,7 +2233,7 @@ fun RemindersScreen(
     viewModel: ZoyaViewModel
 ) {
     var title by remember { mutableStateOf("") }
-    var time by remember { mutableStateOf("08:00 PM") }
+    var time by remember { mutableStateOf("1 min") }
 
     Column(
         modifier = Modifier
@@ -1448,7 +2242,7 @@ fun RemindersScreen(
     ) {
         ZoyaSubScreenTopBar(
             title = "Reminders (v4.7)",
-            subtitle = "\"8 baje yaad dilana\"",
+            subtitle = "\"10 sec / 1 min / 8 baje yaad dilana\"",
             theme = theme,
             onBack = { viewModel.navigateBack() }
         )
@@ -1465,6 +2259,7 @@ fun RemindersScreen(
                             value = title,
                             onValueChange = { title = it },
                             label = { Text("Reminder Title") },
+                            placeholder = { Text("Paani peena hai", color = Color.White.copy(alpha = 0.45f)) },
                             singleLine = true,
                             colors = OutlinedTextFieldDefaults.colors(
                                 focusedTextColor = Color.White,
@@ -1478,7 +2273,7 @@ fun RemindersScreen(
                             OutlinedTextField(
                                 value = time,
                                 onValueChange = { time = it },
-                                label = { Text("Time") },
+                                label = { Text("Time (10 sec / 1 min / 08:00 PM)") },
                                 singleLine = true,
                                 colors = OutlinedTextFieldDefaults.colors(
                                     focusedTextColor = Color.White,
@@ -1499,6 +2294,36 @@ fun RemindersScreen(
                                 colors = ButtonDefaults.buttonColors(containerColor = theme.accent)
                             ) {
                                 Text("Add", color = Color.White)
+                            }
+                        }
+
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            listOf("10 sec", "1 min", "5 min").forEach { preset ->
+                                Surface(
+                                    color = if (time == preset) theme.accent.copy(alpha = 0.28f) else theme.surface,
+                                    shape = RoundedCornerShape(10.dp),
+                                    border = BorderStroke(1.dp, if (time == preset) theme.accent else theme.surfaceBorder),
+                                    modifier = Modifier.clickable { time = preset }
+                                ) {
+                                    Text(
+                                        text = "+$preset",
+                                        color = Color.White,
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                                    )
+                                }
+                            }
+                            Spacer(modifier = Modifier.weight(1f))
+                            TextButton(
+                                onClick = {
+                                    viewModel.testReminderRing(title.ifBlank { "Paani peena hai" })
+                                }
+                            ) {
+                                Text("Ring & Speak Now", color = theme.accent, fontSize = 12.sp, fontWeight = FontWeight.Bold)
                             }
                         }
                     }
@@ -1522,6 +2347,102 @@ fun RemindersScreen(
                         IconButton(onClick = { viewModel.deleteReminder(rem.id) }) {
                             Icon(Icons.Rounded.Delete, contentDescription = "Delete", tint = Color.White.copy(alpha = 0.55f))
                         }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun ReminderRingOverlay(
+    reminder: ReminderItem,
+    assistantName: String,
+    theme: ZoyaTheme,
+    onDismiss: () -> Unit,
+    onSnooze: () -> Unit
+) {
+    val reminderCopy = remember(reminder.title) {
+        com.example.system.ZoyaReminderScheduler.formatNaturalReminder(reminder.title)
+    }
+    Box(
+        contentAlignment = Alignment.Center,
+        modifier = Modifier
+            .fillMaxSize()
+            .background(Brush.verticalGradient(listOf(Color(0xF01C0B0E), Color(0xF50B0507))))
+            .padding(24.dp)
+    ) {
+        Surface(
+            color = theme.card,
+            shape = RoundedCornerShape(26.dp),
+            border = BorderStroke(1.5.dp, theme.accent),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Column(
+                horizontalAlignment = Alignment.CenterHorizontally,
+                modifier = Modifier.padding(24.dp)
+            ) {
+                Box(
+                    contentAlignment = Alignment.Center,
+                    modifier = Modifier
+                        .size(72.dp)
+                        .clip(CircleShape)
+                        .background(theme.accent.copy(alpha = 0.22f))
+                        .border(2.dp, theme.accent, CircleShape)
+                ) {
+                    Icon(
+                        Icons.Rounded.NotificationsActive,
+                        contentDescription = null,
+                        tint = theme.accent,
+                        modifier = Modifier.size(36.dp)
+                    )
+                }
+                Spacer(modifier = Modifier.height(16.dp))
+                Text(
+                    text = "$assistantName Reminder",
+                    color = theme.accent,
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 14.sp
+                )
+                Spacer(modifier = Modifier.height(6.dp))
+                Text(
+                    text = reminderCopy.alarmTitle,
+                    color = Color.White,
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 22.sp,
+                    textAlign = TextAlign.Center
+                )
+                Spacer(modifier = Modifier.height(6.dp))
+                Text(
+                    text = reminderCopy.alarmSubtitle,
+                    color = Color.White.copy(alpha = 0.85f),
+                    fontSize = 13.sp,
+                    textAlign = TextAlign.Center
+                )
+                Spacer(modifier = Modifier.height(4.dp))
+                Text(
+                    text = reminder.timeText,
+                    color = Color.White.copy(alpha = 0.6f),
+                    fontSize = 12.sp
+                )
+                Spacer(modifier = Modifier.height(22.dp))
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Button(
+                        onClick = onSnooze,
+                        colors = ButtonDefaults.buttonColors(containerColor = Color.White.copy(alpha = 0.14f)),
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Text("Snooze 5 min", color = Color.White, fontWeight = FontWeight.SemiBold)
+                    }
+                    Button(
+                        onClick = onDismiss,
+                        colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFEF4444)),
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Text("Band Karo", color = Color.White, fontWeight = FontWeight.Bold)
                     }
                 }
             }
@@ -1597,15 +2518,22 @@ fun MessageAnnouncerScreen(
     theme: ZoyaTheme,
     viewModel: ZoyaViewModel
 ) {
+    val context = LocalContext.current
+    val listenerEnabled = state.permissionGrantedMap["notification_access"] == true ||
+        ZoyaNotificationService.hasNotificationListenerPermission(context)
+    var replyDraft by remember { mutableStateOf("Ok Boss, abhi thodi der me aa raha hoon") }
+    var lastStatusText by remember { mutableStateOf("") }
+
     Column(
         modifier = Modifier
             .fillMaxSize()
             .navigationBarsPadding()
+            .verticalScroll(rememberScrollState())
             .padding(bottom = 16.dp)
     ) {
         ZoyaSubScreenTopBar(
             title = "Message Announcer",
-            subtitle = "Zoya message padhti hai",
+            subtitle = "Notification Read + Direct Reply",
             theme = theme,
             onBack = { viewModel.navigateBack() }
         )
@@ -1614,20 +2542,794 @@ fun MessageAnnouncerScreen(
             verticalArrangement = Arrangement.spacedBy(12.dp),
             modifier = Modifier.padding(16.dp)
         ) {
+            ZoyaCardSurface(theme = theme, highlighted = listenerEnabled) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
+                        ZoyaIconBadge(icon = Icons.Rounded.NotificationsActive, theme = theme)
+                        Spacer(modifier = Modifier.width(12.dp))
+                        Column {
+                            Text(
+                                text = if (listenerEnabled) "Service: CONNECTED" else "Service: NOT CONNECTED",
+                                color = if (listenerEnabled) Color(0xFF10B981) else Color(0xFFF59E0B),
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 14.sp
+                            )
+                            Text(
+                                text = "WhatsApp, Telegram, SMS & Instagram listener",
+                                color = Color.White.copy(alpha = 0.65f),
+                                fontSize = 12.sp
+                            )
+                        }
+                    }
+                    if (!listenerEnabled) {
+                        TextButton(
+                            onClick = { viewModel.hardware.openSpecialPermissionSettings("notification_listener") }
+                        ) {
+                            Text("Enable", color = theme.accent, fontWeight = FontWeight.Bold)
+                        }
+                    }
+                }
+            }
+
             ZoyaToggleRow(
                 icon = Icons.Rounded.NotificationsActive,
                 title = "Read Incoming Messages",
-                subtitle = "WhatsApp aur SMS aane par Zoya padh kar sunayegi",
+                subtitle = "WhatsApp, Telegram, SMS aane par Zoya padh kar sunayegi",
                 checked = state.messageAnnouncerEnabled,
                 theme = theme,
                 onCheckedChange = { viewModel.setMessageAnnouncerEnabled(it) }
             )
-            Button(
-                onClick = { viewModel.speakText("Ali ka WhatsApp message aaya hai: Bhai video kab aa rahi hai?") },
-                colors = ButtonDefaults.buttonColors(containerColor = theme.accent),
+
+            OutlinedTextField(
+                value = replyDraft,
+                onValueChange = { replyDraft = it },
+                label = { Text("Quick Test Reply Text") },
+                singleLine = true,
+                colors = OutlinedTextFieldDefaults.colors(
+                    focusedTextColor = Color.White,
+                    unfocusedTextColor = Color.White,
+                    focusedBorderColor = theme.accent,
+                    unfocusedBorderColor = theme.surfaceBorder
+                ),
+                modifier = Modifier.fillMaxWidth()
+            )
+
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
                 modifier = Modifier.fillMaxWidth()
             ) {
-                Text("Test Message Announcement", color = Color.White, fontWeight = FontWeight.Bold)
+                Button(
+                    onClick = {
+                        lastStatusText = viewModel.readRealNotifications()
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = theme.accent),
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Text("Notifications Padho", color = Color.White, fontWeight = FontWeight.Bold, maxLines = 1)
+                }
+                Button(
+                    onClick = {
+                        viewModel.testNotificationReply(replyDraft)
+                        lastStatusText = viewModel.uiState.value.lastLiveReply
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF10B981)),
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Text("Test Reply", color = Color.White, fontWeight = FontWeight.Bold, maxLines = 1)
+                }
+            }
+
+            if (lastStatusText.isNotBlank()) {
+                ZoyaCardSurface(theme = theme) {
+                    Text(
+                        text = lastStatusText,
+                        color = Color.White.copy(alpha = 0.9f),
+                        fontSize = 13.sp,
+                        lineHeight = 19.sp
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun BatteryAnnouncerScreen(
+    state: ZoyaUiState,
+    theme: ZoyaTheme,
+    viewModel: ZoyaViewModel
+) {
+    val pct = state.batteryLevel.coerceIn(0, 100)
+    val isCharging = state.isCharging
+    val infiniteTransition = rememberInfiniteTransition(label = "batteryWave")
+    val wavePhase by infiniteTransition.animateFloat(
+        initialValue = 0f,
+        targetValue = (2f * Math.PI).toFloat(),
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = if (isCharging) 1800 else 3400, easing = LinearEasing),
+            repeatMode = RepeatMode.Restart
+        ),
+        label = "wavePhase"
+    )
+    val quickChips = listOf(60, 80, 100)
+    var sliderTarget by remember { mutableIntStateOf((state.batteryTargetLevels.lastOrNull() ?: 60).coerceIn(20, 100)) }
+    LaunchedEffect(state.batteryTargetLevels) {
+        val synced = state.batteryTargetLevels.lastOrNull()
+        if (synced != null) {
+            sliderTarget = synced.coerceIn(20, 100)
+        }
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .navigationBarsPadding()
+            .verticalScroll(rememberScrollState())
+            .padding(bottom = 20.dp)
+    ) {
+        ZoyaSubScreenTopBar(
+            title = "Battery Doctor & Announcer",
+            subtitle = "Backup time + Top draining apps + Charge alerts",
+            theme = theme,
+            onBack = { viewModel.navigateBack() }
+        )
+
+        Column(
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+            modifier = Modifier.padding(16.dp)
+        ) {
+            LaunchedEffect(Unit) {
+                viewModel.refreshBatteryDoctor()
+            }
+            ZoyaCardSurface(theme = theme, highlighted = isCharging) {
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Box(
+                        contentAlignment = Alignment.Center,
+                        modifier = Modifier.size(164.dp)
+                    ) {
+                        Canvas(modifier = Modifier.fillMaxSize()) {
+                            val r = size.minDimension / 2f
+                            val cx = size.width / 2f
+                            val cy = size.height / 2f
+                            val circlePath = Path().apply {
+                                addOval(
+                                    androidx.compose.ui.geometry.Rect(
+                                        cx - r,
+                                        cy - r,
+                                        cx + r,
+                                        cy + r
+                                    )
+                                )
+                            }
+                            drawCircle(
+                                color = Color.White.copy(alpha = 0.06f),
+                                radius = r
+                            )
+                            clipPath(circlePath) {
+                                val fillTop = size.height * (1f - (pct / 100f))
+                                val waveAmp = if (isCharging) 8.dp.toPx() else 4.dp.toPx()
+                                val wavePath = Path().apply {
+                                    moveTo(0f, size.height)
+                                    lineTo(0f, fillTop)
+                                    var x = 0f
+                                    while (x <= size.width) {
+                                        val angle = (x / size.width) * 2f * Math.PI + wavePhase
+                                        val y = fillTop + kotlin.math.sin(angle).toFloat() * waveAmp
+                                        lineTo(x, y)
+                                        x += 6f
+                                    }
+                                    lineTo(size.width, size.height)
+                                    close()
+                                }
+                                drawPath(
+                                    path = wavePath,
+                                    brush = Brush.verticalGradient(
+                                        if (pct >= 100) {
+                                            listOf(Color(0xFF34D399), Color(0xFF059669))
+                                        } else if (isCharging) {
+                                            listOf(theme.accent, Color(0xFF10B981))
+                                        } else {
+                                            listOf(theme.accentSecondary, theme.accent)
+                                        }
+                                    )
+                                )
+                            }
+                            drawCircle(
+                                color = if (isCharging) Color(0xFF10B981) else theme.accent,
+                                radius = r - 2.dp.toPx(),
+                                style = androidx.compose.ui.graphics.drawscope.Stroke(width = 3.dp.toPx())
+                            )
+                        }
+                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                            Icon(
+                                imageVector = if (isCharging) Icons.Rounded.Bolt else Icons.Rounded.BatteryChargingFull,
+                                contentDescription = null,
+                                tint = Color.White,
+                                modifier = Modifier.size(24.dp)
+                            )
+                            Text(
+                                text = "${pct}%",
+                                color = Color.White,
+                                fontSize = 34.sp,
+                                fontWeight = FontWeight.Black
+                            )
+                            Text(
+                                text = if (isCharging) (if (pct >= 100) "Full Charge" else "Charging...") else "On Battery",
+                                color = Color.White.copy(alpha = 0.85f),
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                        }
+                    }
+
+                    Spacer(modifier = Modifier.height(10.dp))
+                    Text(
+                        text = if (isCharging) {
+                            "Har 10% badhne par aur target pe Zoya alert degi"
+                        } else {
+                            "Estimated backup: ${state.batteryBackupText}"
+                        },
+                        color = Color.White.copy(alpha = 0.8f),
+                        fontSize = 12.5.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        textAlign = TextAlign.Center
+                    )
+
+                    Spacer(modifier = Modifier.height(12.dp))
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Surface(
+                            color = Color.White.copy(alpha = 0.06f),
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Column(
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                modifier = Modifier.padding(vertical = 8.dp, horizontal = 6.dp)
+                            ) {
+                                Text("Kitni Der Chalegi", color = Color.White.copy(alpha = 0.55f), fontSize = 10.sp, maxLines = 1)
+                                Spacer(modifier = Modifier.height(2.dp))
+                                Text(
+                                    text = state.batteryBackupText,
+                                    color = Color(0xFF34D399),
+                                    fontSize = 11.5.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    textAlign = TextAlign.Center,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
+                        Surface(
+                            color = Color.White.copy(alpha = 0.06f),
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Column(
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                modifier = Modifier.padding(vertical = 8.dp, horizontal = 6.dp)
+                            ) {
+                                Text("Temp / Health", color = Color.White.copy(alpha = 0.55f), fontSize = 10.sp, maxLines = 1)
+                                Spacer(modifier = Modifier.height(2.dp))
+                                Text(
+                                    text = "${String.format(Locale.US, "%.1f°C", state.batteryTempC)} • ${state.batteryHealthLabel}",
+                                    color = if (state.batteryTempC >= 38f) Color(0xFFFBBF24) else Color.White,
+                                    fontSize = 11.5.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    maxLines = 1
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Battery Doctor: Top Battery Draining Apps + Phone Cooler CTA
+            ZoyaCardSurface(theme = theme) {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Row(
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Zyada Battery Kha Rahi Apps",
+                                color = Color.White,
+                                fontSize = 14.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                            Text(
+                                text = if (state.usageAccessGranted) {
+                                    "Real Android UsageStats data"
+                                } else {
+                                    "Active apps list (real usage ke liye Usage Access Allow karein)"
+                                },
+                                color = Color.White.copy(alpha = 0.58f),
+                                fontSize = 11.sp
+                            )
+                        }
+                        IconButton(onClick = { viewModel.refreshBatteryDoctor() }) {
+                            Icon(Icons.Rounded.Refresh, contentDescription = "Refresh", tint = theme.accent)
+                        }
+                    }
+
+                    if (!state.usageAccessGranted) {
+                        Button(
+                            onClick = { viewModel.openUsageStatsSettings() },
+                            colors = ButtonDefaults.buttonColors(containerColor = theme.accent),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text("Allow Usage Access (Real App Drain)", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                        }
+                    }
+
+                    state.batteryDrainingApps.forEach { app ->
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Row(
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Text(
+                                        text = app.name,
+                                        color = Color.White,
+                                        fontSize = 13.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    Text(
+                                        text = "${app.drainPercent}%",
+                                        color = theme.accent,
+                                        fontSize = 12.5.sp,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                }
+                                Text(
+                                    text = "${app.usageText} • ${app.category}",
+                                    color = Color.White.copy(alpha = 0.55f),
+                                    fontSize = 10.5.sp
+                                )
+                                Spacer(modifier = Modifier.height(4.dp))
+                                LinearProgressIndicator(
+                                    progress = { (app.drainPercent / 60f).coerceIn(0.08f, 1f) },
+                                    color = theme.accent,
+                                    trackColor = Color.White.copy(alpha = 0.1f),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(5.dp)
+                                        .clip(RoundedCornerShape(999.dp))
+                                )
+                            }
+                        }
+                    }
+
+                    Button(
+                        onClick = { viewModel.navigateTo(AppScreen.PHONE_COOLER) },
+                        colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF0284C7)),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Icon(Icons.Rounded.AcUnit, contentDescription = null, tint = Color.White, modifier = Modifier.size(16.dp))
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text("Phone Cooler Kholo (Background Apps Band)", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                    }
+                }
+            }
+
+            ZoyaToggleRow(
+                icon = Icons.Rounded.RecordVoiceOver,
+                title = "Bol ke batana ON / OFF",
+                subtitle = if (state.batteryVoiceEnabled) {
+                    "ON: Zoya awaaz + notification dono se batayegi"
+                } else {
+                    "OFF: Sirf Notification aayega, awaaz nahi"
+                },
+                checked = state.batteryVoiceEnabled,
+                theme = theme,
+                onCheckedChange = { viewModel.setBatteryVoiceEnabled(it) }
+            )
+
+            ZoyaCardSurface(theme = theme) {
+                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    // Top row: "Charge Target" left in white bold, selected % right in big orange
+                    Row(
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(
+                            text = "Charge Target",
+                            color = Color.White,
+                            fontSize = 15.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Text(
+                            text = "${sliderTarget}%",
+                            color = Color(0xFFFF7A18),
+                            fontSize = 22.sp,
+                            fontWeight = FontWeight.ExtraBold
+                        )
+                    }
+
+                    // Brightness-style horizontal slider: Orange Gradient left + Dark Grey right + White vertical thumb handle
+                    val density = LocalDensity.current
+                    BoxWithConstraints(
+                        contentAlignment = Alignment.CenterStart,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(34.dp)
+                            .pointerInput(Unit) {
+                                detectTapGestures { offset ->
+                                    val w = size.width.toFloat().coerceAtLeast(1f)
+                                    val frac = (offset.x / w).coerceIn(0f, 1f)
+                                    val stepped = ((frac * 80f / 5f).roundToInt() * 5 + 20).coerceIn(20, 100)
+                                    sliderTarget = stepped
+                                    viewModel.setPrimaryBatteryTarget(stepped, speakConfirmation = true)
+                                }
+                            }
+                            .pointerInput(Unit) {
+                                detectHorizontalDragGestures(
+                                    onDragEnd = {
+                                        viewModel.setPrimaryBatteryTarget(sliderTarget, speakConfirmation = true)
+                                    }
+                                ) { change, _ ->
+                                    change.consume()
+                                    val w = size.width.toFloat().coerceAtLeast(1f)
+                                    val frac = (change.position.x / w).coerceIn(0f, 1f)
+                                    val stepped = ((frac * 80f / 5f).roundToInt() * 5 + 20).coerceIn(20, 100)
+                                    if (stepped != sliderTarget) {
+                                        sliderTarget = stepped
+                                        viewModel.setPrimaryBatteryTarget(stepped, speakConfirmation = false)
+                                    }
+                                }
+                            }
+                    ) {
+                        val fraction = ((sliderTarget - 20) / 80f).coerceIn(0f, 1f)
+                        val trackWidthPx = with(density) { maxWidth.toPx() }
+                        val thumbWidthPx = with(density) { 6.dp.toPx() }
+                        val thumbOffsetPx = ((trackWidthPx - thumbWidthPx) * fraction).roundToInt()
+
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(14.dp)
+                                .clip(RoundedCornerShape(999.dp))
+                                .background(Color(0xFF2D2D35))
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth(fraction.coerceAtLeast(0.02f))
+                                    .height(14.dp)
+                                    .clip(RoundedCornerShape(999.dp))
+                                    .background(
+                                        Brush.horizontalGradient(
+                                            listOf(
+                                                Color(0xFFFF4D00),
+                                                Color(0xFFFF7A18),
+                                                Color(0xFFFFA53B)
+                                            )
+                                        )
+                                    )
+                            )
+                        }
+
+                        Box(
+                            modifier = Modifier
+                                .offset { IntOffset(thumbOffsetPx, 0) }
+                                .width(6.dp)
+                                .height(24.dp)
+                                .clip(RoundedCornerShape(999.dp))
+                                .background(Color.White)
+                                .border(0.5.dp, Color.Black.copy(alpha = 0.25f), RoundedCornerShape(999.dp))
+                        )
+                    }
+
+                    // 3 small quick chips in one row: 60%, 80%, 100%
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        quickChips.forEach { chipPct ->
+                            val isChipActive = state.batteryTargetLevels.contains(chipPct)
+                            Surface(
+                                color = if (isChipActive) Color(0xFF10B981) else Color(0xFF22222A),
+                                shape = RoundedCornerShape(12.dp),
+                                border = BorderStroke(
+                                    1.dp,
+                                    if (isChipActive) Color(0xFF34D399) else theme.surfaceBorder
+                                ),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .clickable {
+                                        sliderTarget = chipPct
+                                        viewModel.setPrimaryBatteryTarget(chipPct, speakConfirmation = true)
+                                    }
+                            ) {
+                                Row(
+                                    horizontalArrangement = Arrangement.Center,
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    modifier = Modifier.padding(vertical = 9.dp, horizontal = 6.dp)
+                                ) {
+                                    Text(
+                                        text = if (isChipActive) "${chipPct}% ACTIVE" else "${chipPct}%",
+                                        color = Color.White,
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        maxLines = 1
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    // Green active target line
+                    if (state.batteryTargetLevels.isNotEmpty()) {
+                        val listText = state.batteryTargetLevels.joinToString(", ") { "${it}%" }
+                        val spokenTargetText = if (state.batteryTargetLevels.size == 1) {
+                            "${state.batteryTargetLevels.first()}%"
+                        } else {
+                            state.batteryTargetLevels.dropLast(1).joinToString(", ") { "${it}%" } +
+                                " aur ${state.batteryTargetLevels.last()}%"
+                        }
+                        Text(
+                            text = "Active Target: $listText - $spokenTargetText hote hi bata dungi",
+                            color = Color(0xFF6EE7B7),
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    } else {
+                        Text(
+                            text = "Slider drag karein ya 60% / 80% / 100% chip tap karke target set karein",
+                            color = Color.White.copy(alpha = 0.6f),
+                            fontSize = 11.5.sp
+                        )
+                    }
+                }
+            }
+
+            ZoyaCardSurface(theme = theme) {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = "Quick Test Alerts",
+                        color = Color.White.copy(alpha = 0.8f),
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                        Button(
+                            onClick = { viewModel.simulateBatteryLevel(20, true) },
+                            colors = ButtonDefaults.buttonColors(containerColor = theme.accent),
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Text("Plug 20%", color = Color.White, fontSize = 11.sp, maxLines = 1)
+                        }
+                        Button(
+                            onClick = {
+                                val next = (pct + 10).coerceAtMost(90)
+                                viewModel.simulateBatteryLevel(next, true)
+                            },
+                            colors = ButtonDefaults.buttonColors(containerColor = Color.White.copy(alpha = 0.14f)),
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Text("+10%", color = Color.White, fontSize = 11.sp, maxLines = 1)
+                        }
+                        Button(
+                            onClick = { viewModel.simulateBatteryLevel(100, true) },
+                            colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF10B981)),
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Text("100%", color = Color.White, fontSize = 11.sp, maxLines = 1)
+                        }
+                        Button(
+                            onClick = { viewModel.simulateBatteryLevel(pct, false) },
+                            colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFEF4444).copy(alpha = 0.75f)),
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Text("Unplug", color = Color.White, fontSize = 11.sp, maxLines = 1)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun PhoneCoolerScreen(
+    state: ZoyaUiState,
+    theme: ZoyaTheme,
+    viewModel: ZoyaViewModel
+) {
+    LaunchedEffect(Unit) {
+        viewModel.scanCoolerApps()
+    }
+
+    val selectedCount = state.coolerApps.count { it.selected }
+    val totalRam = state.coolerApps.filter { it.selected }.sumOf { it.ramMb }
+    val temp = state.batteryTempC
+    val tempStatus = when {
+        state.coolerCooledRecently || temp < 35f -> "Thanda & Safe"
+        temp < 38.5f -> "Halka Garam"
+        else -> "Garam Ho Raha Hai"
+    }
+    val tempColor = when {
+        state.coolerCooledRecently || temp < 35f -> Color(0xFF38BDF8)
+        temp < 38.5f -> Color(0xFFFBBF24)
+        else -> Color(0xFFEF4444)
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .navigationBarsPadding()
+            .verticalScroll(rememberScrollState())
+            .padding(bottom = 20.dp)
+    ) {
+        ZoyaSubScreenTopBar(
+            title = "Phone Cooler",
+            subtitle = "Faltu background apps band karke thanda karein",
+            theme = theme,
+            onBack = { viewModel.navigateBack() }
+        )
+
+        Column(
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+            modifier = Modifier.padding(16.dp)
+        ) {
+            ZoyaCardSurface(theme = theme, highlighted = state.coolerCooledRecently) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(14.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Box(
+                        contentAlignment = Alignment.Center,
+                        modifier = Modifier
+                            .size(64.dp)
+                            .clip(CircleShape)
+                            .background(tempColor.copy(alpha = 0.16f))
+                            .border(2.dp, tempColor, CircleShape)
+                    ) {
+                        Icon(
+                            imageVector = if (state.coolerCooledRecently) Icons.Rounded.AcUnit else Icons.Rounded.Thermostat,
+                            contentDescription = null,
+                            tint = tempColor,
+                            modifier = Modifier.size(32.dp)
+                        )
+                    }
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "${String.format(Locale.US, "%.1f°C", temp)} • $tempStatus",
+                            color = Color.White,
+                            fontSize = 18.sp,
+                            fontWeight = FontWeight.ExtraBold
+                        )
+                        Text(
+                            text = if (state.coolerCooledRecently) {
+                                "Ho gaya Boss, phone thanda kar diya hai"
+                            } else {
+                                "${state.coolerApps.size} background apps CPU & battery garam kar rahe hain (${totalRam} MB RAM)"
+                            },
+                            color = Color.White.copy(alpha = 0.72f),
+                            fontSize = 12.sp
+                        )
+                    }
+                }
+            }
+
+            ZoyaCardSurface(theme = theme) {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Row(
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(
+                            text = "Faltu Background Apps (${state.coolerApps.size})",
+                            color = Color.White,
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                        TextButton(onClick = { viewModel.scanCoolerApps() }) {
+                            Icon(Icons.Rounded.Refresh, contentDescription = null, tint = theme.accent, modifier = Modifier.size(16.dp))
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text("Rescan", color = theme.accent, fontSize = 12.sp)
+                        }
+                    }
+
+                    if (state.coolerIsScanning) {
+                        Text(
+                            text = "Scanning background apps...",
+                            color = Color.White.copy(alpha = 0.65f),
+                            fontSize = 12.sp
+                        )
+                    } else if (state.coolerApps.isEmpty()) {
+                        Text(
+                            text = "Sabhi faltu background apps band ho chuki hain. Phone ekdum cool hai!",
+                            color = Color(0xFF6EE7B7),
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.Medium
+                        )
+                    } else {
+                        state.coolerApps.forEach { app ->
+                            Surface(
+                                color = Color.White.copy(alpha = 0.05f),
+                                shape = RoundedCornerShape(14.dp),
+                                border = BorderStroke(
+                                    1.dp,
+                                    if (app.selected) theme.accent.copy(alpha = 0.45f) else Color.White.copy(alpha = 0.08f)
+                                ),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable { viewModel.toggleCoolerAppSelection(app.id) }
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp)
+                                ) {
+                                    Checkbox(
+                                        checked = app.selected,
+                                        onCheckedChange = { viewModel.toggleCoolerAppSelection(app.id) },
+                                        colors = CheckboxDefaults.colors(
+                                            checkedColor = theme.accent,
+                                            uncheckedColor = Color.White.copy(alpha = 0.5f)
+                                        )
+                                    )
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(app.name, color = Color.White, fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold)
+                                        Text(
+                                            text = "${app.reason} • ${app.ramMb} MB RAM",
+                                            color = Color.White.copy(alpha = 0.55f),
+                                            fontSize = 11.sp
+                                        )
+                                    }
+                                    Text(
+                                        text = "+${String.format(Locale.US, "%.1f°C", app.tempImpactC)}",
+                                        color = Color(0xFFFBBF24),
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    Button(
+                        onClick = { viewModel.coolDownSelectedApps() },
+                        enabled = selectedCount > 0,
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = Color(0xFF0284C7),
+                            disabledContainerColor = Color.White.copy(alpha = 0.12f)
+                        ),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(48.dp)
+                    ) {
+                        Icon(Icons.Rounded.AcUnit, contentDescription = null, tint = Color.White)
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(
+                            text = if (selectedCount > 0) "Thanda Karo ($selectedCount Apps Band)" else "Phone Cool Hai",
+                            color = Color.White,
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                }
             }
         }
     }
@@ -1639,9 +3341,24 @@ fun VoiceSpeedOverlayScreen(
     theme: ZoyaTheme,
     viewModel: ZoyaViewModel
 ) {
+    val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner) {
+        val obs = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                viewModel.refreshPermissions()
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(obs)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(obs) }
+    }
+
+    val hasOverlayPermission = android.provider.Settings.canDrawOverlays(context) ||
+        state.permissionGrantedMap["overlay"] == true
+
     val isHindiOrUrdu = state.selectedLanguage == com.example.data.TalkLanguage.HINDI ||
         state.selectedLanguage == com.example.data.TalkLanguage.URDU
-    val targetRate = if (state.cuteVoiceEnabled) (if (isHindiOrUrdu) 0.88f else 0.94f) else state.speechRate
+    val targetRate = if (state.cuteVoiceEnabled) 1.15f else state.speechRate
     val targetPitch = if (state.cuteVoiceEnabled) (if (isHindiOrUrdu) 1.06f else 1.10f) else state.speechPitch
     var rate by remember(state.cuteVoiceEnabled, state.selectedLanguage, state.speechRate) {
         mutableFloatStateOf(targetRate)
@@ -1672,7 +3389,7 @@ fun VoiceSpeedOverlayScreen(
             ZoyaToggleRow(
                 icon = Icons.Rounded.Favorite,
                 title = "Natural Hindi Female Voice",
-                subtitle = "Real human tone · Hindi: 1.06 pitch, 0.88x (no robot)",
+                subtitle = "Real human tone · Hindi: 1.06 pitch, 1.15x (natural speed)",
                 checked = state.cuteVoiceEnabled,
                 theme = theme,
                 onCheckedChange = { viewModel.setCuteVoiceEnabled(it) }
@@ -1696,7 +3413,7 @@ fun VoiceSpeedOverlayScreen(
                             rate = it
                             viewModel.setVoiceSettings(rate, pitch)
                         },
-                        valueRange = 0.7f..1.4f,
+                        valueRange = 0.7f..1.5f,
                         colors = SliderDefaults.colors(thumbColor = Color.White, activeTrackColor = theme.accent)
                     )
                     Text("Voice Pitch: ${String.format(Locale.US, "%.2f", pitch)}", color = Color.White, fontWeight = FontWeight.SemiBold)
@@ -1760,15 +3477,49 @@ fun VoiceSpeedOverlayScreen(
             ZoyaToggleRow(
                 icon = Icons.Rounded.Layers,
                 title = "Floating Orb Overlay",
-                subtitle = "Draggable mini Zoya button",
+                subtitle = "Quick-access floating Zoya button",
                 checked = state.floatingOrbOverlay,
                 theme = theme,
                 onCheckedChange = { viewModel.setFloatingOrbOverlay(it) }
             )
+
+            if (state.floatingOrbOverlay && !hasOverlayPermission) {
+                ZoyaCardSurface(
+                    theme = theme,
+                    highlighted = true,
+                    onClick = { viewModel.hardware.openSpecialPermissionSettings("overlay") }
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Display over other apps zaroori hai",
+                                color = Color(0xFFFBBF24),
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                            Text(
+                                text = "Boss, Orb ke liye Display over other apps wali permission ON kar do, fir har jagah khul jayega",
+                                color = Color.White.copy(alpha = 0.72f),
+                                fontSize = 11.sp
+                            )
+                        }
+                        Spacer(modifier = Modifier.width(8.dp))
+                        TextButton(
+                            onClick = { viewModel.hardware.openSpecialPermissionSettings("overlay") }
+                        ) {
+                            Text("Allow", color = theme.accent, fontWeight = FontWeight.Bold)
+                        }
+                    }
+                }
+            }
+
             ZoyaToggleRow(
                 icon = Icons.Rounded.AutoAwesome,
                 title = "3D Avatar Orb",
-                subtitle = "Animated 3D depth effect",
+                subtitle = "Animated depth and halo pulse",
                 checked = state.orb3DEnabled,
                 theme = theme,
                 onCheckedChange = { viewModel.set3DOrb(it) }
@@ -2255,3 +4006,1622 @@ private fun CreatorBrandButton(
         )
     }
 }
+
+@Composable
+fun AutoCareScreen(
+    state: ZoyaUiState,
+    theme: ZoyaTheme,
+    viewModel: ZoyaViewModel
+) {
+    val context = LocalContext.current
+    val activeMood = ZoyaCatalogs.getMood(state.selectedMoodId)
+    val previewSpeech = remember(state.selectedMoodId, state.autoCareThresholdMinutes) {
+        AutoCarePersonaHelper.getAutoCareSpeech(
+            selectedMoodId = state.selectedMoodId,
+            thresholdMinutes = state.autoCareThresholdMinutes
+        )
+    }
+    val hasAccessibility = ZoyaAccessibilityService.isServiceConnected || ZoyaAccessibilityService.instance != null
+    val hasUsageStats = AutoCarePersonaHelper.hasUsageStatsPermission(context)
+
+    val thresholdLabel = if (state.autoCareThresholdMinutes == 60) "1 Hour Reminder" else "${state.autoCareThresholdMinutes} Min Reminder"
+    val progress = (state.autoCareContinuousMinutes.toFloat() / state.autoCareThresholdMinutes.coerceAtLeast(1).toFloat()).coerceIn(0f, 1f)
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .navigationBarsPadding()
+    ) {
+        ZoyaSubScreenTopBar(
+            title = "Auto Care Mission",
+            subtitle = "Continuous usage guard + Persona talk",
+            theme = theme,
+            onBack = { viewModel.navigateBack() }
+        )
+
+        Column(
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+            modifier = Modifier
+                .fillMaxSize()
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 16.dp, vertical = 12.dp)
+        ) {
+            // Master Auto Care Hero Card
+            Surface(
+                color = theme.surface.copy(alpha = 0.94f),
+                shape = RoundedCornerShape(22.dp),
+                border = BorderStroke(
+                    1.5.dp,
+                    if (state.autoCareEnabled) theme.accent.copy(alpha = 0.78f) else theme.surfaceBorder
+                ),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                    modifier = Modifier.padding(16.dp)
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Box(
+                            contentAlignment = Alignment.Center,
+                            modifier = Modifier
+                                .size(48.dp)
+                                .clip(CircleShape)
+                                .background(
+                                    Brush.linearGradient(listOf(theme.accentSecondary, theme.accent))
+                                )
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.HealthAndSafety,
+                                contentDescription = null,
+                                tint = Color.White,
+                                modifier = Modifier.size(26.dp)
+                            )
+                        }
+                        Spacer(modifier = Modifier.width(12.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = if (state.autoCareEnabled) "Auto Care Mission ON" else "Auto Care Mission OFF",
+                                color = Color.White,
+                                fontSize = 17.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                            Text(
+                                text = if (AutoCarePersonaHelper.isNightCareWindow()) {
+                                    "Night Care Window (11 PM+ · 30m limit)"
+                                } else {
+                                    "Continuous screen-on monitor active"
+                                },
+                                color = theme.accent,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Medium
+                            )
+                        }
+                        Switch(
+                            checked = state.autoCareEnabled,
+                            onCheckedChange = { viewModel.setAutoCareEnabled(it, speakFeedback = true) },
+                            colors = SwitchDefaults.colors(
+                                checkedThumbColor = Color.White,
+                                checkedTrackColor = theme.accent,
+                                uncheckedThumbColor = Color.White.copy(alpha = 0.75f),
+                                uncheckedTrackColor = Color.White.copy(alpha = 0.2f),
+                                uncheckedBorderColor = Color.Transparent
+                            )
+                        )
+                    }
+
+                    // Live Continuous Screen-On Progress
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Row(
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text(
+                                text = "Continuous Screen Time",
+                                color = Color.White.copy(alpha = 0.7f),
+                                fontSize = 12.sp
+                            )
+                            Text(
+                                text = "${state.autoCareContinuousMinutes} min / ${state.autoCareThresholdMinutes} min",
+                                color = Color.White,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                        LinearProgressIndicator(
+                            progress = { progress },
+                            color = theme.accent,
+                            trackColor = Color.White.copy(alpha = 0.12f),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(8.dp)
+                                .clip(RoundedCornerShape(4.dp))
+                        )
+                    }
+                }
+            }
+
+            // Time Selector Pills (30 min / 45 min / 1 hour)
+            Surface(
+                color = theme.surface.copy(alpha = 0.9f),
+                shape = RoundedCornerShape(18.dp),
+                border = BorderStroke(1.dp, theme.surfaceBorder),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                    modifier = Modifier.padding(14.dp)
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(Icons.Rounded.Timer, contentDescription = null, tint = theme.accent, modifier = Modifier.size(18.dp))
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(
+                            text = "Break Time Limit",
+                            color = Color.White,
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        listOf(
+                            30 to "30 min",
+                            45 to "45 min",
+                            60 to "1 hour"
+                        ).forEach { (mins, label) ->
+                            val selected = state.autoCareThresholdMinutes == mins
+                            Surface(
+                                color = if (selected) theme.accent else Color.White.copy(alpha = 0.08f),
+                                shape = RoundedCornerShape(12.dp),
+                                border = BorderStroke(
+                                    1.dp,
+                                    if (selected) Color.White.copy(alpha = 0.35f) else Color.White.copy(alpha = 0.12f)
+                                ),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .clickable { viewModel.setAutoCareThresholdMinutes(mins) }
+                            ) {
+                                Text(
+                                    text = label,
+                                    color = Color.White,
+                                    fontSize = 13.sp,
+                                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                    textAlign = TextAlign.Center,
+                                    modifier = Modifier.padding(vertical = 10.dp)
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            // 3 Required Toggles
+            ZoyaToggleRow(
+                icon = Icons.Rounded.Timer,
+                title = thresholdLabel,
+                subtitle = "Lagatar ${state.autoCareThresholdMinutes} min use pe Zoya break bolti hai",
+                checked = state.autoCareReminderEnabled,
+                theme = theme,
+                onCheckedChange = { viewModel.setAutoCareReminderEnabled(it) }
+            )
+
+            ZoyaToggleRow(
+                icon = Icons.Rounded.NightlightRound,
+                title = "Night 11 PM Reminder",
+                subtitle = "Raat 11 baje ke baad 30+ min usage pe Night Care alert",
+                checked = state.autoCareNight11PmEnabled,
+                theme = theme,
+                onCheckedChange = { viewModel.setAutoCareNight11PmEnabled(it) }
+            )
+
+            ZoyaToggleRow(
+                icon = Icons.Rounded.Lock,
+                title = "Screen Auto OFF",
+                subtitle = "Last warning ke 1 min baad screen lock + 5 min Break Time",
+                checked = state.autoCareScreenAutoOffEnabled,
+                theme = theme,
+                onCheckedChange = { viewModel.setAutoCareScreenAutoOffEnabled(it) }
+            )
+
+            // Master Persona Link & Preview Card
+            Surface(
+                color = theme.surface.copy(alpha = 0.92f),
+                shape = RoundedCornerShape(18.dp),
+                border = BorderStroke(1.dp, theme.accent.copy(alpha = 0.55f)),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                    modifier = Modifier.padding(14.dp)
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(activeMood.emoji, fontSize = 22.sp)
+                        Spacer(modifier = Modifier.width(10.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Active Persona: ${activeMood.name}",
+                                color = Color.White,
+                                fontSize = 14.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                            Text(
+                                text = if (state.selectedMoodId == "auto") {
+                                    "Auto Mode • Day: Caring/Coach • Night: Sleepy/Desi Ammi (${previewSpeech.effectivePersonaLabel})"
+                                } else {
+                                    "Master Control: Persona & Mood screen se synced"
+                                },
+                                color = theme.accent,
+                                fontSize = 11.5.sp
+                            )
+                        }
+                    }
+
+                    Surface(
+                        color = Color.Black.copy(alpha = 0.35f),
+                        shape = RoundedCornerShape(12.dp),
+                        border = BorderStroke(1.dp, Color.White.copy(alpha = 0.1f)),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(
+                            text = "\"${previewSpeech.message}\"",
+                            color = Color.White.copy(alpha = 0.92f),
+                            fontSize = 13.sp,
+                            lineHeight = 18.sp,
+                            modifier = Modifier.padding(12.dp)
+                        )
+                    }
+
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Button(
+                            onClick = { viewModel.speakText(previewSpeech.message) },
+                            colors = ButtonDefaults.buttonColors(containerColor = theme.accent),
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Icon(Icons.Rounded.PlayArrow, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text("Speak Style", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                        }
+                        Button(
+                            onClick = { viewModel.navigateTo(AppScreen.PERSONA_MOOD) },
+                            colors = ButtonDefaults.buttonColors(containerColor = Color.White.copy(alpha = 0.1f)),
+                            border = BorderStroke(1.dp, theme.accent.copy(alpha = 0.6f)),
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Text("Persona Badlein", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                        }
+                    }
+                }
+            }
+
+            // System Permissions Quick Check (Accessibility for Lock Screen + Usage Stats)
+            if ((state.autoCareScreenAutoOffEnabled && !hasAccessibility) || !hasUsageStats) {
+                Surface(
+                    color = Color(0xFF2D160B).copy(alpha = 0.92f),
+                    shape = RoundedCornerShape(16.dp),
+                    border = BorderStroke(1.dp, theme.accent.copy(alpha = 0.6f)),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.padding(14.dp)
+                    ) {
+                        Text(
+                            text = "Background Screen Lock & Stats Setup",
+                            color = Color(0xFFFBBF24),
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                        if (state.autoCareScreenAutoOffEnabled && !hasAccessibility) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Text(
+                                    text = "System Screen OFF ke liye Accessibility Service ON karein.",
+                                    color = Color.White.copy(alpha = 0.78f),
+                                    fontSize = 11.5.sp,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                TextButton(onClick = { viewModel.hardware.openSpecialPermissionSettings("accessibility") }) {
+                                    Text("Enable", color = theme.accent, fontWeight = FontWeight.Bold)
+                                }
+                            }
+                        }
+                        if (!hasUsageStats) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Text(
+                                    text = "Accurate screen-on history ke liye Usage Access allow karein.",
+                                    color = Color.White.copy(alpha = 0.78f),
+                                    fontSize = 11.5.sp,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                TextButton(
+                                    onClick = {
+                                        runCatching {
+                                            context.startActivity(
+                                                android.content.Intent(android.provider.Settings.ACTION_USAGE_ACCESS_SETTINGS)
+                                                    .addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+                                            )
+                                        }
+                                    }
+                                ) {
+                                    Text("Allow", color = theme.accent, fontWeight = FontWeight.Bold)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Escalation Test & Reset Panel
+            Surface(
+                color = theme.surface.copy(alpha = 0.88f),
+                shape = RoundedCornerShape(18.dp),
+                border = BorderStroke(1.dp, theme.surfaceBorder),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                    modifier = Modifier.padding(14.dp)
+                ) {
+                    Text(
+                        text = "Test Auto Care Flow (3 Steps)",
+                        color = Color.White,
+                        fontSize = 13.5.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Button(
+                            onClick = { viewModel.triggerAutoCareTestWarning(forceNightCare = false) },
+                            colors = ButtonDefaults.buttonColors(containerColor = theme.accent),
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Text("1. Break Popup", fontSize = 11.5.sp, fontWeight = FontWeight.Bold)
+                        }
+                        Button(
+                            onClick = { viewModel.triggerAutoCareTestWarning(forceNightCare = true) },
+                            colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF7C3AED)),
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Text("Night 11PM", fontSize = 11.5.sp, fontWeight = FontWeight.Bold)
+                        }
+                    }
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Button(
+                            onClick = { viewModel.triggerAutoCareLastWarning(isTest = true) },
+                            colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFDC2626)),
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Text("2. Last Warn", fontSize = 11.5.sp, fontWeight = FontWeight.Bold)
+                        }
+                        Button(
+                            onClick = { viewModel.triggerAutoCareForcedBreakNow() },
+                            colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFEA580C)),
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Text("3. Break Lock", fontSize = 11.5.sp, fontWeight = FontWeight.Bold)
+                        }
+                    }
+                    TextButton(
+                        onClick = { viewModel.resetAutoCareTimer() },
+                        modifier = Modifier.align(Alignment.End)
+                    ) {
+                        Text("Reset Screen-On Timer", color = Color.White.copy(alpha = 0.72f), fontSize = 12.sp)
+                    }
+                }
+            }
+
+            Spacer(modifier = Modifier.height(16.dp))
+        }
+    }
+}
+
+@Composable
+fun AutoCareWarningOverlay(
+    state: ZoyaUiState,
+    theme: ZoyaTheme,
+    onBreak: () -> Unit,
+    onContinue: () -> Unit
+) {
+    val isLastWarning = state.autoCareWarningStage >= 2
+    val avatar = ZoyaCatalogs.getAvatar(state.selectedAvatarId)
+    val accentCol = if (isLastWarning) Color(0xFFEF4444) else theme.accent
+
+    Box(
+        contentAlignment = Alignment.Center,
+        modifier = Modifier
+            .fillMaxSize()
+            .background(Color.Black.copy(alpha = 0.78f))
+            .padding(20.dp)
+    ) {
+        Surface(
+            color = theme.bgMid,
+            shape = RoundedCornerShape(26.dp),
+            border = BorderStroke(2.dp, accentCol),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Column(
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(14.dp),
+                modifier = Modifier.padding(22.dp)
+            ) {
+                Image(
+                    painter = painterResource(id = avatar.drawableRes),
+                    contentDescription = "Zoya",
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier
+                        .size(72.dp)
+                        .clip(CircleShape)
+                        .border(2.5.dp, accentCol, CircleShape)
+                )
+
+                Surface(
+                    color = accentCol.copy(alpha = 0.2f),
+                    shape = CircleShape,
+                    border = BorderStroke(1.dp, accentCol.copy(alpha = 0.6f))
+                ) {
+                    Text(
+                        text = if (isLastWarning) "FINAL WARNING • 1 MIN" else state.autoCareWarningPersonaName.ifBlank { "Zoya Auto Care" },
+                        color = if (isLastWarning) Color(0xFFFCA5A5) else theme.accent,
+                        fontSize = 11.5.sp,
+                        fontWeight = FontWeight.Bold,
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp)
+                    )
+                }
+
+                Text(
+                    text = state.autoCareWarningTitle.ifBlank { "Break Le Lo Boss?" },
+                    color = Color.White,
+                    fontSize = 22.sp,
+                    fontWeight = FontWeight.ExtraBold,
+                    textAlign = TextAlign.Center
+                )
+
+                Text(
+                    text = state.autoCareWarningMessage,
+                    color = Color.White.copy(alpha = 0.9f),
+                    fontSize = 14.5.sp,
+                    lineHeight = 20.sp,
+                    textAlign = TextAlign.Center
+                )
+
+                Spacer(modifier = Modifier.height(4.dp))
+
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Button(
+                        onClick = onBreak,
+                        colors = ButtonDefaults.buttonColors(containerColor = theme.accent),
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Text(
+                            text = "5 Min Break",
+                            color = Color.White,
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier.padding(vertical = 4.dp)
+                        )
+                    }
+                    if (!isLastWarning) {
+                        Button(
+                            onClick = onContinue,
+                            colors = ButtonDefaults.buttonColors(containerColor = Color.White.copy(alpha = 0.12f)),
+                            border = BorderStroke(1.dp, Color.White.copy(alpha = 0.22f)),
+                            shape = RoundedCornerShape(14.dp),
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Text(
+                                text = "Continue",
+                                color = Color.White,
+                                fontSize = 14.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                modifier = Modifier.padding(vertical = 4.dp)
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun AutoCareBreakLockOverlay(
+    lockUntilMs: Long,
+    theme: ZoyaTheme,
+    onBreakFinished: () -> Unit,
+    onEmergencyUnlock: () -> Unit
+) {
+    var remainingSeconds by remember(lockUntilMs) {
+        mutableIntStateOf(((lockUntilMs - System.currentTimeMillis()).coerceAtLeast(0L) / 1000L).toInt())
+    }
+
+    LaunchedEffect(lockUntilMs) {
+        while (true) {
+            val remSec = ((lockUntilMs - System.currentTimeMillis()).coerceAtLeast(0L) / 1000L).toInt()
+            remainingSeconds = remSec
+            if (remSec <= 0) {
+                onBreakFinished()
+                break
+            }
+            delay(1000L)
+        }
+    }
+
+    val mins = remainingSeconds / 60
+    val secs = remainingSeconds % 60
+    val timeDisplay = String.format(Locale.US, "%02d:%02d", mins, secs)
+
+    Box(
+        contentAlignment = Alignment.Center,
+        modifier = Modifier
+            .fillMaxSize()
+            .background(
+                Brush.verticalGradient(
+                    listOf(Color(0xFF140705), Color(0xFF090303), Color(0xFF000000))
+                )
+            )
+            .padding(24.dp)
+    ) {
+        Column(
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(18.dp),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Box(
+                contentAlignment = Alignment.Center,
+                modifier = Modifier
+                    .size(84.dp)
+                    .clip(CircleShape)
+                    .background(theme.accent.copy(alpha = 0.18f))
+                    .border(2.dp, theme.accent, CircleShape)
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.HealthAndSafety,
+                    contentDescription = null,
+                    tint = theme.accent,
+                    modifier = Modifier.size(42.dp)
+                )
+            }
+
+            Text(
+                text = AutoCarePersonaHelper.BREAK_LOCK_TEXT,
+                color = Color.White,
+                fontSize = 24.sp,
+                fontWeight = FontWeight.ExtraBold,
+                textAlign = TextAlign.Center
+            )
+
+            Text(
+                text = "Aankhon ko thoda aaram dein • 5 minute baad unlock ho jayega",
+                color = Color.White.copy(alpha = 0.68f),
+                fontSize = 13.sp,
+                textAlign = TextAlign.Center
+            )
+
+            Surface(
+                color = theme.surface,
+                shape = RoundedCornerShape(24.dp),
+                border = BorderStroke(1.5.dp, theme.accent.copy(alpha = 0.65f))
+            ) {
+                Text(
+                    text = timeDisplay,
+                    color = theme.accent,
+                    fontSize = 48.sp,
+                    fontWeight = FontWeight.ExtraBold,
+                    modifier = Modifier.padding(horizontal = 34.dp, vertical = 14.dp)
+                )
+            }
+
+            TextButton(onClick = onEmergencyUnlock) {
+                Text(
+                    text = "Emergency Unlock",
+                    color = Color.White.copy(alpha = 0.35f),
+                    fontSize = 12.sp
+                )
+            }
+        }
+    }
+}
+
+@Composable
+fun ZoyaMiniPlayerBar(
+    track: LocalMediaTrack,
+    isPlaying: Boolean,
+    trackIndex: Int,
+    totalTracks: Int,
+    theme: ZoyaTheme,
+    onTogglePlayPause: () -> Unit,
+    onNext: () -> Unit,
+    onPrev: () -> Unit,
+    onClose: () -> Unit
+) {
+    Surface(
+        color = theme.surface.copy(alpha = 0.96f),
+        shape = RoundedCornerShape(20.dp),
+        border = BorderStroke(1.2.dp, theme.accent.copy(alpha = 0.7f)),
+        shadowElevation = 14.dp,
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 14.dp, vertical = 10.dp)
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp, vertical = 10.dp)
+        ) {
+            Box(
+                contentAlignment = Alignment.Center,
+                modifier = Modifier
+                    .size(42.dp)
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(Brush.linearGradient(listOf(theme.accent, theme.accentSecondary)))
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.MusicNote,
+                    contentDescription = null,
+                    tint = Color.White,
+                    modifier = Modifier.size(22.dp)
+                )
+            }
+            Spacer(modifier = Modifier.width(10.dp))
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = track.title,
+                    color = Color.White,
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Text(
+                    text = "Vidmate Mini Player • ${trackIndex + 1}/$totalTracks",
+                    color = Color.White.copy(alpha = 0.65f),
+                    fontSize = 11.sp,
+                    maxLines = 1
+                )
+            }
+            IconButton(onClick = onPrev, modifier = Modifier.size(34.dp)) {
+                Icon(Icons.Rounded.SkipPrevious, contentDescription = "Previous", tint = Color.White)
+            }
+            Box(
+                contentAlignment = Alignment.Center,
+                modifier = Modifier
+                    .size(38.dp)
+                    .clip(CircleShape)
+                    .background(theme.accent)
+                    .clickable(onClick = onTogglePlayPause)
+            ) {
+                Icon(
+                    imageVector = if (isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                    contentDescription = if (isPlaying) "Pause" else "Play",
+                    tint = Color.White,
+                    modifier = Modifier.size(22.dp)
+                )
+            }
+            IconButton(onClick = onNext, modifier = Modifier.size(34.dp)) {
+                Icon(Icons.Rounded.SkipNext, contentDescription = "Next", tint = Color.White)
+            }
+            IconButton(onClick = onClose, modifier = Modifier.size(30.dp)) {
+                Icon(Icons.Rounded.Close, contentDescription = "Close", tint = Color.White.copy(alpha = 0.7f), modifier = Modifier.size(18.dp))
+            }
+        }
+    }
+}
+
+@SuppressLint("SetJavaScriptEnabled")
+@Composable
+fun ZoyaYouTubePlayerModal(
+    query: String,
+    mode: String = "music",
+    queue: List<String> = emptyList(),
+    activeIndex: Int = 0,
+    theme: ZoyaTheme,
+    onPrev: () -> Unit = {},
+    onNext: () -> Unit = {},
+    onSelectQueueItem: (Int) -> Unit = {},
+    onOpenExternal: () -> Unit,
+    onClose: () -> Unit
+) {
+    val searchUrl = remember(query) {
+        "https://m.youtube.com/results?search_query=${Uri.encode(query)}"
+    }
+    val isVideoMode = mode == "video"
+
+    Dialog(onDismissRequest = onClose) {
+        Surface(
+            color = theme.bgMid,
+            shape = RoundedCornerShape(22.dp),
+            border = BorderStroke(1.2.dp, theme.accent.copy(alpha = 0.65f)),
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(540.dp)
+        ) {
+            Column(modifier = Modifier.fillMaxSize()) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(theme.surface)
+                        .padding(horizontal = 14.dp, vertical = 10.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.PlayArrow,
+                        contentDescription = null,
+                        tint = Color(0xFFFF3B30),
+                        modifier = Modifier.size(22.dp)
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = if (isVideoMode) "YouTube Video Player" else "YouTube Music Player",
+                            color = Color.White,
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Text(
+                            text = query,
+                            color = Color.White.copy(alpha = 0.65f),
+                            fontSize = 11.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    TextButton(onClick = onOpenExternal) {
+                        Text("YouTube App", color = theme.accent, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                    }
+                    IconButton(onClick = onClose, modifier = Modifier.size(32.dp)) {
+                        Icon(Icons.Rounded.Close, contentDescription = "Close", tint = Color.White)
+                    }
+                }
+
+                AndroidView(
+                    factory = { ctx ->
+                        WebView(ctx).apply {
+                            settings.javaScriptEnabled = true
+                            settings.domStorageEnabled = true
+                            settings.mediaPlaybackRequiresUserGesture = false
+                            webChromeClient = WebChromeClient()
+                            webViewClient = WebViewClient()
+                            loadUrl(searchUrl)
+                        }
+                    },
+                    update = { webView ->
+                        if (webView.url != searchUrl) {
+                            webView.loadUrl(searchUrl)
+                        }
+                    },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .weight(1f)
+                )
+
+                if (queue.isNotEmpty()) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .background(theme.surface)
+                            .padding(horizontal = 10.dp, vertical = 6.dp)
+                    ) {
+                        IconButton(onClick = onPrev, modifier = Modifier.size(34.dp)) {
+                            Icon(Icons.Rounded.SkipPrevious, contentDescription = "Previous", tint = Color.White)
+                        }
+                        TextButton(onClick = { onSelectQueueItem((activeIndex + 1) % queue.size) }) {
+                            Text(
+                                text = if (isVideoMode) "Agla Video ▶" else "Agla Gaana ▶",
+                                color = theme.accent,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                        IconButton(onClick = onNext, modifier = Modifier.size(34.dp)) {
+                            Icon(Icons.Rounded.SkipNext, contentDescription = "Next", tint = Color.White)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun ZoyaPhotoCaptureOverlay(
+    theme: ZoyaTheme,
+    lastCapturedPhotoUri: String?,
+    onCapturedBytes: (ByteArray) -> Unit,
+    onOpenGallery: () -> Unit,
+    onClose: () -> Unit
+) {
+    val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
+    var hasPermission by remember {
+        mutableStateOf(
+            ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED
+        )
+    }
+    var lensFacing by remember { mutableIntStateOf(CameraSelector.LENS_FACING_BACK) }
+    var countdownStep by remember { mutableIntStateOf(3) }
+    var showClickBanner by remember { mutableStateOf(false) }
+    var flashVisible by remember { mutableStateOf(false) }
+    var capturedBitmap by remember { mutableStateOf<Bitmap?>(null) }
+    var cameraReady by remember { mutableStateOf(false) }
+    var captureError by remember { mutableStateOf<String?>(null) }
+    var captureRunKey by remember { mutableIntStateOf(0) }
+
+    val imageCapture = remember { ImageCapture.Builder().build() }
+    val previewView = remember {
+        PreviewView(context).apply {
+            layoutParams = ViewGroup.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT
+            )
+        }
+    }
+
+    val permissionLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        hasPermission = granted
+    }
+
+    DisposableEffect(hasPermission, lensFacing) {
+        if (hasPermission) {
+            val future = ProcessCameraProvider.getInstance(context)
+            val executor = ContextCompat.getMainExecutor(context)
+            future.addListener({
+                val provider = future.get()
+                val preview = Preview.Builder().build().also {
+                    it.surfaceProvider = previewView.surfaceProvider
+                }
+                val selector = CameraSelector.Builder().requireLensFacing(lensFacing).build()
+                runCatching {
+                    provider.unbindAll()
+                    provider.bindToLifecycle(lifecycleOwner, selector, preview, imageCapture)
+                    cameraReady = true
+                }.onFailure {
+                    captureError = it.message ?: "Camera start nahi ho paya"
+                }
+            }, executor)
+        }
+        onDispose {}
+    }
+
+    LaunchedEffect(hasPermission, cameraReady, captureRunKey) {
+        if (!hasPermission || !cameraReady || capturedBitmap != null) return@LaunchedEffect
+        captureError = null
+        showClickBanner = false
+        countdownStep = 3
+        // Give initial TTS "Ok Boss, thik hai Boss, abhi khich deti hu" time to start cleanly
+        delay(1700L)
+        val sound = runCatching { MediaActionSound() }.getOrNull()
+        runCatching { sound?.load(MediaActionSound.SHUTTER_CLICK) }
+        countdownStep = 3
+        delay(850L)
+        countdownStep = 2
+        delay(850L)
+        countdownStep = 1
+        delay(850L)
+        countdownStep = 0
+        showClickBanner = true
+        flashVisible = true
+        runCatching { sound?.play(MediaActionSound.SHUTTER_CLICK) }
+
+        val executor = ContextCompat.getMainExecutor(context)
+        imageCapture.takePicture(executor, object : ImageCapture.OnImageCapturedCallback() {
+            override fun onCaptureSuccess(image: ImageProxy) {
+                val buffer = image.planes[0].buffer
+                val bytes = ByteArray(buffer.remaining())
+                buffer.get(bytes)
+                image.close()
+                capturedBitmap = runCatching { BitmapFactory.decodeByteArray(bytes, 0, bytes.size) }.getOrNull()
+                onCapturedBytes(bytes)
+                runCatching { sound?.release() }
+            }
+
+            override fun onError(exception: ImageCaptureException) {
+                captureError = exception.message ?: "Photo capture failed"
+                showClickBanner = false
+                flashVisible = false
+                runCatching { sound?.release() }
+            }
+        })
+        delay(220L)
+        flashVisible = false
+    }
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(Color.Black.copy(alpha = 0.94f))
+            .navigationBarsPadding()
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(16.dp)
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Icon(Icons.Rounded.CameraAlt, contentDescription = null, tint = theme.accent)
+                Spacer(modifier = Modifier.width(8.dp))
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "Zoya Smart Camera",
+                        color = Color.White,
+                        fontSize = 17.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Text(
+                        text = if (capturedBitmap != null) "Gallery me save ho gayi ✅" else "3... 2... 1... Click!",
+                        color = if (capturedBitmap != null) Color(0xFF4ADE80) else theme.accent,
+                        fontSize = 12.sp
+                    )
+                }
+                if (hasPermission && capturedBitmap == null) {
+                    IconButton(onClick = {
+                        lensFacing = if (lensFacing == CameraSelector.LENS_FACING_BACK) {
+                            CameraSelector.LENS_FACING_FRONT
+                        } else CameraSelector.LENS_FACING_BACK
+                    }) {
+                        Icon(Icons.Rounded.FlipCameraAndroid, contentDescription = "Flip", tint = Color.White)
+                    }
+                }
+                IconButton(onClick = onClose) {
+                    Icon(Icons.Rounded.Close, contentDescription = "Close", tint = Color.White)
+                }
+            }
+
+            Spacer(modifier = Modifier.height(12.dp))
+
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(24.dp))
+                    .background(Color(0xFF10121C))
+                    .border(1.4.dp, theme.accent.copy(alpha = 0.5f), RoundedCornerShape(24.dp)),
+                contentAlignment = Alignment.Center
+            ) {
+                when {
+                    !hasPermission -> {
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            modifier = Modifier.padding(24.dp)
+                        ) {
+                            Icon(Icons.Rounded.CameraAlt, contentDescription = null, tint = theme.accent, modifier = Modifier.size(52.dp))
+                            Spacer(modifier = Modifier.height(12.dp))
+                            Text(
+                                text = "Photo khichne ke liye Camera permission allow karein",
+                                color = Color.White,
+                                textAlign = TextAlign.Center,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                            Spacer(modifier = Modifier.height(14.dp))
+                            Button(
+                                onClick = { permissionLauncher.launch(Manifest.permission.CAMERA) },
+                                colors = ButtonDefaults.buttonColors(containerColor = theme.accent)
+                            ) {
+                                Text("Allow Camera", color = Color.White)
+                            }
+                        }
+                    }
+                    capturedBitmap != null -> {
+                        Image(
+                            bitmap = capturedBitmap!!.asImageBitmap(),
+                            contentDescription = "Captured Photo",
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier.fillMaxSize()
+                        )
+                    }
+                    else -> {
+                        AndroidView(factory = { previewView }, modifier = Modifier.fillMaxSize())
+                    }
+                }
+
+                if (hasPermission && capturedBitmap == null && countdownStep > 0) {
+                    Surface(
+                        color = Color.Black.copy(alpha = 0.55f),
+                        shape = CircleShape,
+                        border = BorderStroke(2.dp, theme.accent),
+                        modifier = Modifier.size(110.dp)
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Text(
+                                text = countdownStep.toString(),
+                                color = Color.White,
+                                fontSize = 48.sp,
+                                fontWeight = FontWeight.ExtraBold
+                            )
+                        }
+                    }
+                }
+
+                if (showClickBanner && capturedBitmap == null) {
+                    Surface(
+                        color = theme.accent,
+                        shape = RoundedCornerShape(16.dp)
+                    ) {
+                        Text(
+                            text = "Click! 📸",
+                            color = Color.White,
+                            fontSize = 24.sp,
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier.padding(horizontal = 24.dp, vertical = 10.dp)
+                        )
+                    }
+                }
+
+                if (flashVisible) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .background(Color.White.copy(alpha = 0.85f))
+                    )
+                }
+            }
+
+            if (!captureError.isNullOrBlank()) {
+                Spacer(modifier = Modifier.height(8.dp))
+                Text(text = captureError!!, color = Color(0xFFF87171), fontSize = 12.sp)
+            }
+
+            Spacer(modifier = Modifier.height(12.dp))
+
+            if (capturedBitmap != null) {
+                Text(
+                    text = "Ho gaya Boss, picture khich di hai, Gallery me check kar sakte ho",
+                    color = Color.White,
+                    fontSize = 13.sp,
+                    textAlign = TextAlign.Center,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                Spacer(modifier = Modifier.height(10.dp))
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Button(
+                        onClick = {
+                            capturedBitmap = null
+                            showClickBanner = false
+                            captureRunKey++
+                        },
+                        colors = ButtonDefaults.buttonColors(containerColor = theme.surface),
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Icon(Icons.Rounded.Refresh, contentDescription = null, tint = Color.White)
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("Retake", color = Color.White)
+                    }
+                    Button(
+                        onClick = onOpenGallery,
+                        enabled = !lastCapturedPhotoUri.isNullOrBlank(),
+                        colors = ButtonDefaults.buttonColors(containerColor = theme.accent),
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Icon(Icons.Rounded.PhotoLibrary, contentDescription = null, tint = Color.White)
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("Gallery", color = Color.White)
+                    }
+                    Button(
+                        onClick = onClose,
+                        colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF16A34A)),
+                        shape = RoundedCornerShape(14.dp)
+                    ) {
+                        Text("Done", color = Color.White)
+                    }
+                }
+            } else {
+                Button(
+                    onClick = onClose,
+                    colors = ButtonDefaults.buttonColors(containerColor = theme.surface),
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text("Cancel", color = Color.White)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun ScreenScannerScreen(
+    state: ZoyaUiState,
+    theme: ZoyaTheme,
+    viewModel: ZoyaViewModel
+) {
+    val a11yGranted = state.permissionGrantedMap["accessibility"] == true
+    val permissionReady = state.screenPermissionEnabled && a11yGranted
+
+    LaunchedEffect(Unit) {
+        viewModel.refreshPermissions()
+        viewModel.refreshDownloadTracker()
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .navigationBarsPadding()
+    ) {
+        ZoyaSubScreenTopBar(
+            title = "Screen Scanner (9B)",
+            subtitle = "Real Accessibility Screen Scan, Screenshot & Download Tracker",
+            theme = theme,
+            onBack = { viewModel.navigateBack() }
+        )
+
+        Column(
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+            modifier = Modifier
+                .fillMaxSize()
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 16.dp, vertical = 10.dp)
+        ) {
+            ZoyaCardSurface(theme = theme, highlighted = !permissionReady) {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        ZoyaIconBadge(
+                            icon = if (permissionReady) Icons.Rounded.Visibility else Icons.Rounded.VisibilityOff,
+                            theme = theme
+                        )
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Screen Dekhne Ki Permission",
+                                color = Color.White,
+                                fontSize = 15.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                            Text(
+                                text = when {
+                                    permissionReady -> "Active • Zoya har app aur page ko scan kar sakti hai"
+                                    state.screenPermissionEnabled && !a11yGranted -> "Accessibility service ON karein taaki screen visible nodes mil sake"
+                                    else -> "Permission OFF hai • Screen dekhne ke liye button dabaye"
+                                },
+                                color = Color.White.copy(alpha = 0.68f),
+                                fontSize = 12.sp
+                            )
+                        }
+                    }
+
+                    Button(
+                        onClick = {
+                            viewModel.setScreenPermissionEnabled(
+                                enabled = !state.screenPermissionEnabled,
+                                openAccessibilityIfNeeded = true
+                            )
+                        },
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = if (permissionReady) Color(0xFF10B981) else theme.accent
+                        ),
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(
+                            text = if (permissionReady) "Screen Dekhne Ki Permission ON Hai ✓" else "Screen Dekhne Ki Permission ON Karo",
+                            color = Color.White,
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                }
+            }
+
+            ZoyaCardSurface(theme = theme) {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        text = "Live Screen Scanner & Screenshot",
+                        color = Color.White,
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Button(
+                            onClick = { viewModel.triggerScreenScanFromUi() },
+                            colors = ButtonDefaults.buttonColors(containerColor = theme.accent),
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Text("Screen Scan", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                        }
+                        Button(
+                            onClick = { viewModel.triggerReadPageTextFromUi() },
+                            colors = ButtonDefaults.buttonColors(containerColor = theme.accentSecondary),
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Text("Page Padho", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                        }
+                    }
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Button(
+                            onClick = { viewModel.triggerScreenshotFromUi() },
+                            colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF2563EB)),
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Icon(Icons.Rounded.CameraAlt, contentDescription = null, tint = Color.White, modifier = Modifier.size(16.dp))
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text("Screenshot Lo", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                        }
+                        if (!state.lastScreenshotUri.isNullOrBlank()) {
+                            Button(
+                                onClick = {
+                                    viewModel.hardware.openGalleryForPhoto(state.lastScreenshotUri, null)
+                                },
+                                colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF16A34A)),
+                                shape = RoundedCornerShape(12.dp)
+                            ) {
+                                Icon(Icons.Rounded.PhotoLibrary, contentDescription = null, tint = Color.White, modifier = Modifier.size(16.dp))
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text("Gallery", color = Color.White, fontSize = 12.sp)
+                            }
+                        }
+                    }
+
+                    if (state.lastScreenScanSummary.isNotBlank()) {
+                        Surface(
+                            color = theme.surface.copy(alpha = 0.72f),
+                            shape = RoundedCornerShape(12.dp),
+                            border = BorderStroke(1.dp, theme.surfaceBorder),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text(
+                                text = state.lastScreenScanSummary,
+                                color = Color.White,
+                                fontSize = 13.sp,
+                                lineHeight = 18.sp,
+                                modifier = Modifier.padding(12.dp)
+                            )
+                        }
+                    }
+                }
+            }
+
+            ZoyaCardSurface(theme = theme) {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Download Tracker",
+                                color = Color.White,
+                                fontSize = 15.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                            Text(
+                                text = when {
+                                    state.downloadActive -> "${state.downloadFileName.ifBlank { "Active Download" }} • ${state.downloadProgressPercent}%"
+                                    state.downloadProgressPercent >= 100 -> "${state.downloadFileName.ifBlank { "Download" }} • 100% Complete"
+                                    else -> "DownloadManager aur active screen se track karta hai"
+                                },
+                                color = Color.White.copy(alpha = 0.65f),
+                                fontSize = 12.sp
+                            )
+                        }
+                        IconButton(onClick = { viewModel.refreshDownloadTracker() }) {
+                            Icon(Icons.Rounded.Refresh, contentDescription = "Refresh", tint = Color.White)
+                        }
+                    }
+
+                    LinearProgressIndicator(
+                        progress = { (state.downloadProgressPercent.coerceIn(0, 100)) / 100f },
+                        color = theme.accent,
+                        trackColor = Color.White.copy(alpha = 0.14f),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(8.dp)
+                            .clip(RoundedCornerShape(99.dp))
+                    )
+
+                    Button(
+                        onClick = {
+                            if (state.downloadWatchActive) {
+                                viewModel.stopDownloadWatch()
+                            } else {
+                                viewModel.startDownloadWatch()
+                                viewModel.speakText("Theek hai Boss, jaise hi Download complete hoga main bata dungi, aap aaram karo")
+                            }
+                        },
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = if (state.downloadWatchActive) Color(0xFF16A34A) else theme.accent
+                        ),
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(
+                            text = if (state.downloadWatchActive) {
+                                "Monitoring ON ✓ Complete hone par bataungi"
+                            } else {
+                                "Download Complete Ho Jaye To Batana"
+                            },
+                            color = Color.White,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun ZoyaPlayStoreDownloadModal(
+    appName: String,
+    packageName: String?,
+    progress: Int,
+    statusText: String,
+    watchActive: Boolean,
+    completed: Boolean,
+    theme: ZoyaTheme,
+    onToggleWatch: () -> Unit,
+    onOpenPlayStore: () -> Unit,
+    onOpenApp: () -> Unit,
+    onClose: () -> Unit
+) {
+    val pct = progress.coerceIn(0, 100)
+    Dialog(onDismissRequest = onClose) {
+        Surface(
+            color = theme.bgMid,
+            shape = RoundedCornerShape(22.dp),
+            border = BorderStroke(1.2.dp, Color(0xFF10B981).copy(alpha = 0.65f)),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Column(
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(16.dp)
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Box(
+                        contentAlignment = Alignment.Center,
+                        modifier = Modifier
+                            .size(44.dp)
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(Color(0xFF10B981).copy(alpha = 0.2f))
+                            .border(1.dp, Color(0xFF10B981).copy(alpha = 0.55f), RoundedCornerShape(14.dp))
+                    ) {
+                        Icon(
+                            imageVector = if (completed) Icons.Rounded.CheckCircle else Icons.Rounded.PlayArrow,
+                            contentDescription = null,
+                            tint = Color(0xFF34D399),
+                            modifier = Modifier.size(24.dp)
+                        )
+                    }
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Google Play Store",
+                            color = Color(0xFF6EE7B7),
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Text(
+                            text = appName,
+                            color = Color.White,
+                            fontSize = 16.sp,
+                            fontWeight = FontWeight.ExtraBold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        if (!packageName.isNullOrBlank()) {
+                            Text(
+                                text = packageName,
+                                color = Color.White.copy(alpha = 0.55f),
+                                fontSize = 10.5.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+                    IconButton(onClick = onClose, modifier = Modifier.size(32.dp)) {
+                        Icon(Icons.Rounded.Close, contentDescription = "Close", tint = Color.White)
+                    }
+                }
+
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Row(
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(
+                            text = statusText.ifBlank {
+                                if (completed) "$appName Download Complete ✓" else "Downloading $appName..."
+                            },
+                            color = Color.White.copy(alpha = 0.85f),
+                            fontSize = 12.sp,
+                            modifier = Modifier.weight(1f),
+                            maxLines = 2
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(
+                            text = "$pct%",
+                            color = Color(0xFF34D399),
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.ExtraBold
+                        )
+                    }
+                    LinearProgressIndicator(
+                        progress = { pct / 100f },
+                        color = Color(0xFF10B981),
+                        trackColor = Color.White.copy(alpha = 0.14f),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(8.dp)
+                            .clip(RoundedCornerShape(99.dp))
+                    )
+                }
+
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    if (completed) {
+                        Button(
+                            onClick = onOpenApp,
+                            colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF10B981)),
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Text("Open $appName", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                        }
+                    } else {
+                        Button(
+                            onClick = onToggleWatch,
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = if (watchActive) Color(0xFF047857) else theme.accent
+                            ),
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Text(
+                                text = if (watchActive) "Hote Hi Bataungi ✓" else "Hote Hi Batana",
+                                color = Color.White,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                    }
+
+                    Button(
+                        onClick = onOpenPlayStore,
+                        colors = ButtonDefaults.buttonColors(containerColor = Color.White.copy(alpha = 0.14f)),
+                        shape = RoundedCornerShape(12.dp)
+                    ) {
+                        Text("Play Store", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun ZoyaSosEmergencyModal(
+    recipientName: String,
+    locationText: String,
+    mapUrl: String,
+    smsSent: Boolean,
+    whatsappSent: Boolean,
+    theme: ZoyaTheme,
+    onClose: () -> Unit
+) {
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(Color.Black.copy(alpha = 0.78f))
+            .padding(20.dp),
+        contentAlignment = Alignment.Center
+    ) {
+        Surface(
+            color = Color(0xFF180A0E),
+            shape = RoundedCornerShape(24.dp),
+            border = BorderStroke(1.5.dp, Color(0xFFEF4444).copy(alpha = 0.75f)),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Column(
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+                modifier = Modifier.padding(18.dp)
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Icon(Icons.Rounded.Warning, contentDescription = null, tint = Color(0xFFF87171))
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text(
+                        "SOS Emergency • Location Sent",
+                        color = Color.White,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 16.sp,
+                        modifier = Modifier.weight(1f)
+                    )
+                    IconButton(onClick = onClose, modifier = Modifier.size(30.dp)) {
+                        Icon(Icons.Rounded.Close, contentDescription = "Close", tint = Color.White.copy(alpha = 0.75f))
+                    }
+                }
+                Text(
+                    "Ho gaya Boss, Location $recipientName ko bhej di hai",
+                    color = Color(0xFF6EE7B7),
+                    fontWeight = FontWeight.SemiBold,
+                    fontSize = 13.5.sp
+                )
+                Surface(
+                    color = Color.White.copy(alpha = 0.06f),
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                        modifier = Modifier.padding(12.dp)
+                    ) {
+                        Text("GPS: $locationText", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Medium)
+                        Text(mapUrl, color = Color(0xFF7DD3FC), fontSize = 11.5.sp)
+                        Spacer(modifier = Modifier.height(4.dp))
+                        Text(
+                            "SMS: ${if (smsSent) "Sent ✓" else "WhatsApp Fallback"} • WhatsApp: ${if (whatsappSent) "Opened ✓" else "Ready"}",
+                            color = Color.White.copy(alpha = 0.75f),
+                            fontSize = 11.sp
+                        )
+                    }
+                }
+                Button(
+                    onClick = onClose,
+                    colors = ButtonDefaults.buttonColors(containerColor = theme.accent),
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text("Done", color = Color.White, fontWeight = FontWeight.Bold)
+                }
+            }
+        }
+    }
+}
+
+
+
+
+

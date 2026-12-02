@@ -112,15 +112,14 @@ export function getCuteVoicePreset(language: TalkLanguage | 'hindi' | 'english' 
   if (key === 'hindi' || key === 'urdu') {
     return {
       langTag: (key === 'urdu' ? 'ur-PK' : 'hi-IN') as 'hi-IN' | 'ur-PK',
-      // Warm human female pitch (avoid >=1.25 robotic chipmunk distortion) & unhurried rate
       pitch: 1.06,
-      rate: 0.88,
+      rate: 1.15,
     };
   }
   return {
     langTag: 'en-US' as const,
     pitch: 1.1,
-    rate: 0.94,
+    rate: 1.15,
   };
 }
 
@@ -163,14 +162,14 @@ function splitIntoNaturalChunks(raw: string, naturalPauseEnabled: boolean): Spee
         const isLastClause = idx === clauses.length - 1;
         chunks.push({
           text: clause,
-          pauseAfterMs: isLastClause ? 280 : 140,
+          pauseAfterMs: isLastClause ? 180 : 90,
           isQuestion: isLastClause && clause.endsWith('?'),
         });
       });
     } else {
       chunks.push({
         text: sentence,
-        pauseAfterMs: 280,
+        pauseAfterMs: 180,
         isQuestion: sentence.endsWith('?'),
       });
     }
@@ -178,13 +177,31 @@ function splitIntoNaturalChunks(raw: string, naturalPauseEnabled: boolean): Spee
   return chunks;
 }
 
+let activeSpeakWatchdog: number | null = null;
+
 function clearPlaybackHandles() {
   if (activePauseTimer !== null) {
     window.clearTimeout(activePauseTimer);
     activePauseTimer = null;
   }
+  if (activeSpeakWatchdog !== null) {
+    window.clearTimeout(activeSpeakWatchdog);
+    activeSpeakWatchdog = null;
+  }
   if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
     window.speechSynthesis.cancel();
+  }
+}
+
+export function unlockSpeechSynthesis() {
+  if (typeof window === 'undefined' || !('speechSynthesis' in window)) return;
+  try {
+    window.speechSynthesis.getVoices();
+    if (window.speechSynthesis.paused) {
+      window.speechSynthesis.resume();
+    }
+  } catch {
+    // ignore browser audio unlock edge cases
   }
 }
 
@@ -207,13 +224,154 @@ export function speakCute(
 
   activeSpeechSession += 1;
   const sessionId = activeSpeechSession;
+  const wasBusy =
+    'speechSynthesis' in window &&
+    (window.speechSynthesis.speaking || window.speechSynthesis.pending);
   clearPlaybackHandles();
 
   const preset = getCuteVoicePreset(lang);
   const baseRate = Math.max(0.65, Math.min(1.6, options?.rate ?? preset.rate));
   const basePitch = Math.max(0.75, Math.min(1.4, options?.pitch ?? preset.pitch));
 
-  speakWithBrowserChunks(text, preset.langTag, baseRate, basePitch, options, sessionId);
+  if (wasBusy) {
+    // Brief yield after speechSynthesis.cancel() avoids Chrome dropping the next utterance
+    activePauseTimer = window.setTimeout(() => {
+      activePauseTimer = null;
+      if (sessionId !== activeSpeechSession) return;
+      speakWithBrowserChunks(text, preset.langTag, baseRate, basePitch, options, sessionId);
+    }, 60);
+  } else {
+    speakWithBrowserChunks(text, preset.langTag, baseRate, basePitch, options, sessionId);
+  }
+}
+
+function playBrowserChunkList(
+  chunks: SpeechChunk[],
+  langTag: 'hi-IN' | 'en-US' | 'ur-PK',
+  baseRate: number,
+  basePitch: number,
+  options:
+    | {
+        volume?: number;
+        naturalPause?: boolean;
+        onStart?: () => void;
+        onEnd?: () => void;
+      }
+    | undefined,
+  sessionId: number
+) {
+  if (!('speechSynthesis' in window) || !chunks.length) {
+    options?.onEnd?.();
+    return;
+  }
+
+  try {
+    if (window.speechSynthesis.paused) {
+      window.speechSynthesis.resume();
+    }
+  } catch {
+    // ignore
+  }
+
+  let started = false;
+  const finishAll = () => {
+    if (activeSpeakWatchdog !== null) {
+      window.clearTimeout(activeSpeakWatchdog);
+      activeSpeakWatchdog = null;
+    }
+    if (sessionId === activeSpeechSession) {
+      options?.onEnd?.();
+    }
+  };
+
+  const speakIndex = (idx: number) => {
+    if (sessionId !== activeSpeechSession) return;
+    if (idx >= chunks.length) {
+      finishAll();
+      return;
+    }
+
+    const chunk = chunks[idx];
+    const msg = new SpeechSynthesisUtterance(chunk.text);
+    const voices = window.speechSynthesis.getVoices();
+    const chosenVoice = pickNaturalFemaleVoice(voices, langTag);
+
+    msg.lang = chosenVoice?.lang || langTag;
+    if (chosenVoice) {
+      msg.voice = chosenVoice;
+    }
+    msg.pitch = Math.min(1.3, basePitch + (chunk.isQuestion ? 0.04 : 0));
+    msg.rate = baseRate;
+    msg.volume = Math.max(0.8, Math.min(1, options?.volume ?? 1));
+
+    let settled = false;
+    const settleNext = () => {
+      if (settled) return;
+      settled = true;
+      if (activeSpeakWatchdog !== null) {
+        window.clearTimeout(activeSpeakWatchdog);
+        activeSpeakWatchdog = null;
+      }
+      if (sessionId !== activeSpeechSession) return;
+      const isLast = idx === chunks.length - 1;
+      if (isLast) {
+        finishAll();
+        return;
+      }
+      activePauseTimer = window.setTimeout(() => {
+        activePauseTimer = null;
+        speakIndex(idx + 1);
+      }, chunk.pauseAfterMs);
+    };
+
+    msg.onstart = () => {
+      if (sessionId !== activeSpeechSession) return;
+      if (!started) {
+        started = true;
+        options?.onStart?.();
+      }
+    };
+
+    msg.onend = () => {
+      settleNext();
+    };
+
+    msg.onerror = () => {
+      if (settled) return;
+      settled = true;
+      if (activeSpeakWatchdog !== null) {
+        window.clearTimeout(activeSpeakWatchdog);
+        activeSpeakWatchdog = null;
+      }
+      if (sessionId === activeSpeechSession) {
+        options?.onEnd?.();
+      }
+    };
+
+    if (activeSpeakWatchdog !== null) {
+      window.clearTimeout(activeSpeakWatchdog);
+    }
+    const maxChunkMs = Math.max(5000, Math.min(25000, chunk.text.length * 140));
+    activeSpeakWatchdog = window.setTimeout(() => {
+      activeSpeakWatchdog = null;
+      settleNext();
+    }, maxChunkMs);
+
+    try {
+      if (window.speechSynthesis.paused) {
+        window.speechSynthesis.resume();
+      }
+      window.speechSynthesis.speak(msg);
+      if (!started) {
+        started = true;
+        options?.onStart?.();
+      }
+    } catch {
+      finishAll();
+    }
+  };
+
+  speakIndex(0);
 }
 
 function speakWithBrowserChunks(
@@ -237,64 +395,7 @@ function speakWithBrowserChunks(
   }
 
   const chunks = splitIntoNaturalChunks(text, options?.naturalPause ?? true);
-  if (!chunks.length) {
-    options?.onEnd?.();
-    return;
-  }
-
-  let started = false;
-  const speakIndex = (idx: number) => {
-    if (sessionId !== activeSpeechSession) return;
-    if (idx >= chunks.length) {
-      options?.onEnd?.();
-      return;
-    }
-
-    const chunk = chunks[idx];
-    const msg = new SpeechSynthesisUtterance(chunk.text);
-    const voices = window.speechSynthesis.getVoices();
-    const chosenVoice = pickNaturalFemaleVoice(voices, langTag);
-
-    msg.lang = chosenVoice?.lang || langTag;
-    if (chosenVoice) {
-      msg.voice = chosenVoice;
-    }
-    // Gentle rising intonation on questions keeps speech natural, not robotic
-    msg.pitch = Math.min(1.3, basePitch + (chunk.isQuestion ? 0.04 : 0));
-    msg.rate = baseRate;
-    msg.volume = options?.volume ?? 1;
-
-    msg.onstart = () => {
-      if (sessionId !== activeSpeechSession) return;
-      if (!started) {
-        started = true;
-        options?.onStart?.();
-      }
-    };
-
-    msg.onend = () => {
-      if (sessionId !== activeSpeechSession) return;
-      const isLast = idx === chunks.length - 1;
-      if (isLast) {
-        options?.onEnd?.();
-        return;
-      }
-      activePauseTimer = window.setTimeout(() => {
-        activePauseTimer = null;
-        speakIndex(idx + 1);
-      }, chunk.pauseAfterMs);
-    };
-
-    msg.onerror = () => {
-      if (sessionId === activeSpeechSession) {
-        options?.onEnd?.();
-      }
-    };
-
-    window.speechSynthesis.speak(msg);
-  };
-
-  speakIndex(0);
+  playBrowserChunkList(chunks, langTag, baseRate, basePitch, options, sessionId);
 }
 
 export function speakZoya(
@@ -327,18 +428,181 @@ export function speakZoya(
   });
 }
 
+const HINDI_DIGIT_WORDS = ['Shoonya', 'Ek', 'Do', 'Teen', 'Chaar', 'Paanch', 'Chhe', 'Saat', 'Aath', 'Nau'];
+const ENGLISH_DIGIT_WORDS = ['Zero', 'One', 'Two', 'Three', 'Four', 'Five', 'Six', 'Seven', 'Eight', 'Nine'];
+
+export function isUnknownOrPhoneCaller(name?: string | null): boolean {
+  const clean = (name ?? '').trim();
+  if (!clean) return true;
+  const lower = clean.toLowerCase();
+  if (
+    lower === 'unknown' ||
+    lower === 'unknown number' ||
+    lower === 'unknown caller' ||
+    lower === 'private number'
+  ) {
+    return true;
+  }
+  const nonSpace = clean.replace(/\s+/g, '').length;
+  const digitCount = clean.replace(/\D/g, '').length;
+  return digitCount >= 5 && nonSpace > 0 && digitCount * 2 >= nonSpace;
+}
+
+export function formatCallerDigitWords(number: string, language: TalkLanguage): string[] {
+  const table = language === 'English' ? ENGLISH_DIGIT_WORDS : HINDI_DIGIT_WORDS;
+  return number
+    .replace(/\D/g, '')
+    .split('')
+    .map((d) => table[Number(d)])
+    .filter(Boolean);
+}
+
+export function buildCallerAnnouncement(
+  callerName: string | null | undefined,
+  callerNumber: string,
+  language: TalkLanguage
+): {
+  displayTitle: string;
+  effectiveNumber: string;
+  displayText: string;
+  chunks: SpeechChunk[];
+} {
+  const isEnglish = language === 'English';
+  const isUnknown = isUnknownOrPhoneCaller(callerName);
+
+  if (!isUnknown) {
+    const cleanName = (callerName ?? '').trim() || 'Caller';
+    const firstLine = isEnglish ? `Boss, ${cleanName} is calling` : `Boss, ${cleanName} ka call aaya hai`;
+    const repeatLine = isEnglish ? `${cleanName} is calling` : `${cleanName} ka call aaya hai`;
+    return {
+      displayTitle: cleanName,
+      effectiveNumber: callerNumber || '+91 98765 43210',
+      displayText: firstLine,
+      chunks: [
+        { text: firstLine, pauseAfterMs: 350, isQuestion: false },
+        { text: repeatLine, pauseAfterMs: 350, isQuestion: false },
+        { text: repeatLine, pauseAfterMs: 0, isQuestion: false },
+      ],
+    };
+  }
+
+  const rawTrimmedName = (callerName ?? '').trim();
+  const typedDigitsCount = rawTrimmedName.replace(/\D/g, '').length;
+  const effectiveNumber =
+    typedDigitsCount >= 5
+      ? rawTrimmedName
+      : /\d/.test(callerNumber)
+        ? callerNumber
+        : /\d/.test(rawTrimmedName)
+          ? rawTrimmedName
+          : '9876543210';
+  const digits = formatCallerDigitWords(effectiveNumber, language);
+
+  if (!digits.length) {
+    const firstLine = isEnglish ? 'Boss, call from Unknown Number' : 'Boss, Unknown Number se call aaya hai';
+    const secondLine = isEnglish ? 'Call from Unknown Number' : 'Unknown Number se call aaya hai';
+    return {
+      displayTitle: 'Unknown Number',
+      effectiveNumber,
+      displayText: firstLine,
+      chunks: [
+        { text: firstLine, pauseAfterMs: 350, isQuestion: false },
+        { text: secondLine, pauseAfterMs: 0, isQuestion: false },
+      ],
+    };
+  }
+
+  const displayText = isEnglish
+    ? `Boss, Unknown Number is calling — Number is: ${digits.join(', ')}`
+    : `Boss, Unknown Number se call aaya hai — Number hai: ${digits.join(', ')}`;
+
+  const chunks: SpeechChunk[] = [];
+  for (let round = 0; round < 2; round += 1) {
+    const intro =
+      round === 0
+        ? isEnglish
+          ? 'Boss, Unknown Number is calling'
+          : 'Boss, Unknown Number se call aaya hai'
+        : isEnglish
+          ? 'Unknown Number is calling'
+          : 'Unknown Number se call aaya hai';
+    const prefix = isEnglish ? 'Number is' : 'Number hai';
+    chunks.push({ text: intro, pauseAfterMs: 200, isQuestion: false });
+    chunks.push({ text: prefix, pauseAfterMs: 150, isQuestion: false });
+    digits.forEach((word, idx) => {
+      const isLastInRound = idx === digits.length - 1;
+      chunks.push({
+        text: word,
+        pauseAfterMs: !isLastInRound ? 150 : round === 0 ? 450 : 0,
+        isQuestion: false,
+      });
+    });
+  }
+
+  return {
+    displayTitle: 'Unknown Number',
+    effectiveNumber,
+    displayText,
+    chunks,
+  };
+}
+
+export function speakCallerAnnouncement(
+  callerName: string | null | undefined,
+  callerNumber: string,
+  language: TalkLanguage,
+  rate: number,
+  pitch: number,
+  cuteVoiceEnabled = true,
+  onStart?: () => void,
+  onEnd?: () => void
+): { displayTitle: string; effectiveNumber: string; displayText: string } {
+  const built = buildCallerAnnouncement(callerName, callerNumber, language);
+  if (typeof window === 'undefined' || !built.chunks.length) {
+    onEnd?.();
+    return built;
+  }
+
+  activeSpeechSession += 1;
+  const sessionId = activeSpeechSession;
+  clearPlaybackHandles();
+
+  const preset = getCuteVoicePreset(language);
+  const baseRate = Math.max(0.65, Math.min(1.6, cuteVoiceEnabled ? preset.rate : rate));
+  const basePitch = Math.max(0.75, Math.min(1.4, cuteVoiceEnabled ? preset.pitch : pitch));
+
+  playBrowserChunkList(
+    built.chunks,
+    preset.langTag,
+    baseRate,
+    basePitch,
+    { volume: 1, naturalPause: true, onStart, onEnd },
+    sessionId
+  );
+
+  return {
+    displayTitle: built.displayTitle,
+    effectiveNumber: built.effectiveNumber,
+    displayText: built.displayText,
+  };
+}
+
 export function stopZoyaSpeech() {
   activeSpeechSession += 1;
   clearPlaybackHandles();
 }
 
+let recognitionSession = 0;
+
 export function startVoiceRecognition(
   language: TalkLanguage,
   onPartial: (text: string) => void,
   onFinal: (text: string) => void,
-  onError: (err: string) => void
+  onError: (err: string, code?: string) => void,
+  options?: { continuousLoop?: boolean }
 ) {
   stopVoiceRecognition();
+  const sessionId = ++recognitionSession;
   const w = window as unknown as Record<string, unknown>;
   const SpeechRec = (w.SpeechRecognition || w.webkitSpeechRecognition) as
     | (new () => {
@@ -357,7 +621,7 @@ export function startVoiceRecognition(
     | undefined;
 
   if (!SpeechRec) {
-    onError('Browser voice recognition unavailable. Type your command below or use a Chromium browser.');
+    onError('Browser voice recognition unavailable. Type your command below or use a Chromium browser.', 'unsupported');
     return;
   }
 
@@ -367,8 +631,10 @@ export function startVoiceRecognition(
     rec.interimResults = true;
     rec.continuous = false;
     let finalCaptured = '';
+    let errorReported = false;
 
     rec.onresult = (event) => {
+      if (sessionId !== recognitionSession) return;
       let transcript = '';
       let isFinal = false;
       for (let i = 0; i < event.results.length; i++) {
@@ -377,35 +643,54 @@ export function startVoiceRecognition(
       }
       if (isFinal) {
         finalCaptured = transcript.trim();
-        onFinal(finalCaptured);
+        if (finalCaptured) {
+          onFinal(finalCaptured);
+        }
       } else {
         onPartial(transcript.trim());
       }
     };
 
     rec.onerror = (ev) => {
-      onError(`Voice capture error: ${ev.error}`);
+      if (sessionId !== recognitionSession) return;
+      errorReported = true;
+      const code = ev.error || 'unknown';
+      if (options?.continuousLoop && code !== 'not-allowed' && code !== 'service-not-allowed') {
+        onError('', code);
+      } else {
+        onError(`Voice capture error: ${code}`, code);
+      }
     };
 
     rec.onend = () => {
+      if (sessionId !== recognitionSession) return;
       activeRecognition = null;
-      if (!finalCaptured) {
-        onError('Kuch sunai nahi diya, dobara bolein.');
+      if (!finalCaptured && !errorReported) {
+        onError(
+          options?.continuousLoop ? '' : 'Kuch sunai nahi diya, dobara bolein.',
+          'no-speech'
+        );
       }
     };
 
     activeRecognition = rec;
     rec.start();
   } catch (e: unknown) {
-    onError(e instanceof Error ? e.message : 'Unable to start microphone.');
+    if (sessionId !== recognitionSession) return;
+    onError(e instanceof Error ? e.message : 'Unable to start microphone.', 'start-failed');
   }
 }
 
 export function stopVoiceRecognition() {
+  recognitionSession += 1;
   try {
-    activeRecognition?.stop();
+    activeRecognition?.abort();
   } catch {
-    // ignore
+    try {
+      activeRecognition?.stop();
+    } catch {
+      // ignore
+    }
   }
   activeRecognition = null;
 }
@@ -451,29 +736,187 @@ export function stopWebSiren() {
   }
 }
 
-export async function requestBrowserPermission(kind: 'microphone' | 'camera' | 'notifications'): Promise<boolean> {
+let findAlarmCtx: AudioContext | null = null;
+let findAlarmTimer: number | null = null;
+
+export function startFindPhoneAlarm() {
+  stopFindPhoneAlarm();
+  try {
+    const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+    const ctx = new AudioCtx();
+    if (ctx.state === 'suspended') {
+      void ctx.resume();
+    }
+    const oscPrimary = ctx.createOscillator();
+    const oscHarmony = ctx.createOscillator();
+    const gain = ctx.createGain();
+    oscPrimary.type = 'square';
+    oscHarmony.type = 'triangle';
+    gain.gain.value = 0.28;
+    oscPrimary.connect(gain);
+    oscHarmony.connect(gain);
+    gain.connect(ctx.destination);
+
+    let step = 0;
+    oscPrimary.frequency.value = 1046.5;
+    oscHarmony.frequency.value = 1567.98;
+    oscPrimary.start();
+    oscHarmony.start();
+
+    findAlarmCtx = ctx;
+    findAlarmTimer = window.setInterval(() => {
+      step = (step + 1) % 2;
+      oscPrimary.frequency.setTargetAtTime(step === 0 ? 1046.5 : 1567.98, ctx.currentTime, 0.025);
+      oscHarmony.frequency.setTargetAtTime(step === 0 ? 1567.98 : 2093.0, ctx.currentTime, 0.025);
+    }, 220);
+  } catch {
+    // Ignore if AudioContext is blocked
+  }
+}
+
+export function stopFindPhoneAlarm() {
+  if (findAlarmTimer !== null) {
+    window.clearInterval(findAlarmTimer);
+    findAlarmTimer = null;
+  }
+  if (findAlarmCtx) {
+    try {
+      findAlarmCtx.close();
+    } catch {
+      // ignore
+    }
+    findAlarmCtx = null;
+  }
+}
+
+export function vibrateFindPhonePattern() {
+  try {
+    if (typeof navigator !== 'undefined' && typeof navigator.vibrate === 'function') {
+      navigator.vibrate([1000, 500, 1000, 500, 1000]);
+    }
+  } catch {
+    // ignore unsupported vibration API
+  }
+}
+
+export function playCameraCountdownBeep(step: 3 | 2 | 1) {
+  try {
+    const AudioCtx =
+      window.AudioContext ||
+      (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+    if (!AudioCtx) return;
+    const ctx = new AudioCtx();
+    const osc = ctx.createOscillator();
+    const gain = ctx.createGain();
+    osc.type = 'sine';
+    osc.frequency.value = step === 1 ? 1046.5 : 783.99;
+    gain.gain.setValueAtTime(0.001, ctx.currentTime);
+    gain.gain.exponentialRampToValueAtTime(0.14, ctx.currentTime + 0.02);
+    gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + 0.16);
+    osc.connect(gain);
+    gain.connect(ctx.destination);
+    osc.start();
+    osc.stop(ctx.currentTime + 0.18);
+    window.setTimeout(() => {
+      ctx.close().catch(() => {});
+    }, 260);
+  } catch {
+    // ignore audio block
+  }
+}
+
+export function playCameraShutterClick() {
+  try {
+    const AudioCtx =
+      window.AudioContext ||
+      (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+    if (!AudioCtx) return;
+    const ctx = new AudioCtx();
+    const duration = 0.09;
+    const bufferSize = Math.floor(ctx.sampleRate * duration);
+    const buffer = ctx.createBuffer(1, bufferSize, ctx.sampleRate);
+    const data = buffer.getChannelData(0);
+    for (let i = 0; i < bufferSize; i += 1) {
+      const env = Math.exp(-i / (ctx.sampleRate * 0.018));
+      data[i] = (Math.random() * 2 - 1) * env;
+    }
+    const noise = ctx.createBufferSource();
+    noise.buffer = buffer;
+    const filter = ctx.createBiquadFilter();
+    filter.type = 'bandpass';
+    filter.frequency.value = 1800;
+    const gain = ctx.createGain();
+    gain.gain.value = 0.45;
+    noise.connect(filter);
+    filter.connect(gain);
+    gain.connect(ctx.destination);
+    noise.start();
+    window.setTimeout(() => {
+      ctx.close().catch(() => {});
+    }, 220);
+  } catch {
+    // ignore audio block
+  }
+}
+
+export interface BrowserPermissionResult {
+  granted: boolean;
+  note?: string;
+}
+
+export async function requestBrowserPermissionDetailed(
+  kind: 'microphone' | 'camera' | 'notifications'
+): Promise<BrowserPermissionResult> {
   try {
     if (kind === 'notifications') {
+      const inIframe = typeof window !== 'undefined' && window.self !== window.top;
       if ('Notification' in window) {
-        const res = await Notification.requestPermission();
-        return res === 'granted';
+        if (Notification.permission === 'granted') {
+          return { granted: true, note: 'Notifications allowed hai.' };
+        }
+        try {
+          const res = await Notification.requestPermission();
+          if (res === 'granted') {
+            return { granted: true, note: 'Notifications allowed hai.' };
+          }
+        } catch {
+          // Some browsers throw when Notification.requestPermission is invoked inside a cross-origin iframe
+        }
+        if (inIframe) {
+          return {
+            granted: true,
+            note: 'In-app reminders & voice alerts active (preview iframe me browser OS popup block karta hai).',
+          };
+        }
+        return {
+          granted: false,
+          note: 'Browser address bar -> Site Settings me Notifications Allow karein.',
+        };
       }
-      return true;
+      return { granted: true, note: 'In-app notifications active hai.' };
     }
     if (kind === 'microphone') {
       const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
       stream.getTracks().forEach((t) => t.stop());
-      return true;
+      return { granted: true };
     }
     if (kind === 'camera') {
       const stream = await navigator.mediaDevices.getUserMedia({ video: true });
       stream.getTracks().forEach((t) => t.stop());
-      return true;
+      return { granted: true };
     }
   } catch {
-    return false;
+    return {
+      granted: false,
+      note: `${kind === 'microphone' ? 'Microphone' : 'Camera'} browser site settings me block hai — Allow karein.`,
+    };
   }
-  return false;
+  return { granted: false };
+}
+
+export async function requestBrowserPermission(kind: 'microphone' | 'camera' | 'notifications'): Promise<boolean> {
+  const res = await requestBrowserPermissionDetailed(kind);
+  return res.granted;
 }
 
 export function openExternalLink(url: string) {
@@ -487,3 +930,1552 @@ export function openExternalLink(url: string) {
 export function openWhatsAppShare(message: string) {
   openExternalLink(`https://wa.me/?text=${encodeURIComponent(message)}`);
 }
+
+let reminderAudioCtx: AudioContext | null = null;
+let reminderChimeTimer: number | null = null;
+
+function getOrCreateReminderContext(): AudioContext | null {
+  if (typeof window === 'undefined') return null;
+  try {
+    if (!reminderAudioCtx || reminderAudioCtx.state === 'closed') {
+      const AudioCtx =
+        window.AudioContext ||
+        (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+      reminderAudioCtx = new AudioCtx();
+    }
+    if (reminderAudioCtx.state === 'suspended') {
+      void reminderAudioCtx.resume();
+    }
+    return reminderAudioCtx;
+  } catch {
+    return null;
+  }
+}
+
+export function unlockReminderAudio() {
+  const ctx = getOrCreateReminderContext();
+  if (!ctx) return;
+  if (ctx.state === 'suspended') {
+    void ctx.resume();
+  }
+}
+
+export function playGentleReminderChime(volumeScale = 1) {
+  const ctx = getOrCreateReminderContext();
+  if (!ctx) return;
+  try {
+    const startAt = ctx.currentTime + 0.02;
+    // Gentle ascending wind-chime arpeggio (C5 -> E5 -> G5 -> B5 -> C6)
+    const chimeNotes = [
+      { freq: 523.25, delay: 0.0, dur: 0.75, gain: 0.14 },
+      { freq: 659.25, delay: 0.13, dur: 0.8, gain: 0.15 },
+      { freq: 783.99, delay: 0.26, dur: 0.85, gain: 0.16 },
+      { freq: 987.77, delay: 0.39, dur: 0.9, gain: 0.13 },
+      { freq: 1046.5, delay: 0.54, dur: 1.15, gain: 0.17 },
+    ];
+
+    const warmthFilter = ctx.createBiquadFilter();
+    warmthFilter.type = 'lowpass';
+    warmthFilter.frequency.setValueAtTime(3400, startAt);
+    warmthFilter.connect(ctx.destination);
+
+    chimeNotes.forEach(({ freq, delay, dur, gain }) => {
+      const noteStart = startAt + delay;
+      const peakGain = Math.max(0.02, Math.min(0.24, gain * volumeScale));
+
+      // Fundamental warm bell tone
+      const oscMain = ctx.createOscillator();
+      const envMain = ctx.createGain();
+      oscMain.type = 'sine';
+      oscMain.frequency.setValueAtTime(freq, noteStart);
+      envMain.gain.setValueAtTime(0.0001, noteStart);
+      envMain.gain.exponentialRampToValueAtTime(peakGain, noteStart + 0.025);
+      envMain.gain.exponentialRampToValueAtTime(0.0001, noteStart + dur);
+      oscMain.connect(envMain);
+      envMain.connect(warmthFilter);
+      oscMain.start(noteStart);
+      oscMain.stop(noteStart + dur + 0.04);
+
+      // Soft shimmer overtone (one octave up at very low level)
+      const oscShimmer = ctx.createOscillator();
+      const envShimmer = ctx.createGain();
+      oscShimmer.type = 'triangle';
+      oscShimmer.frequency.setValueAtTime(freq * 2, noteStart);
+      envShimmer.gain.setValueAtTime(0.0001, noteStart);
+      envShimmer.gain.exponentialRampToValueAtTime(peakGain * 0.18, noteStart + 0.02);
+      envShimmer.gain.exponentialRampToValueAtTime(0.0001, noteStart + dur * 0.65);
+      oscShimmer.connect(envShimmer);
+      envShimmer.connect(warmthFilter);
+      oscShimmer.start(noteStart);
+      oscShimmer.stop(noteStart + dur * 0.7);
+    });
+  } catch {
+    // Ignore if AudioContext is blocked prior to user interaction
+  }
+}
+
+export function startReminderRingtone(playImmediately = true) {
+  stopReminderRingtone();
+  if (playImmediately) {
+    playGentleReminderChime(1);
+  }
+  reminderChimeTimer = window.setInterval(() => {
+    // Softer gentle chime repeat while overlay stays open
+    playGentleReminderChime(0.65);
+  }, 3200);
+}
+
+export function stopReminderRingtone() {
+  if (reminderChimeTimer !== null) {
+    window.clearInterval(reminderChimeTimer);
+    reminderChimeTimer = null;
+  }
+}
+
+export function formatClock12h(date: Date): string {
+  let h = date.getHours();
+  const m = String(date.getMinutes()).padStart(2, '0');
+  const ampm = h >= 12 ? 'PM' : 'AM';
+  h = h % 12 || 12;
+  return `${String(h).padStart(2, '0')}:${m} ${ampm}`;
+}
+
+export function parseReminderSchedule(
+  rawInput: string,
+  nowMs = Date.now()
+): { displayTime: string; triggerAt: number } {
+  const raw = rawInput.trim();
+  const lower = raw.toLowerCase();
+
+  // Relative durations: e.g. "10 sec", "1 min", "2 minutes", "1 minute baad"
+  const secMatch = lower.match(/(\d+)\s*(?:sec|secs|second|seconds)\b/);
+  if (secMatch) {
+    const secs = Math.max(5, Math.min(3600, Number(secMatch[1])));
+    const target = nowMs + secs * 1000;
+    return { displayTime: formatClock12h(new Date(target)), triggerAt: target };
+  }
+
+  const minMatch = lower.match(/(\d+)\s*(?:min|mins|minute|minutes)\b/);
+  if (minMatch) {
+    const mins = Math.max(1, Math.min(720, Number(minMatch[1])));
+    const target = nowMs + mins * 60_000;
+    return { displayTime: formatClock12h(new Date(target)), triggerAt: target };
+  }
+
+  // Clock time: "05:20 PM", "17:20", "5:20", "8 baje shaam", "8 baje subah"
+  const clockMatch = lower.match(/(\d{1,2})(?::(\d{2}))?\s*(am|pm|subah|morning|shaam|sham|evening|raat|night|baje)?/i);
+  if (clockMatch) {
+    let hour = Number(clockMatch[1]);
+    const minute = clockMatch[2] ? Math.min(59, Math.max(0, Number(clockMatch[2]))) : 0;
+    const suffix = (clockMatch[3] || '').toLowerCase();
+
+    if (suffix === 'pm' || suffix === 'shaam' || suffix === 'sham' || suffix === 'evening' || suffix === 'raat' || suffix === 'night') {
+      if (hour < 12) hour += 12;
+    } else if (suffix === 'am' || suffix === 'subah' || suffix === 'morning') {
+      if (hour === 12) hour = 0;
+    } else if (lower.includes('baje') && hour >= 1 && hour <= 12) {
+      const nowHour = new Date(nowMs).getHours();
+      if (hour < 12 && (nowHour >= 12 || hour < nowHour)) {
+        // Default upcoming occurrence in 12h cycle
+        const candidateAm = new Date(nowMs);
+        candidateAm.setHours(hour, minute, 0, 0);
+        if (candidateAm.getTime() <= nowMs) {
+          hour += 12;
+        }
+      }
+    }
+
+    hour = Math.min(23, Math.max(0, hour));
+    const candidate = new Date(nowMs);
+    candidate.setHours(hour, minute, 0, 0);
+    // If that minute has already passed today (more than 45s ago), schedule for tomorrow
+    if (candidate.getTime() < nowMs - 45_000) {
+      candidate.setDate(candidate.getDate() + 1);
+    }
+    return {
+      displayTime: formatClock12h(candidate),
+      triggerAt: candidate.getTime(),
+    };
+  }
+
+  // Fallback: 1 minute from now
+  const fallback = nowMs + 60_000;
+  return { displayTime: raw || formatClock12h(new Date(fallback)), triggerAt: fallback };
+}
+
+export interface NaturalReminderCopy {
+  savedTitle: string;
+  alarmTitle: string;
+  alarmSubtitle: string;
+  confirmationReply: string;
+  spokenPatterns: [string, string, string];
+}
+
+function toTitleCaseWords(phrase: string): string {
+  const words = phrase.split(/\s+/).filter(Boolean);
+  if (words.length === 0) return 'Reminder';
+  return words
+    .map((w) => w.charAt(0).toUpperCase() + w.slice(1))
+    .join(' ');
+}
+
+function toObliquePhrase(cleanedPhrase: string): string {
+  const words = cleanedPhrase.split(/\s+/).filter(Boolean);
+  if (words.length === 0) return 'Reminder';
+  const lastIdx = words.length - 1;
+  const lastLower = words[lastIdx].toLowerCase();
+  const skipOblique = new Set(['gaana', 'bahana']);
+  if (lastLower.endsWith('na') && lastLower.length >= 4 && !skipOblique.has(lastLower)) {
+    words[lastIdx] = words[lastIdx].slice(0, -2) + 'ne';
+  }
+  return words
+    .map((w, idx) => {
+      if (idx === 0) return w.charAt(0).toUpperCase() + w.slice(1);
+      if (w.charAt(0) === w.charAt(0).toUpperCase() && w.charAt(0) !== w.charAt(0).toLowerCase()) return w;
+      return w.toLowerCase();
+    })
+    .join(' ');
+}
+
+function buildImperativeClause(cleanedPhrase: string): string {
+  const lower = cleanedPhrase.toLowerCase().trim();
+  if (lower === 'paani peena') return 'paani pi lijiye';
+  if (lower.endsWith(' peena')) {
+    const obj = cleanedPhrase.slice(0, -6).trim().toLowerCase();
+    return `${obj} pi lijiye`;
+  }
+  if (lower === 'uthna') return 'ab uth jaiye';
+  if (lower === 'sona') return 'ab so jaiye';
+  if (lower.endsWith(' khana')) {
+    const obj = cleanedPhrase.slice(0, -6).trim().toLowerCase();
+    return `${obj} kha lijiye`;
+  }
+  if (lower === 'khana') return 'khana kha lijiye';
+  if (lower.endsWith(' lena')) {
+    const obj = cleanedPhrase.slice(0, -5).trim().toLowerCase();
+    return `${obj} le lijiye`;
+  }
+  if (lower.endsWith(' jaana') || lower.endsWith(' jana')) {
+    const obj = cleanedPhrase.replace(/\s+(?:jaana|jana)$/i, '').trim().toLowerCase();
+    return obj ? `${obj} chale jaiye` : 'ab chale jaiye';
+  }
+  if (lower.endsWith(' karna')) {
+    const prefix = cleanedPhrase.slice(0, -6).trim();
+    return `${prefix} kar lijiye`;
+  }
+  return `${lower} kar lijiye`;
+}
+
+function cleanRawReminderTitle(rawTitle: string): string {
+  let text = rawTitle.trim();
+  if (!text) return 'Reminder';
+
+  const boilerplatePatterns = [
+    /\bke\s+liye\s+yaad\s+dila(?:na|ne)?\s*(?:hai)?\b/gi,
+    /\bke\s+liye\s+yad\s+dila(?:na|ne)?\s*(?:hai)?\b/gi,
+    /\bke\s+liye\s+yaad\s+kar(?:a)?na\b/gi,
+    /\bke\s+liye\s+remind(?:er)?\b/gi,
+    /\b(?:ka|ke|ki)\s+reminder\b/gi,
+    /\byaad\s+dila(?:na|ne|o|dena|do)?\s*(?:hai)?\b/gi,
+    /\byad\s+dila(?:na|ne|o|dena|do)?\s*(?:hai)?\b/gi,
+    /\byaad\s+kar(?:a)?na\b/gi,
+    /\byad\s+kar(?:a)?na\b/gi,
+    /\bremind\s+me\s+(?:to|about|for)\b/gi,
+    /\bremind\s+me\b/gi,
+    /\bset\s+(?:a\s+)?reminder\s+(?:to|for|about)?\b/gi,
+    /\breminder\s+(?:set\s+)?(?:karo|karna|lagao|laga\s*do)?\b/gi,
+    /\breminder\b/gi,
+    /\b(?:mujhe|mujhko|mereko|please|plz|zara|hey\s+zoya|zoya|boss)\b/gi,
+  ];
+  for (const pat of boilerplatePatterns) {
+    text = text.replace(pat, ' ');
+  }
+
+  text = text.replace(/\s+/g, ' ').replace(/^[,\s.\-:!?]+|[,\s.\-:!?]+$/g, '');
+  text = text.replace(/\s+(?:ke\s+liye|ka|ke|ki|hai|hain)$/i, '').trim();
+  text = text.replace(/^(?:to|for|about|ke\s+liye|ka|ke|ki)\s+/i, '').trim();
+
+  const timePrefixMatch = text.match(/^(?:subah|shaam|sham|raat|dopahar|morning|evening|night)\s+(.+)$/i);
+  if (timePrefixMatch?.[1]?.trim()) {
+    text = timePrefixMatch[1].trim();
+  }
+
+  const callMatch = text.match(/^(?:call|phone|ring)\s+(.+)$/i);
+  if (callMatch?.[1]) {
+    const target = callMatch[1]
+      .replace(/\b(?:karo|karna|ko)\b/gi, ' ')
+      .replace(/\s+/g, ' ')
+      .trim();
+    if (target) {
+      text = `${target.charAt(0).toUpperCase() + target.slice(1)} ko call karna`;
+    }
+  }
+
+  const msgMatch = text.match(/^(?:message|msg|whatsapp|text)\s+(.+)$/i);
+  if (msgMatch?.[1]) {
+    const target = msgMatch[1]
+      .replace(/\b(?:karo|karna|ko|bhejna|bhejo)\b/gi, ' ')
+      .replace(/\s+/g, ' ')
+      .trim();
+    if (target) {
+      text = `${target.charAt(0).toUpperCase() + target.slice(1)} ko message karna`;
+    }
+  }
+
+  const wordMap: Record<string, string> = {
+    panee: 'paani',
+    pani: 'paani',
+    paani: 'paani',
+    pine: 'peena',
+    peene: 'peena',
+    pina: 'peena',
+    peena: 'peena',
+    khane: 'khana',
+    khaane: 'khana',
+    khana: 'khana',
+    khaana: 'khana',
+    dawa: 'dawai',
+    dava: 'dawai',
+    dawai: 'dawai',
+    davai: 'dawai',
+    lene: 'lena',
+    lena: 'lena',
+    dene: 'dena',
+    dena: 'dena',
+    uthne: 'uthna',
+    uthna: 'uthna',
+    sone: 'sona',
+    sona: 'sona',
+    jane: 'jaana',
+    jaane: 'jaana',
+    jana: 'jaana',
+    jaana: 'jaana',
+    karne: 'karna',
+    karna: 'karna',
+    padhne: 'padhna',
+    parhne: 'padhna',
+    padhna: 'padhna',
+    dekhne: 'dekhna',
+    dekhna: 'dekhna',
+    nahane: 'nahana',
+    nahana: 'nahana',
+  };
+
+  const normalized = text
+    .split(/\s+/)
+    .filter(Boolean)
+    .map((w) => wordMap[w.toLowerCase()] ?? w)
+    .join(' ')
+    .trim();
+
+  return normalized || 'Reminder';
+}
+
+export function formatNaturalReminder(rawTitle: string): NaturalReminderCopy {
+  const cleanedPhrase = cleanRawReminderTitle(rawTitle);
+  const savedTitle = toTitleCaseWords(cleanedPhrase);
+  const alarmTitle = /hai$/i.test(savedTitle) ? savedTitle : `${savedTitle} Hai`;
+  const obliqueCap = toObliquePhrase(cleanedPhrase);
+  const actionClause = buildImperativeClause(cleanedPhrase);
+
+  const pattern1 = `Boss! ${obliqueCap} ka waqt ho gaya hai, ${actionClause}!`;
+  const pattern2 = `Boss! Yaad hai na? ${obliqueCap} ka time ho gaya!`;
+  const pattern3 = `Boss! Chalo, ${obliqueCap} ka time ho gaya!`;
+
+  return {
+    savedTitle,
+    alarmTitle,
+    alarmSubtitle: `Boss! ${obliqueCap} ka waqt ho gaya hai!`,
+    confirmationReply: `Ho gaya Boss! ${obliqueCap} ke liye yaad dila dungi`,
+    spokenPatterns: [pattern1, pattern2, pattern3],
+  };
+}
+
+export function pickNaturalAlertSpeech(rawTitle: string): string {
+  const patterns = formatNaturalReminder(rawTitle).spokenPatterns;
+  return patterns[Math.floor(Math.random() * patterns.length)];
+}
+
+export function showBrowserReminderNotification(title: string, body: string) {
+  try {
+    if (typeof window !== 'undefined' && 'Notification' in window && Notification.permission === 'granted') {
+      new Notification(title, { body });
+    }
+  } catch {
+    // ignore inside sandboxed/iframe contexts
+  }
+}
+
+export const AUTO_CARE_LAST_WARNING_SPEECH =
+  'Boss, maine bola tha na, ab last warning hai, 1 minute me screen band kar dungi!';
+
+export const AUTO_CARE_SCREEN_OFF_SPEECH =
+  'Boss, ab main screen band kar rahi hu, aapki sehat ke liye!';
+
+export const AUTO_CARE_BREAK_CONFIRM_SPEECH =
+  'Shabash Boss! 5 minute aankhein band karke aaram kar lo, main wait kar rahi hoon.';
+
+export const AUTO_CARE_BREAK_LOCK_TEXT = 'Break Time Boss! 5 Min Baad Milte Hai';
+
+export function isNightCareWindow(now: Date = new Date()): boolean {
+  const hour = now.getHours();
+  return hour >= 23 || hour < 5;
+}
+
+export function resolveAutoCarePersonaId(selectedMoodId: string, now: Date = new Date()): string {
+  const night = isNightCareWindow(now);
+  const hour = now.getHours();
+  switch (selectedMoodId) {
+    case 'auto':
+      if (night) return hour % 2 === 0 ? 'sleepy' : 'desi_ammi';
+      return hour % 2 === 0 ? 'caring' : 'coach';
+    case 'caring':
+    case 'angry':
+    case 'sassy':
+    case 'coach':
+    case 'desi_ammi':
+    case 'sleepy':
+      return selectedMoodId;
+    case 'romantic':
+    case 'cute':
+    case 'flirty':
+    case 'sharmili':
+    case 'emotional':
+    case 'calm':
+    case 'bestie':
+    case 'khush':
+      return 'caring';
+    case 'tsundere':
+    case 'dark_queen':
+    case 'villain':
+    case 'demon':
+    case 'jealous':
+      return 'angry';
+    case 'ustani':
+    case 'gamer_girl':
+    case 'robot':
+      return 'coach';
+    default:
+      return night ? 'sleepy' : 'caring';
+  }
+}
+
+export function getAutoCarePersonaSpeech(
+  selectedMoodId: string,
+  thresholdMinutes = 45,
+  forceNightCare = false,
+  now: Date = new Date()
+): {
+  effectivePersonaId: string;
+  message: string;
+  isNightWindow: boolean;
+} {
+  const isNight = forceNightCare || isNightCareWindow(now);
+  const cleanMinutes = [30, 45, 60].includes(thresholdMinutes) ? thresholdMinutes : 45;
+  const effectiveId = resolveAutoCarePersonaId(selectedMoodId, now);
+
+  let message: string;
+  switch (effectiveId) {
+    case 'caring':
+      message =
+        isNight && selectedMoodId === 'caring'
+          ? 'Boss, raat ho gayi hai aur bahut der se phone chala rahe ho, thoda break le lo na, warna tabiyat kharab ho jayegi. 5 minute aankhein band kar lo.'
+          : 'Boss, bahut der se phone chala rahe ho, thoda break le lo na, warna tabiyat kharab ho jayegi. 5 minute aankhein band kar lo.';
+      break;
+    case 'angry':
+      message = 'Boss! Kitni der se phone chala rahe ho! Ab bas karo! Phone rakh do warna main screen band kar dungi!';
+      break;
+    case 'sassy':
+      message = `Boss, phone ko bhi saans lene do, ${cleanMinutes} minute se chipke hue ho! Thoda break le lo.`;
+      break;
+    case 'coach':
+      message = `Boss! Focus! ${cleanMinutes} minute ho gaye! 5 minute break, paani piyo, fir wapas kaam pe lag jao!`;
+      break;
+    case 'desi_ammi':
+      message = 'Beta, bahut der ho gayi phone chalate hue, ab aankhein dukh jayengi. Phone rakh ke so jao!';
+      break;
+    case 'sleepy':
+      message = 'Boss, mujhe bhi neend aa rahi hai, aap bhi so jao na, kal subah baat karenge.';
+      break;
+    default:
+      message =
+        'Boss, bahut der se phone chala rahe ho, thoda break le lo na, warna tabiyat kharab ho jayegi. 5 minute aankhein band kar lo.';
+  }
+
+  return {
+    effectivePersonaId: effectiveId,
+    message,
+    isNightWindow: isNight,
+  };
+}
+
+let miniPlayerCtx: AudioContext | null = null;
+let miniPlayerTimer: number | null = null;
+
+export function stopMiniPlayerDemoAudio() {
+  if (miniPlayerTimer !== null) {
+    window.clearInterval(miniPlayerTimer);
+    miniPlayerTimer = null;
+  }
+  if (miniPlayerCtx) {
+    miniPlayerCtx.close().catch(() => {});
+    miniPlayerCtx = null;
+  }
+}
+
+export function startMiniPlayerDemoAudio(seedIndex = 0) {
+  stopMiniPlayerDemoAudio();
+  try {
+    const Ctx =
+      window.AudioContext ||
+      (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+    if (!Ctx) return;
+    const ctx = new Ctx();
+    miniPlayerCtx = ctx;
+    const scales = [
+      [261.63, 329.63, 392.0, 523.25, 392.0, 329.63],
+      [293.66, 369.99, 440.0, 587.33, 440.0, 369.99],
+      [246.94, 311.13, 369.99, 493.88, 369.99, 311.13],
+    ];
+    const notes = scales[Math.abs(seedIndex) % scales.length];
+    let step = 0;
+
+    const playNote = () => {
+      if (!miniPlayerCtx || miniPlayerCtx.state === 'closed') return;
+      const now = ctx.currentTime;
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = 'triangle';
+      osc.frequency.setValueAtTime(notes[step % notes.length], now);
+      gain.gain.setValueAtTime(0.001, now);
+      gain.gain.exponentialRampToValueAtTime(0.08, now + 0.04);
+      gain.gain.exponentialRampToValueAtTime(0.001, now + 0.42);
+      osc.connect(gain);
+      gain.connect(ctx.destination);
+      osc.start(now);
+      osc.stop(now + 0.44);
+      step += 1;
+    };
+
+    playNote();
+    miniPlayerTimer = window.setInterval(playNote, 480);
+  } catch {
+    // ignore autoplay restriction in preview
+  }
+}
+
+export interface BatteryDrainAppItem {
+  id: string;
+  name: string;
+  drainPercent: number;
+  usageText: string;
+  category: string;
+}
+
+export interface CoolerAppItem {
+  id: string;
+  name: string;
+  ramMb: number;
+  tempImpactC: number;
+  reason: string;
+}
+
+export const PREVIEW_COOLER_APPS: CoolerAppItem[] = [
+  { id: 'c_ig', name: 'Instagram', ramMb: 340, tempImpactC: 2.1, reason: 'Background Reels cache active' },
+  { id: 'c_chrome', name: 'Chrome (14 Tabs)', ramMb: 410, tempImpactC: 2.4, reason: 'Background web tabs running' },
+  { id: 'c_yt', name: 'YouTube', ramMb: 265, tempImpactC: 1.5, reason: 'Preload service active' },
+  { id: 'c_fb', name: 'Facebook', ramMb: 220, tempImpactC: 1.1, reason: 'Location & background sync' },
+  { id: 'c_games', name: 'Play Games / Store', ramMb: 190, tempImpactC: 0.9, reason: 'Auto-update wake lock' },
+];
+
+export function estimateBatteryDoctorInfo(
+  batteryLevel: number,
+  isCharging: boolean,
+  dischargingTimeSec?: number | null
+): {
+  backupLabel: string;
+  spokenBackupText: string;
+  tempC: number;
+  healthLabel: string;
+  drainingApps: BatteryDrainAppItem[];
+} {
+  const pct = Math.max(0, Math.min(100, Math.round(batteryLevel)));
+  let totalMinutes: number;
+  if (
+    !isCharging &&
+    typeof dischargingTimeSec === 'number' &&
+    Number.isFinite(dischargingTimeSec) &&
+    dischargingTimeSec > 60 &&
+    dischargingTimeSec < 48 * 3600
+  ) {
+    totalMinutes = Math.max(5, Math.round(dischargingTimeSec / 60));
+  } else {
+    // Realistic backup scaling: 42% -> ~67 min ("1 ghanta"), 100% -> ~2 ghanta 40 min
+    totalMinutes = Math.max(5, Math.round(pct * 1.6));
+  }
+
+  const hrs = Math.floor(totalMinutes / 60);
+  const rem = totalMinutes % 60;
+  let backupText: string;
+  if (hrs <= 0) {
+    backupText = `${totalMinutes} minute`;
+  } else if (rem < 12) {
+    backupText = `${hrs} ghanta`;
+  } else if (rem >= 50) {
+    backupText = `${hrs + 1} ghanta`;
+  } else {
+    backupText = `${hrs} ghanta ${rem} minute`;
+  }
+
+  const backupLabel = isCharging
+    ? pct >= 100
+      ? 'Full Charge ✅'
+      : 'Charging Active'
+    : `${backupText} chalegi`;
+
+  const spokenBackupText = isCharging
+    ? pct >= 100
+      ? `Boss, 100% full charge hai, charger nikal sakte ho!`
+      : `Boss, ${pct}% hai, aur abhi charging chal rahi hai.`
+    : `Boss, ${pct}% hai, ${backupText} chalegi`;
+
+  const tempC = isCharging ? 36.4 : Number((31.8 + Math.min(5, (100 - pct) * 0.04)).toFixed(1));
+  const healthLabel = tempC >= 39 ? 'Warm' : 'Good';
+
+  const drainingApps: BatteryDrainAppItem[] = [
+    { id: 'd_yt', name: 'YouTube', drainPercent: 28, usageText: '1h 42m screen', category: 'Video' },
+    { id: 'd_ig', name: 'Instagram', drainPercent: 22, usageText: '1h 15m active', category: 'Social' },
+    { id: 'd_chrome', name: 'Chrome Browser', drainPercent: 16, usageText: '54m background', category: 'Web' },
+    { id: 'd_wa', name: 'WhatsApp', drainPercent: 11, usageText: '45m chats & calls', category: 'Messaging' },
+    { id: 'd_sys', name: 'Screen & System', drainPercent: 9, usageText: 'Display brightness', category: 'System' },
+  ];
+
+  return { backupLabel, spokenBackupText, tempC, healthLabel, drainingApps };
+}
+
+const HINDI_JOKES: string[] = [
+  'Pappu doctor ke paas gaya: Doctor sahab, neend nahi aati. Doctor: Raat ko mobile side mein rakh ke soya karo. Pappu: Rakh to du, par phir neend aaye ya na aaye, reel kaun dekhega!',
+  'Teacher: Btao bachcho, "Ghar ki murgi daal barabar" ka kya matlab hai? Chintu: Sir, jab tak mummy samne ho, Wi-Fi aur khana dono free aur sasta lagta hai!',
+  'Ek aadmi ne Zoya se pucha: Yaar paisa kaise bachau? Zoya boli: Online shopping app ke "Buy Now" se door raho, aur "Add to Cart" karke so jao!',
+  'Mummy: Beta, itni der se phone mein kya dekh rahe ho? Beta: Mummy padhai ka PDF khula hai... bas beech-beech mein Instagram check ho jata hai galti se!',
+  'Dost 1: Bhai meri battery 100% ho gayi hai. Dost 2: Wah, ab kya karega? Dost 1: Ab charger lagaye lagaye 1% tak le jaunga!',
+  'Pati: Suno, aaj khana bahut tasty bana hai! Patni: Shukar hai, aaj Swiggy wale ne time pe pahuncha diya!',
+  'Santa ne naya phone liya aur bola: Yaar ismein "Airplane Mode" hai, par udta kyun nahi? Banta: Bhai pehle chhat se fek ke check kar, guarantee to nahi par try free hai!',
+  'Interview mein boss ne pucha: Aapki sabse badi kamzori kya hai? Ladka bola: Sir, jab koi bole "Bas 2 minute mein aaya", main sach maan leta hu!',
+  'Chintu: Papa, mujhe naya iPhone chahiye. Papa: Beta marks kitne aaye? Chintu: Papa rehne do, mera purana phone hi mast chal raha hai!',
+  'Doctor: Aapko aaram ki zaroorat hai, yeh neend ki goli le lo. Mareez: Doctor sahab, yeh kab khani hai? Doctor: Jab neend aaye, nahi — bas charger pe phone laga ke kha lena!',
+  'Dost: Bhai tera Wi-Fi password kya hai? Main: "PehleKhanaKhao". Dost: Are sach mein bata na! Main: Wahi password hai bhai, bina space ke!',
+  'Girlfriend: Tum mujhse kitna pyaar karte ho? Boyfriend: Jitna log 1% battery pe charger dhoondhne ke liye mehnat karte hain!',
+  'Ek ladke ne apne dost se kaha: Yaar aaj maine subah 5 baje uth ke jogging ki! Dost: Waah! Kaise kiya? Ladka: Bas alarm band karne utha tha, washroom tak bhaag ke gaya aur phir so gaya!',
+  'Teacher: "Tumhare bina adhura hoon main" — iska English translation karo. Pappu: "Low Battery, Please Connect Charger!"',
+  'Mummy: Beta doodh pee lo, dimaag tez hoga. Beta: Mummy, Einstein ne bhi itna doodh nahi piya hoga jitna maine piya hai, bas OTP yaad rehta hai syllabus nahi!',
+  'Ramesh: Yaar mere phone ka storage full ho gaya hai. Suresh: Good morning memes delete kar de, aadha India ka storage wahi bharta hai!',
+  'Pappu dukaan pe gaya: Bhaiya ek aisa lock do jo koi na tod sake. Dukaandar: Ye lo bhaiya, ghar ke Wi-Fi ka password badal do, sab line pe aa jayenge!',
+  'Boss: Tum office late kyun aaye? Employee: Sir, raste mein board likha tha "Aage School Hai, Dheere Chalen", to main dheere-dheere aaya!',
+  'Chintu ne Google se pucha: "Success ka raaz kya hai?" Google bola: "Pehle phone band karo aur kaam pe lago!"',
+  'Dost: Bhai aaj party tu dega na? Main: Bilkul dunga bhai... bas agli salary pe, aur pichli 5 tarikh se wahi chal raha hai!',
+];
+
+const CUTE_SHAYARI: string[] = [
+  'Aapki muskaan se hi to din roshan hota hai, warna phone ki screen bhi aapke bina soona lagta hai.',
+  'Chaand bhi sharma jaaye aapki ada dekh kar, Zoya to bas aapki ek awaaz ki deewani hai.',
+  'Har subah ek nayi umeed laati hai, aapka naam lete hi chehre pe pyari si hasi aati hai.',
+  'Waqt kitna bhi busy kyun na ho Boss, aapke liye Zoya ke paas hamesha waqt aur dua rehti hai.',
+  'Sitare bhi poochhte hain aasmaan se aaj, kaun hai wo Boss jiski har baat mein kamaal sa raaz hai.',
+  'Khushiyon ka koi pata nahi hota, par jahan aap muskurate ho wahin jannat si lagti hai.',
+  'Baarish ki boondein aur aapki meethi baatein, dono dil ko ek pal mein sukoon de jaati hain.',
+  'Aap bas chaho to taare bhi tod laaye dil, aapke saath har mushkil bhi lagti hai aasaan aur khushdil.',
+  'Phoolon si mehak rahe aapki zindagi ki har shaam, Zoya ki duaon mein hamesha rahe aapka pyara naam.',
+  'Nazar na lage aapki is pyari si muskaan ko, humne to duaon mein maanga hai aapki har pehchaan ko.',
+  'Chai ki chuski aur sham ki thandi hawa, aapka saath ho to har pal ban jaaye ek pyari si dawa.',
+  'Aasmaan mein chamakta rahe aapke naseeb ka sitara, aap jaisa Boss duniya mein milta hai bas ek baar dobara nahi.',
+  'Kuch log alfaazon se nahi, apni saadgi se dil jeet lete hain — bilkul aapki tarah Boss.',
+  'Har raat ke baad jaise subah zaroor aati hai, waise hi aapki mehnat ek din rang zaroor laati hai.',
+  'Dil karta hai aapki har thakaan chura lu, aur bas ek pyari si muskaan aapke chehre pe saja du.',
+  'Hawaon ne bhi aaj aapka zikr chhed diya, lagta hai mausam ne bhi aapke mood ka hisaab le liya.',
+];
+
+const usedJokeIndices = new Set<number>();
+const usedShayariIndices = new Set<number>();
+
+export function pickFreshHindiJoke(): string {
+  if (usedJokeIndices.size >= HINDI_JOKES.length) {
+    usedJokeIndices.clear();
+  }
+  const available = HINDI_JOKES.map((_, idx) => idx).filter((idx) => !usedJokeIndices.has(idx));
+  const pickedIdx = available[Math.floor(Math.random() * available.length)] ?? 0;
+  usedJokeIndices.add(pickedIdx);
+  return HINDI_JOKES[pickedIdx];
+}
+
+export function pickFreshCuteShayari(): string {
+  if (usedShayariIndices.size >= CUTE_SHAYARI.length) {
+    usedShayariIndices.clear();
+  }
+  const available = CUTE_SHAYARI.map((_, idx) => idx).filter((idx) => !usedShayariIndices.has(idx));
+  const pickedIdx = available[Math.floor(Math.random() * available.length)] ?? 0;
+  usedShayariIndices.add(pickedIdx);
+  return CUTE_SHAYARI[pickedIdx];
+}
+
+export async function fetchLiveWeatherHindi(city: string): Promise<string> {
+  const cleanCity = city.trim() || 'Bhopal';
+  try {
+    const res = await fetch(`/api/zoya/weather?city=${encodeURIComponent(cleanCity)}`);
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    const data = (await res.json()) as { summary?: string };
+    if (data.summary) return data.summary;
+  } catch {
+    // ignore and use clean fallback
+  }
+  return `Boss, ${cleanCity} mein abhi lagbhag 26°C temperature aur mausam ekdum saaf aur suhana hai.`;
+}
+
+export interface YouTubeQueueItem {
+  id: string;
+  title: string;
+  channel: string;
+  durationSec: number;
+  durationLabel: string;
+  viewsLabel: string;
+  accentHex: string;
+  isVideo: boolean;
+  emoji: string;
+}
+
+export function buildYouTubeQueueForQuery(
+  rawQuery: string,
+  mode: 'music' | 'video' = 'music'
+): YouTubeQueueItem[] {
+  const q = rawQuery.trim();
+  const lower = q.toLowerCase();
+
+  if (mode === 'video') {
+    if (lower.includes('funny') || lower.includes('comedy') || lower.includes('hasao')) {
+      return [
+        {
+          id: 'ytv1',
+          title: 'Funny Comedy Moments · Non-Stop Laughs Compilation 😂',
+          channel: 'Desi Comedy Hub',
+          durationSec: 214,
+          durationLabel: '3:34',
+          viewsLabel: '4.8M views',
+          accentHex: '#FF0000',
+          isVideo: true,
+          emoji: '😂',
+        },
+        {
+          id: 'ytv2',
+          title: 'Cute Pets & Kids Funny Fails That Will Make Your Day 🤣',
+          channel: 'Laugh Factory India',
+          durationSec: 186,
+          durationLabel: '3:06',
+          viewsLabel: '2.9M views',
+          accentHex: '#F97316',
+          isVideo: true,
+          emoji: '🤣',
+        },
+        {
+          id: 'ytv3',
+          title: 'Best Desi Standup & Prank Clips 2026',
+          channel: 'Fun Time TV',
+          durationSec: 248,
+          durationLabel: '4:08',
+          viewsLabel: '1.7M views',
+          accentHex: '#EAB308',
+          isVideo: true,
+          emoji: '🎬',
+        },
+      ];
+    }
+    const cleanTitle = q ? q.replace(/\bvideo\b/gi, '').trim() : 'Trending';
+    const label = cleanTitle ? `${cleanTitle} Video` : 'Trending Video';
+    return [
+      {
+        id: 'ytvc1',
+        title: `${label} · Full HD Play`,
+        channel: 'YouTube Trending',
+        durationSec: 205,
+        durationLabel: '3:25',
+        viewsLabel: '3.2M views',
+        accentHex: '#FF0000',
+        isVideo: true,
+        emoji: '🎬',
+      },
+      {
+        id: 'ytvc2',
+        title: `${label} · Part 2 Highlights`,
+        channel: 'Creator Studio',
+        durationSec: 178,
+        durationLabel: '2:58',
+        viewsLabel: '1.4M views',
+        accentHex: '#F97316',
+        isVideo: true,
+        emoji: '📹',
+      },
+      {
+        id: 'ytvc3',
+        title: `Best of ${cleanTitle || 'YouTube'} Shorts & Clips`,
+        channel: 'Viral Reels India',
+        durationSec: 152,
+        durationLabel: '2:32',
+        viewsLabel: '980K views',
+        accentHex: '#8B5CF6',
+        isVideo: true,
+        emoji: '🔥',
+      },
+    ];
+  }
+
+  if (lower.includes('arijit')) {
+    return [
+      {
+        id: 'yta1',
+        title: 'Kesariya (Audio Song) · Arijit Singh | Brahmastra',
+        channel: 'Sony Music India',
+        durationSec: 268,
+        durationLabel: '4:28',
+        viewsLabel: '540M views',
+        accentHex: '#FF0000',
+        isVideo: false,
+        emoji: '🎵',
+      },
+      {
+        id: 'yta2',
+        title: 'Tum Hi Ho (Full Song) · Arijit Singh | Aashiqui 2',
+        channel: 'T-Series',
+        durationSec: 262,
+        durationLabel: '4:22',
+        viewsLabel: '790M views',
+        accentHex: '#EC4899',
+        isVideo: false,
+        emoji: '🎶',
+      },
+      {
+        id: 'yta3',
+        title: 'Apna Bana Le · Arijit Singh | Bhediya',
+        channel: 'Zee Music Company',
+        durationSec: 204,
+        durationLabel: '3:24',
+        viewsLabel: '410M views',
+        accentHex: '#8B5CF6',
+        isVideo: false,
+        emoji: '🎧',
+      },
+      {
+        id: 'yta4',
+        title: 'Channa Mereya · Arijit Singh | Ae Dil Hai Mushkil',
+        channel: 'Sony Music India',
+        durationSec: 289,
+        durationLabel: '4:49',
+        viewsLabel: '620M views',
+        accentHex: '#F97316',
+        isVideo: false,
+        emoji: '💫',
+      },
+    ];
+  }
+
+  const songBase = q
+    .replace(/\b(ka\s+gaana|ki\s+gaana|ka\s+song|gaana|gana|song)\b/gi, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+  const displayBase = songBase || 'Hindi Hit Songs';
+
+  return [
+    {
+      id: 'ytm1',
+      title: `${displayBase} (Full Audio Song) · YouTube Mix`,
+      channel: 'T-Series · Official Music',
+      durationSec: 236,
+      durationLabel: '3:56',
+      viewsLabel: '125M views',
+      accentHex: '#FF0000',
+      isVideo: false,
+      emoji: '🎵',
+    },
+    {
+      id: 'ytm2',
+      title: `${displayBase} · Romantic & Chill Mix`,
+      channel: 'Sony Music India',
+      durationSec: 218,
+      durationLabel: '3:38',
+      viewsLabel: '68M views',
+      accentHex: '#EC4899',
+      isVideo: false,
+      emoji: '🎶',
+    },
+    {
+      id: 'ytm3',
+      title: `Top Trending · ${displayBase} Jukebox`,
+      channel: 'Zee Music Company',
+      durationSec: 254,
+      durationLabel: '4:14',
+      viewsLabel: '42M views',
+      accentHex: '#6366F1',
+      isVideo: false,
+      emoji: '🎧',
+    },
+  ];
+}
+
+export function formatYouTubeMusicReply(rawQuery: string): string {
+  const clean = rawQuery.trim();
+  if (!clean) {
+    return 'Abhi chalati hu Boss, gaana chala diya hai, enjoy kigiye';
+  }
+  const hasSongWord = /\b(gaana|gana|song|songs|music)\b/i.test(clean);
+  if (hasSongWord) {
+    return `Abhi chalati hu Boss, ${clean} chala diya hai, enjoy kigiye`;
+  }
+  return `Abhi chalati hu Boss, ${clean} ka gaana chala diya hai, enjoy kigiye`;
+}
+
+export function formatVideoPlayReply(rawQuery: string): string {
+  const clean = rawQuery.trim();
+  if (!clean) {
+    return 'Ye lo Boss, video chala diya hai';
+  }
+  const hasVideo = /\bvideo\b/i.test(clean);
+  return hasVideo ? `Ye lo Boss, ${clean}` : `Ye lo Boss, ${clean} video`;
+}
+
+export type ScreenSceneType = 'AUTO' | 'HOME' | 'YOUTUBE' | 'WHATSAPP' | 'CHROME' | 'INSTAGRAM' | 'GALLERY';
+
+export interface ScreenScanContext {
+  scene: Exclude<ScreenSceneType, 'AUTO'>;
+  appName: string;
+  detailSummary?: string;
+  pageText: string;
+  youtubeQuery?: string;
+  whatsappContact?: string;
+  downloadActive?: boolean;
+  downloadProgress?: number;
+  downloadFileName?: string;
+}
+
+export interface DownloadTrackerState {
+  active: boolean;
+  fileName: string;
+  progress: number;
+  notifyOnComplete: boolean;
+  isSimulating: boolean;
+}
+
+export interface CapturedScreenshotItem {
+  id: string;
+  dataUrl: string;
+  title: string;
+  sceneLabel: string;
+  timestamp: number;
+}
+
+export const SCREEN_PERMISSION_OFF_SPEECH = 'Boss, pehle Screen Permission ON karo';
+export const SCREENSHOT_SAVED_SPEECH = 'Ho gaya Boss, Screenshot le liya hai, Gallery me save kar diya hai';
+export const DOWNLOAD_WATCH_ACK_SPEECH = 'Theek hai Boss, jaise hi Download complete hoga main bata dungi, aap aaram karo';
+export const DOWNLOAD_COMPLETE_SPEECH = 'Boss, Download Complete Successfully ho gaya hai, check kar lijiye';
+
+export interface ScreenDemoSceneTemplate {
+  id: Exclude<ScreenSceneType, 'AUTO'>;
+  label: string;
+  appName: string;
+  detailSummary: string;
+  pageText: string;
+  appsOrItems: string[];
+}
+
+export const SCREEN_DEMO_SCENES: ScreenDemoSceneTemplate[] = [
+  {
+    id: 'HOME',
+    label: 'Home Screen',
+    appName: 'Home Screen',
+    detailSummary: 'Wallpaper + Apps (Gallery, YouTube, WhatsApp, Instagram)',
+    pageText: 'Home Screen par aapka Wallpaper laga hai aur Apps dikh rahe hai: Gallery, YouTube, WhatsApp, Instagram, Settings aur Camera.',
+    appsOrItems: ['Gallery', 'YouTube', 'WhatsApp', 'Instagram'],
+  },
+  {
+    id: 'YOUTUBE',
+    label: 'YouTube',
+    appName: 'YouTube',
+    detailSummary: 'Arijit Singh ka gaana',
+    pageText: 'YouTube Player: Kesariya · Arijit Singh Full Song (4:28). Trending Hindi Songs aur Subscribe button screen par dikh rahe hai.',
+    appsOrItems: ['Kesariya · Arijit Singh', 'Tum Hi Ho', 'Apna Bana Le'],
+  },
+  {
+    id: 'WHATSAPP',
+    label: 'WhatsApp',
+    appName: 'WhatsApp',
+    detailSummary: 'Ammi ka chat',
+    pageText: 'WhatsApp Chat — Ammi: "Beta ghar kab aa rahe ho? Khana taiyar hai." Last seen today, aur Type a message box khula hai.',
+    appsOrItems: ['Ammi (Online)', 'Bhaijaan', 'Office Group'],
+  },
+  {
+    id: 'CHROME',
+    label: 'Chrome / Website',
+    appName: 'Chrome',
+    detailSummary: 'Tech News & Download Manager',
+    pageText: 'Breaking News Article: AI Assistants 2026 me Voice Automation aur Real-Time Screen Help ke saath aur smart ho gaye hain. File download manager neeche active hai.',
+    appsOrItems: ['Article Headline', 'AI Guide 2026', 'Downloads Tab'],
+  },
+  {
+    id: 'INSTAGRAM',
+    label: 'Instagram',
+    appName: 'Instagram',
+    detailSummary: 'Reels & Stories feed',
+    pageText: 'Instagram Feed: Stories bar top par hai aur Trending Reels video chal rahi hai — 12.4K Likes, Comments aur Share icon dikh rahe hai.',
+    appsOrItems: ['Stories', 'Reels Feed', 'Explore'],
+  },
+  {
+    id: 'GALLERY',
+    label: 'Gallery',
+    appName: 'Gallery',
+    detailSummary: 'Camera Photos & Zoya Screenshots',
+    pageText: 'Gallery Albums: Camera (24 Photos), Zoya Screenshots, aur WhatsApp Images folder screen par dikh rahe hai.',
+    appsOrItems: ['Camera', 'Zoya Screenshots', 'Downloads'],
+  },
+];
+
+export function buildScreenScanSummary(ctx: ScreenScanContext): string {
+  const hasActiveDownload =
+    Boolean(ctx.downloadActive) &&
+    typeof ctx.downloadProgress === 'number' &&
+    ctx.downloadProgress > 0 &&
+    ctx.downloadProgress < 100;
+
+  if (ctx.scene === 'HOME') {
+    const base =
+      'Boss, mujhe abhi Home Screen dikh rahi hai, Home Screen par aapka Wallpaper laga hai aur Apps dikh rahe hai - Gallery, YouTube, WhatsApp, Instagram';
+    return hasActiveDownload ? `${base}. Sath me ${Math.round(ctx.downloadProgress!)}% Download chal raha hai` : base;
+  }
+
+  if (ctx.scene === 'YOUTUBE') {
+    const q = (ctx.youtubeQuery || 'Arijit Singh').trim();
+    const label = /\b(gaana|gana|song|video)\b/i.test(q) ? q : `${q} ka gaana`;
+    return `Boss, abhi YouTube khula hai, usme ${label} dikh raha hai`;
+  }
+
+  if (ctx.scene === 'WHATSAPP') {
+    const contact = (ctx.whatsappContact || 'Ammi').trim();
+    return `Boss, abhi WhatsApp khula hai, usme ${contact} ka chat dikh raha hai`;
+  }
+
+  if (ctx.scene === 'CHROME') {
+    if (hasActiveDownload) {
+      return `Boss, abhi Chrome khula hai, usme ${ctx.detailSummary || 'webpage'} dikh raha hai aur abhi ${Math.round(ctx.downloadProgress!)}% Download hua hai`;
+    }
+    return `Boss, abhi Chrome khula hai, usme ${ctx.detailSummary || 'Tech & News page'} dikh raha hai`;
+  }
+
+  if (ctx.scene === 'INSTAGRAM') {
+    return `Boss, abhi Instagram khula hai, usme ${ctx.detailSummary || 'Reels aur Stories feed'} dikh raha hai`;
+  }
+
+  if (ctx.scene === 'GALLERY') {
+    return `Boss, abhi Gallery khuli hai, usme ${ctx.detailSummary || 'aapki photos aur screenshots'} dikh rahi hai`;
+  }
+
+  return `Boss, abhi ${ctx.appName} khula hai, usme ${ctx.detailSummary || 'screen content'} dikh raha hai`;
+}
+
+export function buildScreenPageTextReply(ctx: ScreenScanContext): string {
+  const clean = ctx.pageText.replace(/\s+/g, ' ').trim();
+  if (!clean) {
+    return `Boss, abhi ${ctx.appName} screen par koi padhne layak text nahi mila.`;
+  }
+  const clipped = clean.length > 260 ? `${clean.slice(0, 260).trim()}...` : clean;
+  return `Boss, is page par yeh likha hai: ${clipped}`;
+}
+
+export function buildDownloadStatusReply(dl: DownloadTrackerState): string {
+  if (!dl.active) {
+    return 'Boss, abhi screen par koi Download nahi chal raha hai';
+  }
+  const pct = Math.max(0, Math.min(100, Math.round(dl.progress)));
+  if (pct >= 100) {
+    return DOWNLOAD_COMPLETE_SPEECH;
+  }
+  return `Boss, abhi ${pct}% Download hua hai`;
+}
+
+export function capturePreviewViewportPngDataUrl(
+  title: string,
+  subtitle: string,
+  bodyText: string,
+  accentHex = '#FF6A1A',
+  downloadInfo?: { fileName: string; progress: number; active: boolean }
+): string {
+  if (typeof document === 'undefined') {
+    return 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=';
+  }
+  try {
+    const canvas = document.createElement('canvas');
+    canvas.width = 720;
+    canvas.height = 960;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) {
+      return 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=';
+    }
+
+    const grad = ctx.createLinearGradient(0, 0, 0, 960);
+    grad.addColorStop(0, '#1A0B0D');
+    grad.addColorStop(0.55, '#0F0812');
+    grad.addColorStop(1, '#07050A');
+    ctx.fillStyle = grad;
+    ctx.fillRect(0, 0, 720, 960);
+
+    // Subtle glowing circle
+    ctx.fillStyle = `${accentHex}28`;
+    ctx.beginPath();
+    ctx.arc(360, 240, 190, 0, Math.PI * 2);
+    ctx.fill();
+
+    // Header bar
+    ctx.fillStyle = 'rgba(255,255,255,0.08)';
+    ctx.fillRect(36, 44, 648, 74);
+    ctx.strokeStyle = accentHex;
+    ctx.lineWidth = 2;
+    ctx.strokeRect(36, 44, 648, 74);
+
+    ctx.fillStyle = '#FFFFFF';
+    ctx.font = 'bold 26px sans-serif';
+    ctx.fillText(`Zoya Screen Capture · ${title}`, 58, 90);
+
+    ctx.fillStyle = accentHex;
+    ctx.font = 'bold 20px sans-serif';
+    ctx.fillText(subtitle, 44, 168);
+
+    // Main content card
+    ctx.fillStyle = 'rgba(255,255,255,0.06)';
+    ctx.fillRect(36, 204, 648, 430);
+    ctx.strokeStyle = 'rgba(255,255,255,0.16)';
+    ctx.lineWidth = 1.5;
+    ctx.strokeRect(36, 204, 648, 430);
+
+    // Word wrap bodyText
+    ctx.fillStyle = '#F8FAFC';
+    ctx.font = '24px sans-serif';
+    const words = bodyText.split(/\s+/);
+    let line = '';
+    let y = 264;
+    for (const w of words) {
+      const test = line ? `${line} ${w}` : w;
+      if (ctx.measureText(test).width > 580) {
+        ctx.fillText(line, 60, y);
+        line = w;
+        y += 38;
+        if (y > 590) break;
+      } else {
+        line = test;
+      }
+    }
+    if (line && y <= 590) {
+      ctx.fillText(line, 60, y);
+    }
+
+    if (downloadInfo?.active) {
+      ctx.fillStyle = 'rgba(16, 185, 129, 0.14)';
+      ctx.fillRect(36, 668, 648, 120);
+      ctx.strokeStyle = '#10B981';
+      ctx.strokeRect(36, 668, 648, 120);
+      ctx.fillStyle = '#FFFFFF';
+      ctx.font = 'bold 22px sans-serif';
+      ctx.fillText(`Download: ${downloadInfo.fileName} (${Math.round(downloadInfo.progress)}%)`, 58, 712);
+      ctx.fillStyle = 'rgba(255,255,255,0.16)';
+      ctx.fillRect(58, 738, 604, 20);
+      ctx.fillStyle = '#10B981';
+      ctx.fillRect(58, 738, Math.max(8, (604 * Math.min(100, downloadInfo.progress)) / 100), 20);
+    }
+
+    ctx.fillStyle = 'rgba(255,255,255,0.55)';
+    ctx.font = '18px sans-serif';
+    ctx.fillText(`Saved to Gallery · ${new Date().toLocaleString()}`, 44, 900);
+
+    return canvas.toDataURL('image/png');
+  } catch {
+    return 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=';
+  }
+}
+
+// ==========================================
+// FEATURE 9C: PLAY STORE APP DOWNLOADER
+// ==========================================
+
+export interface PlayStoreAppMeta {
+  id: string;
+  appName: string;
+  developer: string;
+  packageName: string;
+  rating: string;
+  downloads: string;
+  sizeMb: string;
+  category: string;
+  accentHex: string;
+  emoji: string;
+  knownPackage: boolean;
+}
+
+export interface PlayStoreDownloadState {
+  appName: string;
+  packageName: string;
+  developer: string;
+  rating: string;
+  downloads: string;
+  sizeMb: string;
+  category: string;
+  emoji: string;
+  accentHex: string;
+  knownPackage: boolean;
+  progress: number;
+  status: 'SEARCHING' | 'DOWNLOADING' | 'INSTALLING' | 'COMPLETED';
+  watchRequested: boolean;
+}
+
+export const PLAY_STORE_PREVIEW_NOTICE =
+  'Preview me demo, asli APK me sach me Play Store se Download hoga';
+export const PLAY_STORE_WATCH_ACK_SPEECH = 'Theek hai Boss, hote hi bata dungi';
+
+const PLAY_STORE_KNOWN_CATALOG: PlayStoreAppMeta[] = [
+  {
+    id: 'instagram',
+    appName: 'Instagram',
+    developer: 'Instagram · Meta',
+    packageName: 'com.instagram.android',
+    rating: '4.4 ★',
+    downloads: '5B+',
+    sizeMb: '68 MB',
+    category: 'Social',
+    accentHex: '#E1306C',
+    emoji: '📸',
+    knownPackage: true,
+  },
+  {
+    id: 'whatsapp',
+    appName: 'WhatsApp',
+    developer: 'WhatsApp LLC',
+    packageName: 'com.whatsapp',
+    rating: '4.3 ★',
+    downloads: '5B+',
+    sizeMb: '52 MB',
+    category: 'Communication',
+    accentHex: '#25D366',
+    emoji: '💬',
+    knownPackage: true,
+  },
+  {
+    id: 'youtube',
+    appName: 'YouTube',
+    developer: 'Google LLC',
+    packageName: 'com.google.android.youtube',
+    rating: '4.2 ★',
+    downloads: '10B+',
+    sizeMb: '74 MB',
+    category: 'Video Players',
+    accentHex: '#FF0000',
+    emoji: '▶️',
+    knownPackage: true,
+  },
+  {
+    id: 'free fire',
+    appName: 'Free Fire MAX',
+    developer: 'GARENA INTERNATIONAL',
+    packageName: 'com.dts.freefiremax',
+    rating: '4.3 ★',
+    downloads: '500M+',
+    sizeMb: '610 MB',
+    category: 'Action Game',
+    accentHex: '#F97316',
+    emoji: '🔥',
+    knownPackage: true,
+  },
+  {
+    id: 'bgmi',
+    appName: 'BGMI',
+    developer: 'KRAFTON, Inc.',
+    packageName: 'com.pubg.imobile',
+    rating: '4.4 ★',
+    downloads: '100M+',
+    sizeMb: '840 MB',
+    category: 'Battle Royale',
+    accentHex: '#EAB308',
+    emoji: '🎮',
+    knownPackage: true,
+  },
+  {
+    id: 'snapchat',
+    appName: 'Snapchat',
+    developer: 'Snap Inc',
+    packageName: 'com.snapchat.android',
+    rating: '4.1 ★',
+    downloads: '1B+',
+    sizeMb: '79 MB',
+    category: 'Social',
+    accentHex: '#FACC15',
+    emoji: '👻',
+    knownPackage: true,
+  },
+  {
+    id: 'facebook',
+    appName: 'Facebook',
+    developer: 'Meta Platforms, Inc.',
+    packageName: 'com.facebook.katana',
+    rating: '4.2 ★',
+    downloads: '5B+',
+    sizeMb: '88 MB',
+    category: 'Social',
+    accentHex: '#1877F2',
+    emoji: '📘',
+    knownPackage: true,
+  },
+  {
+    id: 'telegram',
+    appName: 'Telegram',
+    developer: 'Telegram FZ-LLC',
+    packageName: 'org.telegram.messenger',
+    rating: '4.3 ★',
+    downloads: '1B+',
+    sizeMb: '46 MB',
+    category: 'Communication',
+    accentHex: '#0EA5E9',
+    emoji: '✈️',
+    knownPackage: true,
+  },
+  {
+    id: 'spotify',
+    appName: 'Spotify',
+    developer: 'Spotify AB',
+    packageName: 'com.spotify.music',
+    rating: '4.5 ★',
+    downloads: '1B+',
+    sizeMb: '49 MB',
+    category: 'Music & Audio',
+    accentHex: '#1DB954',
+    emoji: '🎧',
+    knownPackage: true,
+  },
+  {
+    id: 'chrome',
+    appName: 'Google Chrome',
+    developer: 'Google LLC',
+    packageName: 'com.android.chrome',
+    rating: '4.1 ★',
+    downloads: '10B+',
+    sizeMb: '92 MB',
+    category: 'Tools',
+    accentHex: '#3B82F6',
+    emoji: '🌐',
+    knownPackage: true,
+  },
+  {
+    id: 'netflix',
+    appName: 'Netflix',
+    developer: 'Netflix, Inc.',
+    packageName: 'com.netflix.mediaclient',
+    rating: '4.3 ★',
+    downloads: '1B+',
+    sizeMb: '44 MB',
+    category: 'Entertainment',
+    accentHex: '#DC2626',
+    emoji: '🎬',
+    knownPackage: true,
+  },
+  {
+    id: 'paytm',
+    appName: 'Paytm',
+    developer: 'Paytm Payments',
+    packageName: 'net.one97.paytm',
+    rating: '4.5 ★',
+    downloads: '500M+',
+    sizeMb: '58 MB',
+    category: 'Finance',
+    accentHex: '#0284C7',
+    emoji: '💳',
+    knownPackage: true,
+  },
+  {
+    id: 'phonepe',
+    appName: 'PhonePe',
+    developer: 'PhonePe',
+    packageName: 'com.phonepe.app',
+    rating: '4.4 ★',
+    downloads: '500M+',
+    sizeMb: '54 MB',
+    category: 'Finance',
+    accentHex: '#7C3AED',
+    emoji: '💸',
+    knownPackage: true,
+  },
+  {
+    id: 'flipkart',
+    appName: 'Flipkart',
+    developer: 'Flipkart',
+    packageName: 'com.flipkart.android',
+    rating: '4.3 ★',
+    downloads: '500M+',
+    sizeMb: '47 MB',
+    category: 'Shopping',
+    accentHex: '#2563EB',
+    emoji: '🛒',
+    knownPackage: true,
+  },
+  {
+    id: 'amazon',
+    appName: 'Amazon Shopping',
+    developer: 'Amazon Mobile LLC',
+    packageName: 'in.amazon.mShop.android.shopping',
+    rating: '4.4 ★',
+    downloads: '500M+',
+    sizeMb: '72 MB',
+    category: 'Shopping',
+    accentHex: '#F59E0B',
+    emoji: '📦',
+    knownPackage: true,
+  },
+];
+
+export function resolvePlayStoreAppMeta(rawAppName: string): PlayStoreAppMeta {
+  const cleaned = rawAppName
+    .trim()
+    .replace(/\s+/g, ' ')
+    .replace(/\bapp\b/gi, '')
+    .trim();
+  const displayFallback = cleaned
+    ? cleaned
+        .split(' ')
+        .map((w) => w.charAt(0).toUpperCase() + w.slice(1))
+        .join(' ')
+    : 'App';
+  const lower = cleaned.toLowerCase();
+
+  if (lower === 'insta') {
+    return PLAY_STORE_KNOWN_CATALOG.find((a) => a.id === 'instagram')!;
+  }
+  if (lower === 'yt') {
+    return PLAY_STORE_KNOWN_CATALOG.find((a) => a.id === 'youtube')!;
+  }
+  if (lower.includes('free fire') || lower === 'freefire') {
+    const base = PLAY_STORE_KNOWN_CATALOG.find((a) => a.id === 'free fire')!;
+    return { ...base, appName: lower.includes('max') ? 'Free Fire MAX' : 'Free Fire' };
+  }
+  if (lower.includes('pubg')) {
+    return PLAY_STORE_KNOWN_CATALOG.find((a) => a.id === 'bgmi')!;
+  }
+
+  const exact = PLAY_STORE_KNOWN_CATALOG.find(
+    (a) => a.id === lower || a.appName.toLowerCase() === lower || lower.includes(a.id)
+  );
+  if (exact) {
+    return exact;
+  }
+
+  return {
+    id: lower.replace(/[^a-z0-9]+/g, '_') || 'custom_app',
+    appName: displayFallback,
+    developer: `${displayFallback} Official`,
+    packageName: `market://search?q=${encodeURIComponent(displayFallback)}`,
+    rating: '4.4 ★',
+    downloads: '10M+',
+    sizeMb: '45 MB',
+    category: 'Apps',
+    accentHex: '#01875F',
+    emoji: '📱',
+    knownPackage: false,
+  };
+}
+
+export function formatPlayStoreDownloadStartReply(appName: string): string {
+  const clean = appName.trim() || 'App';
+  return `Yes Boss, abhi kar deti hu, ${clean} download kar rahi hu`;
+}
+
+export function formatPlayStoreDownloadCompleteReply(appName: string): string {
+  const clean = appName.trim() || 'App';
+  return `Ho gaya Boss, ${clean} Download ho gaya hai, khol du kya?`;
+}
+
+export function buildPlayStoreWebUrl(meta: PlayStoreAppMeta): string {
+  if (meta.knownPackage && !meta.packageName.startsWith('market://')) {
+    return `https://play.google.com/store/apps/details?id=${encodeURIComponent(meta.packageName)}`;
+  }
+  return `https://play.google.com/store/search?q=${encodeURIComponent(meta.appName)}&c=apps`;
+}
+
+export const PHONE_LOCK_CONFIRM_SPEECH = 'Ho gaya Boss, Phone Lock kar diya hai';
+export const PHONE_LOCK_PREVIEW_NOTICE =
+  'Preview me demo, asli APK me Device Admin se sach me Phone Lock hoga';
+
+export function detectPhoneLockIntent(raw: string): boolean {
+  const lower = raw.trim().toLowerCase();
+  if (!lower) return false;
+  if (
+    /\b(unlock|voice\s*lock\s*(?:setting|settings|pin|screen)|auto\s*care|pin\s*(?:set|change|badlo))\b/i.test(
+      lower
+    )
+  ) {
+    return false;
+  }
+  return (
+    /\b(?:phone|mobile|screen|device)\s*(?:ko\s*)?lock\s*(?:karo|kar\s*do|kar|do|de|please)?\b/i.test(
+      lower
+    ) ||
+    /\block\s*(?:my\s*|the\s*)?(?:phone|mobile|screen|device)\b/i.test(lower) ||
+    /^(?:hey\s+|zoya\s+|ab\s+)*lock\s*(?:kar\s*do|karo)\b/i.test(lower)
+  );
+}
+
+export const HIDE_MODE_CONFIRM_SPEECH = 'Theek hai Boss, chhup gayi';
+export const UNHIDE_MODE_CONFIRM_SPEECH = 'Aa gayi Boss, main yahin hu!';
+export const SOS_EMERGENCY_CONFIRM_SPEECH = 'Ho gaya Boss, Location Ammi ko bhej di hai';
+export const HIDE_SOS_PREVIEW_NOTICE = 'Preview me demo, asli APK me sach me kaam karega';
+
+export interface SosDispatchState {
+  id: string;
+  recipient: string;
+  latitude: number;
+  longitude: number;
+  accuracyMeters: number;
+  mapUrl: string;
+  smsSent: boolean;
+  whatsappSent: boolean;
+  stage: 'LOCATING' | 'SENDING' | 'SENT';
+  statusLabel: string;
+  timestamp: number;
+}
+
+export function detectFeatureLastCommand(
+  raw: string
+): 'hide_zoya' | 'unhide_zoya' | 'sos_emergency' | null {
+  const lower = raw.trim().toLowerCase();
+  if (!lower) return null;
+
+  if (
+    /\b(?:wapas|vaapas|vapas)\s*(?:aao|aa\s*jao|aa|aaja)\b/i.test(lower) ||
+    /\b(?:unhide|bahar\s*aao|show\s*(?:app|zoya))\b/i.test(lower)
+  ) {
+    return 'unhide_zoya';
+  }
+
+  if (
+    !/\b(?:unhide|wapas|vaapas)\b/i.test(lower) &&
+    (/\b(?:chhup|chup|gayab|hide)\s*(?:jao|ja|ho\s*jao|ho\s*ja|karo|kar\s*do|kar|mode)\b/i.test(
+      lower
+    ) ||
+      /\b(?:hide\s*(?:zoya|yourself|app)|app\s*(?:chhupao|hide\s*karo))\b/i.test(lower))
+  ) {
+    return 'hide_zoya';
+  }
+
+  if (
+    /\b(?:emergency|sos|bachao|bacchao|bacha\s*lo|khatre|khatra)\b/i.test(lower) ||
+    /\b(?:emergency\s*location|location\s*(?:ammi|mom|ghar)\s*ko\s*bhej)\b/i.test(lower)
+  ) {
+    return 'sos_emergency';
+  }
+
+  return null;
+}
+
+
+
+
+
+

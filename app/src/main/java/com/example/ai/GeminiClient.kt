@@ -110,7 +110,8 @@ class GeminiClient {
             $memoryBlock
             
             CRITICAL RULE:
-            You MUST trigger a real Android device/app action whenever the user asks to open an app, call someone, send WhatsApp, play a song, search Google/YouTube, set an alarm, or toggle torch/settings.
+            You MUST trigger a real Android device/app action whenever the user asks to go to Home Screen, open any app, call someone, send WhatsApp, play a song, search Google/YouTube, set an alarm, or toggle torch/settings.
+            NEVER refuse opening Home Screen or any app, NEVER claim lack of permission or inability to open directly! You HAVE full Android launcher and Home Screen capability.
             NEVER reply "khol diya", "kar diya", "chala diya", or "call kar diya" without setting the matching "action" field!
             Return ONLY valid JSON with keys:
             {
@@ -120,22 +121,52 @@ class GeminiClient {
             }
             
             Allowed action strings (use exact prefix):
-            - "open_app:<app_name>" (e.g. YouTube, Instagram, WhatsApp, Chrome, Maps, Camera, Gallery, Settings, Play Store, Gmail, Facebook, Spotify)
-            - "youtube_search:<song_or_query>" (when user says "YouTube pe [song] chalao")
+            - "global_home" (when user says "Home screen pe jao", "Home kholo", "Home screen pe kholo", "go home")
+            - "open_floating_orb" (when user asks to open/show floating orb)
+            - "open_app:<app_name>" (e.g. YouTube, Instagram, WhatsApp, Chrome, Maps, Camera, Gallery, Settings, Play Store, Gmail, Facebook, Spotify, Telegram)
+            - "vidmate_local:<song_or_empty>" (when user says "Vidmate se [song] chalao" or "Vidmate se downloaded gaana chalao")
+            - "vidmate_online:<song_or_query>" (when user says "Vidmate se online [song] chalao" or "Vidmate pe online chalao")
+            - "youtube_search:<song_or_query>" (when user says "YouTube pe [song] chalao" or "Arijit Singh ka gaana chalao")
+            - "play_video:<topic>" (when user says "ek funny video dikhao" or "[topic] video chalao")
+            - "stop_music" (when user says "gaana band karo", "music band karo", "video band karo")
+            - "next_song" (when user says "agla gaana chalao", "next song", "agla video")
             - "play_music:<song_or_empty>" (when user says "gaana bajao" or "play music")
+            - "screen_scan" (when user says "Screen par kya dikh raha hai?" or "Screen scan karo")
+            - "read_screen_text" (when user says "is page par kya likha hai?")
+            - "take_screenshot" (when user says "Screenshot lo")
+            - "download_status" (when user says "Download kitna hua?")
+            - "download_watch" (when user says "Download complete ho jaye to batana")
+            - "enable_screen_permission" (when user says "Screen Dekhne Ki Permission ON Karo")
+            - "play_store_download:<app_name>" (when user says "Play Store se [app] download kar do" or "[app] install/download karo")
             - "google_search:<query>" (when user says "Google pe search karo ...")
             - "call:<contact_name_or_number>" (when user says "call Mumma" / "Papa ko call karo")
+            - "call_answer" / "call_reject" (when user says "Utha lo" / "Kaat do")
             - "whatsapp:<recipient>:<message>" (when user says "WhatsApp karo [name] ...")
             - "alarm:<time>:<title>" (when user says "alarm lagao" / "7 baje alarm set karo")
             - "torch_on" / "torch_off"
-            - "bluetooth_on" / "bluetooth_off"
-            - "wifi_on" / "wifi_off"
+            - "bluetooth_on" / "bluetooth_off" / "bluetooth_status"
+            - "wifi_on" / "wifi_off" / "wifi_status"
+            - "location_on" / "location_off" / "location_status"
             - "brightness_full" / "brightness_low"
             - "lock_phone"
-            - "touch_guard_on" / "touch_guard_off"
+            - "touch_guard_on" / "touch_guard_off" (when user says "Mere phone ka dhyan rakhna" / "Guard band kar do")
+            - "check_intruder" (when user asks "Kya mere phone ko koi touch kar raha tha?" or wants to see intruder photos)
+            - "find_my_phone" (when user asks "Zoya mera phone kaha hai?", "Phone kaha hai?", "Mera phone dhoondo", "Find my phone")
+            - "stop_find_my_phone" (when user says "Mil gaya Zoya", "Bas kar Zoya", "Stop")
             - "edge_lighting_on" / "edge_lighting_off"
             - "open_live_camera" / "open_whiteboard"
             - "reminder:<time>:<title>"
+            - "read_notifications" (when user asks to read/check notifications or messages)
+            - "reply_notification:<sender_or___last__>:<message>" (when user asks to reply/jawab to a message notification)
+            - "set_battery_target:<comma_separated_percentages>" (when user says "60% pe batana", "60% aur 80% pe batana", "100% ho jaye to batana")
+            - "battery_status" (when user asks "Battery kitni hai?" or how long battery will last)
+            - "open_battery_announcer" (when user asks to open Battery Doctor / Battery Announcer)
+            - "open_phone_cooler" (when user says "Phone garam ho raha hai", "Phone thanda karo")
+            - "tell_joke" (when user asks "Joke sunao")
+            - "tell_shayari" (when user asks "Shayari sunao")
+            - "save_user_name:<name>" (when user says "Mera naam Suraj hai")
+            - "ask_user_name" (when user asks "Mera naam kya hai?")
+            - "weather_query:<city>" (when user asks "Mausam kaisa hai Bhopal me?")
             If no device/app action is requested, set "action" to null.
             If user says "yaad rakhna" / "remember that...", put the concise fact in "memoryToSave".
         """.trimIndent()
@@ -165,7 +196,8 @@ class GeminiClient {
             })
         }
 
-        executeRequest(apiKey, model, bodyJson)
+        val includeLowThinking = fastMode
+        executeRequest(apiKey, model, bodyJson, includeLowThinking)
     }
 
     suspend fun analyzeImageWithZoya(
@@ -253,57 +285,87 @@ class GeminiClient {
         executeRequest(apiKey, model, bodyJson)
     }
 
-    private fun executeRequest(apiKey: String, model: String, bodyJson: JSONObject): ZoyaAiResult {
+    private fun executeRequest(
+        apiKey: String,
+        model: String,
+        bodyJson: JSONObject,
+        allowThinkingConfig: Boolean = false
+    ): ZoyaAiResult {
         val validModel = when (model) {
-            "gemini-4-hydrogen", "gemini-3.1-flash-lite", "gemini-4-neon" -> model
+            "gemini-4-hydrogen", "gemini-3.1-flash-lite", "gemini-4-neon", "gemini-2.5-flash" -> model
             else -> "gemini-4-hydrogen"
         }
-        val url = "https://generativelanguage.googleapis.com/v1beta/models/$validModel:generateContent?key=$apiKey"
-        val request = Request.Builder()
-            .url(url)
-            .header("User-Agent", "aistudio-build")
-            .post(bodyJson.toString().toRequestBody(jsonMedia))
-            .build()
+        val candidates = listOf(
+            validModel,
+            "gemini-3.1-flash-lite",
+            "gemini-2.5-flash",
+            "gemini-2.5-flash-lite"
+        ).distinct()
 
-        return try {
-            client.newCall(request).execute().use { response ->
-                val raw = response.body?.string().orEmpty()
-                if (!response.isSuccessful) {
-                    val errMsg = runCatching {
-                        JSONObject(raw).optJSONObject("error")?.optString("message")
-                    }.getOrNull() ?: "Gemini API error (${response.code})"
-                    return ZoyaAiResult(reply = "", error = errMsg)
-                }
-                val root = JSONObject(raw)
-                val text = root.optJSONArray("candidates")
-                    ?.optJSONObject(0)
-                    ?.optJSONObject("content")
-                    ?.optJSONArray("parts")
-                    ?.optJSONObject(0)
-                    ?.optString("text")
-                    .orEmpty()
-
-                if (text.isBlank()) {
-                    return ZoyaAiResult(reply = "", error = "Empty response from Gemini.")
-                }
-
-                runCatching {
-                    val clean = text.trim()
-                        .removePrefix("```json")
-                        .removePrefix("```")
-                        .removeSuffix("```")
-                        .trim()
-                    val obj = JSONObject(clean)
-                    val reply = obj.optString("reply", text)
-                    val action = obj.optString("action", "").takeIf { it.isNotBlank() && it != "null" }
-                    val mem = obj.optString("memoryToSave", "").takeIf { it.isNotBlank() && it != "null" }
-                    ZoyaAiResult(reply = reply, action = action, memoryToSave = mem)
-                }.getOrElse {
-                    ZoyaAiResult(reply = text)
+        var lastError = "Unable to reach Gemini."
+        for (candidate in candidates) {
+            val payload = JSONObject(bodyJson.toString())
+            if (payload.has("generationConfig")) {
+                val genCfg = payload.getJSONObject("generationConfig")
+                if (allowThinkingConfig && candidate == "gemini-4-hydrogen") {
+                    genCfg.put("thinkingConfig", JSONObject().put("thinkingLevel", "LOW"))
+                } else {
+                    genCfg.remove("thinkingConfig")
                 }
             }
-        } catch (e: Exception) {
-            ZoyaAiResult(reply = "", error = e.localizedMessage ?: "Network request failed.")
+            val url = "https://generativelanguage.googleapis.com/v1beta/models/$candidate:generateContent?key=$apiKey"
+            val request = Request.Builder()
+                .url(url)
+                .header("User-Agent", "aistudio-build")
+                .post(payload.toString().toRequestBody(jsonMedia))
+                .build()
+
+            try {
+                client.newCall(request).execute().use { response ->
+                    val raw = response.body?.string().orEmpty()
+                    if (!response.isSuccessful) {
+                        lastError = runCatching {
+                            JSONObject(raw).optJSONObject("error")?.optString("message")
+                        }.getOrNull()?.takeIf { it.isNotBlank() } ?: "Gemini API error (${response.code})"
+                        // Retry next fallback model on transient/model errors
+                        if (response.code in listOf(400, 404, 429, 500, 502, 503, 504)) {
+                            return@use
+                        }
+                        return ZoyaAiResult(reply = "", error = lastError)
+                    }
+                    val root = JSONObject(raw)
+                    val text = root.optJSONArray("candidates")
+                        ?.optJSONObject(0)
+                        ?.optJSONObject("content")
+                        ?.optJSONArray("parts")
+                        ?.optJSONObject(0)
+                        ?.optString("text")
+                        .orEmpty()
+
+                    if (text.isBlank()) {
+                        lastError = "Empty response from Gemini."
+                        return@use
+                    }
+
+                    return runCatching {
+                        val clean = text.trim()
+                            .removePrefix("```json")
+                            .removePrefix("```")
+                            .removeSuffix("```")
+                            .trim()
+                        val obj = JSONObject(clean)
+                        val reply = obj.optString("reply", text)
+                        val action = obj.optString("action", "").takeIf { it.isNotBlank() && it != "null" }
+                        val mem = obj.optString("memoryToSave", "").takeIf { it.isNotBlank() && it != "null" }
+                        ZoyaAiResult(reply = reply, action = action, memoryToSave = mem)
+                    }.getOrElse {
+                        ZoyaAiResult(reply = text)
+                    }
+                }
+            } catch (e: Exception) {
+                lastError = e.localizedMessage ?: "Network request failed."
+            }
         }
+        return ZoyaAiResult(reply = "", error = lastError)
     }
 }

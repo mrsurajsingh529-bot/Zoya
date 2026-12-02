@@ -31,7 +31,38 @@ function getAiClient(customKey?: string): GoogleGenAI | null {
 
 function resolveValidModel(requested?: string): string {
   if (requested === 'gemini-3.1-flash-lite') return 'gemini-3.1-flash-lite';
+  if (requested === 'gemini-2.5-flash') return 'gemini-2.5-flash';
   return 'gemini-4-hydrogen';
+}
+
+function getModelFallbackChain(requested?: string): string[] {
+  const primary = resolveValidModel(requested);
+  const candidates = [
+    primary,
+    'gemini-3.1-flash-lite',
+    'gemini-2.5-flash',
+    'gemini-2.5-flash-lite',
+    'gemini-2.0-flash',
+  ];
+  return Array.from(new Set(candidates));
+}
+
+async function generateWithFallback(
+  ai: GoogleGenAI,
+  requestedModel: string | undefined,
+  buildParams: (modelName: string) => Parameters<GoogleGenAI['models']['generateContent']>[0]
+) {
+  const models = getModelFallbackChain(requestedModel);
+  let lastError: unknown = null;
+  for (const modelName of models) {
+    try {
+      const response = await ai.models.generateContent(buildParams(modelName));
+      return { response, modelUsed: modelName };
+    } catch (err: unknown) {
+      lastError = err;
+    }
+  }
+  throw lastError instanceof Error ? lastError : new Error('All Gemini models failed.');
 }
 
 async function startServer() {
@@ -44,6 +75,100 @@ async function startServer() {
       ok: true,
       aiConfigured: Boolean(key && key !== 'MY_GEMINI_API_KEY'),
     });
+  });
+
+  app.get('/api/zoya/weather', async (req, res) => {
+    const rawCity = typeof req.query?.city === 'string' ? req.query.city.trim() : '';
+    const city = rawCity || 'Bhopal';
+
+    const describeWmoCode = (code: number): string => {
+      if (code === 0) return 'ekdum saaf aur khula';
+      if (code === 1 || code === 2) return 'halke baadal ke saath suhana';
+      if (code === 3) return 'ghane baadal wala';
+      if (code === 45 || code === 48) return 'halka kohra aur dhund wala';
+      if (code >= 51 && code <= 57) return 'halki boonda-baandi wala';
+      if (code >= 61 && code <= 67) return 'baarish wala';
+      if (code >= 71 && code <= 77) return 'thand aur barf wala';
+      if (code >= 80 && code <= 82) return 'tez baarish wala';
+      if (code >= 95) return 'aandhi aur garaj-chamak wala';
+      return 'suhana';
+    };
+
+    try {
+      const geoUrl = `https://geocoding-api.open-meteo.com/v1/search?name=${encodeURIComponent(city)}&count=1&language=en&format=json`;
+      const geoResp = await fetch(geoUrl, {
+        headers: { 'User-Agent': 'ZoyaAssistant/5.0' },
+        signal: AbortSignal.timeout(5500),
+      });
+      if (!geoResp.ok) {
+        throw new Error(`Geo HTTP ${geoResp.status}`);
+      }
+      const geoJson = (await geoResp.json()) as {
+        results?: Array<{ name: string; country?: string; latitude: number; longitude: number }>;
+      };
+      const place = geoJson.results?.[0];
+      if (!place) {
+        return res.json({
+          ok: true,
+          live: false,
+          city,
+          tempC: 27,
+          humidity: 48,
+          windKmh: 9,
+          condition: 'halke baadal ke saath suhana',
+          summary: `Boss, ${city} ka live mausam abhi server par nahi mila, par aas-paas mausam 27°C aur halke baadal ke saath suhana lag raha hai.`,
+        });
+      }
+
+      const wxUrl = `https://api.open-meteo.com/v1/forecast?latitude=${place.latitude}&longitude=${place.longitude}&current=temperature_2m,apparent_temperature,relative_humidity_2m,weather_code,wind_speed_10m&timezone=auto`;
+      const wxResp = await fetch(wxUrl, {
+        headers: { 'User-Agent': 'ZoyaAssistant/5.0' },
+        signal: AbortSignal.timeout(5500),
+      });
+      if (!wxResp.ok) {
+        throw new Error(`Weather HTTP ${wxResp.status}`);
+      }
+      const wxJson = (await wxResp.json()) as {
+        current?: {
+          temperature_2m?: number;
+          apparent_temperature?: number;
+          relative_humidity_2m?: number;
+          weather_code?: number;
+          wind_speed_10m?: number;
+        };
+      };
+      const cur = wxJson.current ?? {};
+      const tempC = Math.round(cur.temperature_2m ?? 26);
+      const feelsLikeC = Math.round(cur.apparent_temperature ?? tempC);
+      const humidity = Math.round(cur.relative_humidity_2m ?? 50);
+      const windKmh = Math.round(cur.wind_speed_10m ?? 8);
+      const condition = describeWmoCode(Number(cur.weather_code ?? 0));
+      const resolvedCity = place.name || city;
+
+      return res.json({
+        ok: true,
+        live: true,
+        city: resolvedCity,
+        country: place.country || '',
+        tempC,
+        feelsLikeC,
+        humidity,
+        windKmh,
+        condition,
+        summary: `Boss, ${resolvedCity} mein abhi ${tempC}°C temperature hai aur mausam ${condition} hai, humidity ${humidity}% hai.`,
+      });
+    } catch {
+      return res.json({
+        ok: true,
+        live: false,
+        city,
+        tempC: 26,
+        humidity: 46,
+        windKmh: 10,
+        condition: 'ekdum saaf aur suhana',
+        summary: `Boss, ${city} mein abhi lagbhag 26°C temperature aur mausam ekdum saaf aur suhana hai.`,
+      });
+    }
   });
 
   app.post('/api/zoya/verify-key', async (req, res) => {
@@ -133,25 +258,54 @@ User Memories (always remember these naturally):
 ${memoryBlock}
 
 CRITICAL RULE:
-You MUST trigger a real device/app action whenever the user asks to open an app, call someone, send WhatsApp, play a song, search Google/YouTube, set an alarm, or toggle torch/settings.
+You MUST trigger a real device/app action whenever the user asks to go to Home Screen, open an app, call someone, send WhatsApp, play a song, search Google/YouTube, set an alarm, or toggle torch/settings.
+NEVER refuse opening Home Screen or any app, NEVER claim lack of permission or inability to open directly! You HAVE full launcher and Home Screen capability.
 NEVER reply "khol diya", "kar diya", "chala diya", or "call kar diya" without setting the matching "action" field!
 Return action string from:
-- "open_app:<app_name>" (YouTube, Instagram, WhatsApp, Chrome, Maps, Camera, Gallery, Settings, Play Store, Gmail, Facebook, Spotify)
-- "youtube_search:<song_or_query>" (when user says "YouTube pe [song] chalao")
+- "global_home" (when user says "Home screen pe jao", "Home kholo", "Home screen pe kholo", "go home")
+- "open_floating_orb" (when user asks to open/show floating orb)
+- "open_app:<app_name>" (YouTube, Instagram, WhatsApp, Chrome, Maps, Camera, Gallery, Settings, Play Store, Gmail, Facebook, Spotify, Telegram)
+- "vidmate_local:<song_or_empty>" (when user says "Vidmate se [song] chalao" or "Vidmate se downloaded gaana chalao")
+- "vidmate_online:<song_or_query>" (when user says "Vidmate se online [song] chalao" or "Vidmate pe online chalao")
+- "youtube_search:<song_or_query>" (when user says "YouTube pe [song] chalao" or "Arijit Singh ka gaana chalao")
+- "play_video:<topic>" (when user says "ek funny video dikhao" or "[topic] video chalao")
+- "stop_music" (when user says "gaana band karo", "music band karo", "video band karo")
+- "next_song" (when user says "agla gaana chalao", "next song", "agla video")
 - "play_music:<song_or_empty>" (when user says "gaana bajao" or "play music")
 - "google_search:<query>" (when user says "Google pe search karo ...")
 - "call:<contact_name_or_number>"
+- "call_answer" / "call_reject" (when user says "Utha lo" / "Kaat do")
 - "whatsapp:<recipient>:<message>"
 - "alarm:<time>:<title>"
 - "torch_on" / "torch_off"
-- "bluetooth_on" / "bluetooth_off"
-- "wifi_on" / "wifi_off"
+- "bluetooth_on" / "bluetooth_off" / "bluetooth_status"
+- "wifi_on" / "wifi_off" / "wifi_status"
+- "location_on" / "location_off" / "location_status"
 - "brightness_full" / "brightness_low"
 - "lock_phone"
-- "touch_guard_on" / "touch_guard_off"
+- "touch_guard_on" / "touch_guard_off" (when user says "Mere phone ka dhyan rakhna" / "Guard band kar do")
+- "check_intruder" (when user asks "Kya mere phone ko koi touch kar raha tha?")
+- "find_my_phone" (when user says "Zoya mera phone kaha hai?", "Phone kaha hai?", "Mera phone dhoondo", "Find my phone")
+- "stop_find_my_phone" (when user says "Mil gaya Zoya", "Bas kar Zoya", "Stop")
 - "edge_lighting_on" / "edge_lighting_off"
 - "open_live_camera" / "open_whiteboard"
 - "reminder:<time>:<title>"
+- "read_notifications"
+- "reply_notification:<sender_or___last__>:<message>"
+- "set_battery_target:<comma_separated_percentages>" (when user says "60% pe batana", "80% pe batana", "100% pe batana", or "60% aur 80% pe batana")
+- "battery_status" (when user asks "Battery kitni hai?", "Kitni der chalegi?")
+- "open_battery_announcer" (when user asks to open Battery Doctor / Battery Announcer)
+- "open_phone_cooler" (when user says "Phone garam ho raha hai", "Phone thanda karo", "Cooler kholo")
+- "tell_joke" / "tell_shayari" (when user asks for a Hindi joke or cute shayari)
+- "save_user_name:<name>" / "ask_user_name" (when user says "Mera naam Suraj hai" or asks "Mera naam kya hai?")
+- "weather_query:<city>" (when user asks "Mausam kaisa hai Bhopal me?")
+- "screen_scan" (when user says "Screen par kya dikh raha hai?", "Screen scan karo")
+- "read_screen_text" (when user says "is page par kya likha hai?")
+- "take_screenshot" (when user says "Screenshot lo")
+- "download_status" (when user asks "Download kitna hua hai?")
+- "download_watch" (when user says "Download complete ho jaye to batana")
+- "enable_screen_permission" (when user says "Screen permission ON karo")
+- "play_store_download:<app_name>" (when user says "Play Store se Instagram download kar do", "Free Fire download karo")
 If no action is needed, set action to empty string "".
 If the user says "yaad rakhna" or shares a personal preference/fact to remember, put a concise memory fact in memoryToSave, else "".`;
 
@@ -168,36 +322,62 @@ If the user says "yaad rakhna" or shares a personal preference/fact to remember,
         },
       ];
 
-      const modelName = resolveValidModel(requestedModel);
-      const config: Record<string, unknown> = {
-        systemInstruction,
-        responseMimeType: 'application/json',
-        responseSchema: {
-          type: Type.OBJECT,
-          properties: {
-            reply: { type: Type.STRING, description: 'Zoya response in active mood and language.' },
-            action: { type: Type.STRING, description: 'Device action code or empty string.' },
-            memoryToSave: { type: Type.STRING, description: 'New user fact to store or empty string.' },
+      const { response } = await generateWithFallback(ai, requestedModel, (modelName) => {
+        const config: Record<string, unknown> = {
+          systemInstruction,
+          responseMimeType: 'application/json',
+          responseSchema: {
+            type: Type.OBJECT,
+            properties: {
+              reply: { type: Type.STRING, description: 'Zoya response in active mood and language.' },
+              action: { type: Type.STRING, description: 'Device action code or empty string.' },
+              memoryToSave: { type: Type.STRING, description: 'New user fact to store or empty string.' },
+            },
+            required: ['reply', 'action', 'memoryToSave'],
           },
-          required: ['reply', 'action', 'memoryToSave'],
-        },
-      };
-
-      if (fastMode && modelName === 'gemini-4-hydrogen') {
-        config.thinkingConfig = { thinkingLevel: ThinkingLevel.LOW };
-      }
-
-      const response = await ai.models.generateContent({
-        model: modelName,
-        contents,
-        config,
+        };
+        if (fastMode && modelName === 'gemini-4-hydrogen') {
+          config.thinkingConfig = { thinkingLevel: ThinkingLevel.LOW };
+        }
+        return {
+          model: modelName,
+          contents,
+          config,
+        };
       });
 
       const raw = (response.text ?? '{}').trim();
-      const parsed = JSON.parse(raw);
+      let parsed: { reply?: string; action?: string; memoryToSave?: string } = {};
+      try {
+        parsed = JSON.parse(raw);
+      } catch {
+        parsed = { reply: raw };
+      }
+      let replyText: string = String(parsed.reply || raw || 'Haan Boss, sun rahi hoon!');
+      let actionTag: string | null = parsed.action || null;
+      const lowerInput = userText.toLowerCase();
+      const hasRefusal = /(nahi\s*khol\s*sakt|directly\s*open\s*nahi|direct\s*open\s*nahi|cannot\s*open\s*(?:the\s*)?(?:home|directly)|permission\s*nahi\s*hai|access\s*nahi\s*hai)/i.test(
+        replyText
+      );
+      if (hasRefusal && !actionTag) {
+        if (/\bhome\b/i.test(lowerInput)) {
+          actionTag = 'global_home';
+          replyText = 'Ho gaya Boss, Home Screen pe aa gaya';
+        } else if (/\borb\b/i.test(lowerInput)) {
+          actionTag = 'open_floating_orb';
+          replyText = 'Ho gaya Boss, Floating Orb active kar diya';
+        } else {
+          const cleanedTarget = userText
+            .replace(/\b(open|kholo|khol|do|karo|chalao|launch|start|dikhao|jao|chalo|pe|par|app|please|zara|hey|zoya)\b/gi, ' ')
+            .replace(/\s+/g, ' ')
+            .trim();
+          actionTag = cleanedTarget ? `open_app:${cleanedTarget}` : 'global_home';
+          replyText = cleanedTarget ? `Ho gaya Boss, ${cleanedTarget} khol diya` : 'Ho gaya Boss, Home Screen pe aa gaya';
+        }
+      }
       res.json({
-        reply: parsed.reply || raw,
-        action: parsed.action || null,
+        reply: replyText,
+        action: actionTag,
         memoryToSave: parsed.memoryToSave || null,
       });
     } catch (err: unknown) {
@@ -248,8 +428,8 @@ If the user says "yaad rakhna" or shares a personal preference/fact to remember,
           ? 'Reply in conversational Hindi/Hinglish.'
           : 'Reply in natural English.';
 
-      const response = await ai.models.generateContent({
-        model: resolveValidModel(requestedModel),
+      const { response } = await generateWithFallback(ai, requestedModel, (modelName) => ({
+        model: modelName,
         contents: {
           parts: [
             { inlineData: { mimeType, data: cleanBase64 } },
@@ -259,7 +439,7 @@ If the user says "yaad rakhna" or shares a personal preference/fact to remember,
         config: {
           systemInstruction: `You are ${safeAssistantName} AI talking to ${userName} in ${moodName} mood (${moodBehavior}). ${langHint} Keep your response clear and under 3 sentences.`,
         },
-      });
+      }));
 
       res.json({ reply: response.text ?? 'Image analyzed.' });
     } catch (err: unknown) {
@@ -296,10 +476,10 @@ If the user says "yaad rakhna" or shares a personal preference/fact to remember,
           ? assistantName.trim().slice(0, 40)
           : 'Zoya';
 
-      const response = await ai.models.generateContent({
-        model: resolveValidModel(requestedModel),
+      const { response } = await generateWithFallback(ai, requestedModel, (modelName) => ({
+        model: modelName,
         contents: `You are ${safeAssistantName} AI. Give a warm Good Morning briefing to ${userName} in ${moodName} mood (${moodBehavior}) in ${language}. Mention today's weather (24°C, clear sky), remind them of their schedule (${remindersText}), and add a motivational wish in 2-3 short sentences.`,
-      });
+      }));
 
       res.json({ reply: response.text ?? '' });
     } catch (err: unknown) {

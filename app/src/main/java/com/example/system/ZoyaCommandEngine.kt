@@ -1,0 +1,910 @@
+package com.example.system
+
+import android.app.Activity
+import com.example.data.AppScreen
+import java.util.Locale
+
+object ZoyaCommandEngine {
+
+    private fun parseReplyCommand(raw: String): Pair<String, String>? {
+        val trimmed = raw.trim()
+
+        // Pattern A: "[sender] ko reply karo - [message]" or "isko reply karo - [message]"
+        Regex(
+            "(?i)^(.+?)\\s+ko\\s+(?:reply\\s*(?:karo|kar|do|de\\s*do)?|jawab\\s*(?:de\\s*do|do|de|dena)?)\\b\\s*[-:–—]?\\s*(.*)$"
+        ).find(trimmed)?.let { m ->
+            val who = m.groupValues[1].trim()
+            val msg = m.groupValues[2].trim()
+            val sender = if (who.lowercase() in listOf("isko", "inse", "usko", "unhe", "inhe")) "__last__" else who
+            if (msg.isNotBlank()) return sender to msg
+        }
+
+        // Pattern B: "reply to [sender] - [message]"
+        Regex(
+            "(?i)^reply\\s+to\\s+(.+?)\\s*[-:–—]+\\s*(.+)$"
+        ).find(trimmed)?.let { m ->
+            val who = m.groupValues[1].trim()
+            val msg = m.groupValues[2].trim()
+            if (who.isNotBlank() && msg.isNotBlank()) return who to msg
+        }
+
+        // Pattern C: "isko reply karo - [message]" / "jawab de do - [message]" / "reply - [message]"
+        Regex(
+            "(?i)^(?:(?:isko|inse|unhe|inhe|is\\s+message\\s+ko)\\s+)?(?:reply\\s*(?:karo|kar|do|de\\s*do)?|jawab\\s*(?:de\\s*do|do|de|dena)?)\\b\\s*[-:–—]?\\s*(.+)$"
+        ).find(trimmed)?.let { m ->
+            val msg = m.groupValues[1].trim()
+            if (msg.isNotBlank()) return "__last__" to msg
+        }
+
+        return null
+    }
+
+    private fun parseWhatsAppCommand(raw: String): String? {
+        val cleanedRaw = raw.trim()
+            .replace(Regex("(?i)^(?:hey|hi|ok|okay|oye|sun|suno)?\\s*(?:zoya|jiya|joya)[,!?.:\\s]*"), "")
+            .trim()
+        if (!cleanedRaw.contains("whatsapp", ignoreCase = true)) return null
+
+        fun cleanRecipient(s: String) = s
+            .replace(Regex("(?i)^(?:please|zara|bhai|yaar)\\s+"), "")
+            .trimEnd(',', ':', ' ')
+            .trim()
+
+        fun cleanMessage(s: String) = s
+            .trimStart('-', ':', '–', '—', ',', ' ')
+            .replace(Regex("(?i)^(?:ki|that)\\s+"), "")
+            .trim()
+
+        // Pattern 1: "Ammi ko WhatsApp pe bol de - mai 10 min me aa raha hu"
+        Regex(
+            "(?i)^(.+?)\\s+ko\\s+whatsapp\\s*(?:pe|par|per|me|mein)?\\s*(?:bol\\s*(?:de|do|dena)?|bolo|kah\\s*(?:de|do)?|keh\\s*(?:de|do)?|bhej\\s*(?:de|do)?|bhejo|likh\\s*(?:de|do)?|message\\s*(?:karo|kar\\s*do|bhejo|bhej\\s*do)?|msg\\s*(?:karo|kar\\s*do|bhejo)?|send\\s*(?:karo|kar\\s*do)?|karo|kar\\s*do)?\\b(.*)$"
+        ).find(cleanedRaw)?.let { m ->
+            val recipient = cleanRecipient(m.groupValues[1])
+            val msg = cleanMessage(m.groupValues[2])
+            if (recipient.isNotBlank() && msg.isNotBlank()) {
+                return "whatsapp:$recipient:$msg"
+            }
+        }
+
+        // Pattern 2: "WhatsApp pe Ammi ko bol de - mai 10 min me aa raha hu" / "WhatsApp karo Papa ko hello"
+        Regex(
+            "(?i)^whatsapp\\s*(?:pe|par|per|me|mein|karo|kar\\s*do|bhejo|send|message|msg)?\\s+(.+?)\\s+ko\\s*(?:bol\\s*(?:de|do|dena)?|bolo|kah\\s*(?:de|do)?|keh\\s*(?:de|do)?|bhej\\s*(?:de|do)?|bhejo|likh\\s*(?:de|do)?|message\\s*(?:karo|kar\\s*do|bhejo)?|msg\\s*(?:karo|bhejo)?|send\\s*(?:karo|kar\\s*do)?|karo|kar\\s*do)?\\b(.*)$"
+        ).find(cleanedRaw)?.let { m ->
+            val recipient = cleanRecipient(m.groupValues[1])
+            val msg = cleanMessage(m.groupValues[2])
+            if (recipient.isNotBlank() && msg.isNotBlank()) {
+                return "whatsapp:$recipient:$msg"
+            }
+        }
+
+        // Pattern 3: Fallback when messaging verb is present
+        if (Regex("(?i)\\b(bol|bhej|send|message|msg|likh|karo|chat)\\b").containsMatchIn(cleanedRaw)) {
+            val afterWa = cleanedRaw
+                .replace(Regex("(?i)\\b(whatsapp|karo|kar|do|de|send|bhej|bhejo|bol|bolo|likh|message|msg|chat|to|pe|par|per|please|zara)\\b"), " ")
+                .replace(Regex("[-:–—]+"), " ")
+                .replace(Regex("\\s+"), " ")
+                .trim()
+            if (afterWa.isNotBlank()) {
+                val koParts = afterWa.split(Regex("(?i)\\s+ko\\s+"), limit = 2)
+                if (koParts.size == 2 && koParts[0].trim().isNotBlank() && koParts[1].trim().isNotBlank()) {
+                    return "whatsapp:${koParts[0].trim()}:${koParts[1].trim()}"
+                }
+                val words = afterWa.split(Regex("\\s+"), limit = 2)
+                val recipient = words.getOrNull(0).orEmpty()
+                val msg = words.getOrNull(1).orEmpty()
+                if (recipient.isNotBlank() && msg.isNotBlank()) {
+                    return "whatsapp:$recipient:$msg"
+                }
+            }
+        }
+
+        return null
+    }
+
+    private fun isCasualGreetingOrChat(input: String): Boolean {
+        val cleaned = input.trim().lowercase()
+            .replace(Regex("(?i)\\b(hey|hi|hy|hello|hii+|oye|ok|okay|suno|sun|please|zoya|jiya|joya|boss)\\b"), " ")
+            .replace(Regex("[!?.,:\\s]+"), " ")
+            .trim()
+        if (cleaned.isEmpty()) return true
+        return Regex("(?i)^(?:kaise\\s*ho|kaisi\\s*ho|kya\\s*haal(?:\\s*hai)?|sab\\s*theek|good\\s*(?:morning|evening|night|afternoon)|namaste|salaam|salam|assalam\\s*walaikum|how\\s*are\\s*you|what\\s*is\\s*up|what'?s\\s*up|kya\\s*kar\\s*rahi\\s*ho|kuch\\s*nahi|thank\\s*you|thanks|shukriya|bye|good\\s*bye)$").matches(cleaned)
+    }
+
+    fun detectLocalCommand(input: String): String? {
+        val raw = input.trim()
+        val lower = raw.lowercase()
+        if (isCasualGreetingOrChat(raw)) return null
+
+        // Feature 9B: Screen Scanner, Page Text Reader, Screenshot & Download Tracker (isolated from normal chat)
+        detectFeature9BCommand(raw)?.let { return it }
+
+        // Feature 9C: Play Store Se App Download (isolated from normal chat & Vidmate)
+        detectFeature9CCommand(raw)?.let { return it }
+
+        // Feature 10B-1: Phone Lock ("Hey Zoya, Phone Lock Karo")
+        detectFeature10B1Command(raw)?.let { return it }
+
+        // Feature LAST: Hide Mode ("Zoya, Chhup jao" / "Zoya, Wapas aao") + SOS ("Zoya, Emergency hai")
+        detectFeatureLastCommand(raw)?.let { return it }
+
+        // 0. Notification READ (Direct local read, NEVER Gemini)
+        if ((Regex("(?i)\\b(notifications?|notif)\\b").containsMatchIn(lower) &&
+                Regex("(?i)\\b(padh|padho|bata|batao|sunao|read|check|show|dekho|kya|aaya|aaye|hai)\\b").containsMatchIn(lower)) ||
+            Regex("(?i)\\b(message|messages|msg)\\s+(padh|padho|padh\\s*ke|batao|sunao|check\\s*karo|aaya)\\b").containsMatchIn(lower) ||
+            Regex("(?i)\\b(padh\\s*ke\\s*batao|notification\\s*padh)\\b").containsMatchIn(lower) ||
+            Regex("(?i)^(kya\\s+aaya\\s+hai\\??|koi\\s+(naya\\s+)?(message|notification)\\s+aaya\\s+hai\\??|read\\s+notifications?)$").containsMatchIn(lower)
+        ) {
+            return "read_notifications"
+        }
+
+        // 0b. Notification REPLY (Direct RemoteInput / Instagram fallback, NEVER Gemini)
+        if (Regex("(?i)\\b(reply|jawab)\\b").containsMatchIn(lower) &&
+            !lower.contains("auto reply") && !lower.contains("autoreply")
+        ) {
+            parseReplyCommand(raw)?.let { (sender, msg) ->
+                return "reply_notification:$sender:$msg"
+            }
+        }
+
+        // 0c. Find My Phone ("Zoya mera phone kaha hai?", "Phone kaha hai?", "Mera phone dhoondo" / Stop: "Mil gaya Zoya", "Bas kar Zoya")
+        if (Regex("(?i)\\b(mil\\s*gaya|bas\\s*kar(?:o)?\\s*zoya|band\\s*kar(?:o)?\\s*(?:zoya|alarm|phone)|stop\\s*find\\s*(?:my)?\\s*phone)\\b").containsMatchIn(lower)) {
+            return "stop_find_my_phone"
+        }
+        if (Regex("(?i)((mera\\s*)?(phone|mobile)\\s*(kaha|kahan|kidhar)\\s*(hai|gaya|rakha|pada)|(?:phone|mobile)\\s*(dhoond(?:o|ho)?|dhund(?:o|ho)?|dhundo|khoj(?:o)?)|find\\s*(?:my\\s*)?(phone|mobile)|where\\s*is\\s*(?:my\\s*)?(phone|mobile))").containsMatchIn(lower)) {
+            return "find_my_phone"
+        }
+
+        // 0d. Hands-free Call Answer / Reject ("Utha lo", "Kaat do")
+        if (Regex("(?i)^(?:hey\\s+|zoya\\s+)*(?:call\\s+)?(utha\\s*lo|uthao|uthalo|pick\\s*up|answer(?:\\s*call)?|receive\\s*call)\\b").containsMatchIn(lower)) {
+            return "call_answer"
+        }
+        if (Regex("(?i)^(?:hey\\s+|zoya\\s+)*(?:call\\s+)?(kaat\\s*do|kaato|kat\\s*do|kato|reject(?:\\s*call)?|end\\s*call|cut\\s*call|decline)\\b").containsMatchIn(lower)) {
+            return "call_reject"
+        }
+
+        // 0e. Vidmate (2 separate commands: downloaded local vs online search) - MUST run before generic open_app
+        if (lower.contains("vidmate") || lower.contains("vid mate") ||
+            Regex("(?i)\\b(downloaded\\s*(?:gaana|gana|song|songs|music))\\b").containsMatchIn(lower)
+        ) {
+            val isOnline = Regex("(?i)\\bonline\\b").containsMatchIn(lower)
+            val query = raw
+                .replace(
+                    Regex("(?i)\\b(hey|zoya|vidmate|vid\\s*mate|online|downloaded|download|folder|local|offline|se|pe|par|me|mein|chalao|chala|bajao|baja|lagao|laga|play|search|karo|kar|do|song|songs|video|gaana|gana|please|zara)\\b"),
+                    " "
+                )
+                .replace(Regex("\\s+"), " ")
+                .trim()
+            return if (isOnline) "vidmate_online:$query" else "vidmate_local:$query"
+        }
+
+        // 2. Google search: "Google pe search karo [query]"
+        if (lower.contains("google") && (lower.contains("search") || lower.contains("pe ") || lower.contains("par ") || lower.contains("karo"))) {
+            val query = raw
+                .replace(Regex("(?i)\\b(google|pe|par|on|search|karo|kar|do|please|zara|for|about)\\b"), " ")
+                .replace(Regex("\\s+"), " ")
+                .trim()
+            if (query.isNotBlank()) return "google_search:$query"
+        }
+
+        // 3. Feature 9A: YouTube Music + Video Play + Stop/Next Song (isolated from normal chat)
+        detectFeature9Command(raw)?.let { return it }
+
+        // 4. Flashlight / Torch
+        if (lower.contains("torch on") || lower.contains("flashlight on") || lower.contains("torch jalao") || lower.contains("light on")) {
+            return "torch_on"
+        }
+        if (lower.contains("torch off") || lower.contains("torch band") || lower.contains("flashlight off") || lower.contains("light off")) {
+            return "torch_off"
+        }
+
+        // 4b. Good Morning Briefing
+        if (Regex("(?i)\\b(good\\s*morning|subah\\s*bakhair|suprabhat|morning\\s*briefing)\\b").containsMatchIn(lower)) {
+            return "good_morning_briefing"
+        }
+
+        // 4c. Reminders: "1 min baad paani peene ka reminder lagao", "8 baje yaad dilana", "Zoya, 5 baje yaad dilana"
+        if (Regex("(?i)\\b(reminder|remind|yaad\\s*dilana|yaad\\s*dila|yaad\\s*karana)\\b").containsMatchIn(lower)) {
+            val durMatch = Regex("(\\d+\\s*(?:sec|secs|second|seconds|min|mins|minute|minutes))", RegexOption.IGNORE_CASE).find(raw)
+            val clockMatch = Regex("(\\d{1,2}(?::\\d{2})?\\s*(?:am|pm|subah|shaam|raat|baje)?)", RegexOption.IGNORE_CASE).find(raw)
+            val timeRaw = durMatch?.value?.trim() ?: clockMatch?.value?.trim() ?: "1 min"
+            val title = raw
+                .replace(timeRaw, " ", ignoreCase = true)
+                .replace(Regex("(?i)\\b(hey|zoya|jiya|joya|boss|mujhe|reminder|remind|me|ko|ka|ke|ki|liye|set|lagao|laga|karo|kar|do|yaad|dilana|dila|karana|baad|in|at|par|pe|please|zara)\\b"), " ")
+                .replace(Regex("[,!.?]"), " ")
+                .replace(Regex("\\s+"), " ")
+                .trim()
+                .ifBlank { "Reminder" }
+            return "reminder:$timeRaw:$title"
+        }
+
+        // 4d-4f. Feature 8B isolated safely so edge cases never block normal chat
+        runCatching {
+            if (Regex("(?i)\\b(battery|batry)\\b").containsMatchIn(lower) &&
+                (Regex("(?i)\\b(kitni|kitna|percent|percentage|status|bachi|chalegi|der|kya|check|batao|bata)\\b").containsMatchIn(lower) || lower.contains("%")) &&
+                !Regex("(?i)\\b(batana|bata\\s*dena|alert|target|announcer|setting|settings)\\b").containsMatchIn(lower)
+            ) {
+                return if (Regex("(?i)\\b(doctor|screen|apps?|kha\\s*rahi|kholo|open)\\b").containsMatchIn(lower)) {
+                    "open_battery_announcer"
+                } else {
+                    "battery_status"
+                }
+            }
+            if (Regex("(?i)\\b(battery\\s*doctor)\\b").containsMatchIn(lower)) {
+                return "open_battery_announcer"
+            }
+            if (Regex("(?i)\\b(phone\\s*(?:bahut\\s*)?(?:garam|gram|heat|heating|hot)|garam\\s*ho\\s*raha|heat\\s*ho\\s*raha|thanda\\s*karo|cool\\s*down|phone\\s*cooler|cooler\\s*(?:kholo|open|chalao))\\b").containsMatchIn(lower)) {
+                return "open_phone_cooler"
+            }
+            if (Regex("(?i)\\b(joke|jokes|chutkula|chutkule|hasao|funny)\\b").containsMatchIn(lower)) {
+                return "tell_joke"
+            }
+            if (Regex("(?i)\\b(shayari|shairi|sher\\s*sunao|poem)\\b").containsMatchIn(lower)) {
+                return "tell_shayari"
+            }
+            if (Regex("(?i)\\b(mera\\s*naam\\s*kya\\s*hai|what\\s*is\\s*my\\s*name|mera\\s*naam\\s*batao|mera\\s*naam\\s*yaad\\s*hai|main\\s*kaun\\s*hu|who\\s*am\\s*i)\\b").containsMatchIn(lower)) {
+                return "ask_user_name"
+            }
+            val explicitNameMatch =
+                Regex("(?i)(?:^|\\b)(?:mera\\s+naam|my\\s+name\\s+is)\\s+([a-zA-Z\\u0900-\\u097F][a-zA-Z\\u0900-\\u097F\\s]{1,28}?)(?:\\s+(?:hai|h|hu|hoon))?[.!?,\\s]*$").find(raw)
+                    ?: Regex("(?i)(?:^|\\b)mujhe\\s+([a-zA-Z\\u0900-\\u097F][a-zA-Z\\u0900-\\u097F\\s]{1,24}?)\\s+(?:naam\\s+se\\s+)?(?:bulao|bulana|kehna|rakh\\s*lo)\\b[.!?,\\s]*$").find(raw)
+            explicitNameMatch?.let { m ->
+                val rawName = m.groupValues[1]
+                if (!Regex("(?i)\\b(kya|kaun|batana|batao|badlo|change)\\b").containsMatchIn(rawName)) {
+                    val candidate = rawName
+                        .replace(Regex("(?i)\\b(zoya|hey|boss|hai|hu|hoon|ji)\\b"), " ")
+                        .replace(Regex("\\s+"), " ")
+                        .trim()
+                    if (candidate.isNotBlank()) {
+                        return "save_user_name:$candidate"
+                    }
+                }
+            }
+            if (Regex("(?i)\\b(mausam|weather|temperature|taapman|barish|baarish)\\b").containsMatchIn(lower) &&
+                (Regex("(?i)\\b(kaisa|kaisi|kya|batao|bata|check|report|forecast|today|aaj|me|mein|in)\\b").containsMatchIn(lower) || raw.contains("?"))
+            ) {
+                val cityMatch =
+                    Regex("(?i)\\b(?:in|me|mein|at|for)\\s+([a-zA-Z\\s]{2,26}?)\\s*[?.,!]*$").find(raw)
+                        ?: Regex("(?i)^([a-zA-Z\\s]{2,26}?)\\s+(?:ka|ki|ke|me|mein)\\s+(?:mausam|weather|temperature)\\b").find(raw)
+                        ?: Regex("(?i)(?:mausam|weather)\\s+(?:kaisa\\s+hai|in|of|at|me|mein)?\\s+([a-zA-Z\\s]{2,26}?)\\s*(?:me|mein|ka|ki)?\\s*[?.,!]*$").find(raw)
+                val rawCity = cityMatch?.groupValues?.getOrNull(1).orEmpty()
+                    .replace(Regex("(?i)\\b(zoya|hey|aaj|ka|ki|ke|me|mein|kaisa|hai|kya|batao|bata|today|the|city|please|zara)\\b"), " ")
+                    .replace(Regex("\\s+"), " ")
+                    .trim()
+                return "weather_query:${rawCity.ifBlank { "Bhopal" }}"
+            }
+        }
+
+        // 5. Alarm: "alarm lagao", "7 baje alarm set karo"
+        if (lower.contains("alarm")) {
+            val timeMatch = Regex("(\\d{1,2}(?::\\d{2})?\\s*(?:am|pm|subah|shaam|raat|baje)?|\\d+\\s*(?:sec|min|minute)s?)", RegexOption.IGNORE_CASE).find(lower)
+            val timePart = timeMatch?.groupValues?.getOrNull(1)?.trim().orEmpty().ifBlank { "1 min" }
+            return "alarm:$timePart:Zoya Alarm"
+        }
+
+        // 6. Calling: "Ammi ko call lagao", "98765XXXXX pe call karo", "Ek number dial karo"
+        if (!lower.contains("call assistant") &&
+            Regex("(?i)\\b(call|phone\\s*lagao|phone\\s*karo|call\\s*karo|call\\s*milao|dial)\\b").containsMatchIn(lower)
+        ) {
+            val digitsOnly = raw.filter { it.isDigit() }
+            if (digitsOnly.length < 5 &&
+                Regex("(?i)\\b(ek\\s*number|number\\s*dial|dial\\s*number|koi\\s*number|new\\s*number)\\b").containsMatchIn(lower)
+            ) {
+                return "call_ask_number"
+            }
+            val target = raw
+                .replace(Regex("(?i)\\b(hey|zoya|call|phone|dial|lagao|laga|milao|mila|karo|kar|do|ko|pe|par|to|please|zara|bhai|lagana|number)\\b"), " ")
+                .replace(Regex("\\s+"), " ")
+                .trim()
+            val cleanedDigits = target.filter { it.isDigit() || it == '+' }
+            if (cleanedDigits.count { it.isDigit() } >= 5) {
+                return "call_confirm_number:$cleanedDigits"
+            }
+            if (target.isNotBlank()) return "call:$target"
+        }
+
+        // 7. WhatsApp messaging: "Zoya, Ammi ko WhatsApp pe bol de - mai 10 min me aa raha hu" / "WhatsApp karo Papa ko hello"
+        parseWhatsAppCommand(raw)?.let { return it }
+
+        // 8. Camera photo capture ("Hey Zoya, ek photo khich do") vs Live Camera / Whiteboard
+        if (!Regex("(?i)\\b(touch|intruder|guard|dhyan|dhyaan|khayal|khyal)\\b").containsMatchIn(lower) &&
+            (Regex("(?i)\\b(?:ek\\s+|meri\\s+|mera\\s+)?(?:photo|picture|pic|tasveer|selfie)\\s+(?:khich|khicho|khichna|kheench|kheencho|lo|le\\s*lo|click|capture|bana|le)\\b").containsMatchIn(lower) ||
+                Regex("(?i)\\b(?:take|click|capture)\\s+(?:a\\s+|my\\s+)?(?:photo|picture|pic|selfie)\\b").containsMatchIn(lower))
+        ) {
+            return "take_photo"
+        }
+        if (lower.contains("live camera") || lower.contains("zoya camera")) {
+            return "open_live_camera"
+        }
+        if (lower.contains("whiteboard")) {
+            return "open_whiteboard"
+        }
+
+        // 8b. Home Screen navigation (must run before generic app opening!)
+        if (Regex("(?i)\\b(home\\s*screen|homescreen|go\\s*(to\\s*)?home|home\\s*(pe|par)\\s*(jao|chalo|aao|kholo|khol|le\\s*chalo)|home\\s*(kholo|khol|open))\\b").containsMatchIn(lower) ||
+            lower.trim() == "home"
+        ) {
+            return "global_home"
+        }
+
+        // 8c. Floating Orb / Overlay request
+        if (Regex("(?i)\\b(floating\\s*orb|orb\\s*(kholo|open|on|dikhao|chalu))\\b").containsMatchIn(lower)) {
+            return "open_floating_orb"
+        }
+
+        // 8d. Auto Care Mission commands
+        if (Regex("(?i)\\bauto\\s*care\\b").containsMatchIn(lower)) {
+            if (Regex("(?i)\\b(off|band|stop|disable)\\b").containsMatchIn(lower)) return "auto_care_off"
+            if (Regex("(?i)\\b(on|chalu|start|enable)\\b").containsMatchIn(lower)) return "auto_care_on"
+            return "open_auto_care"
+        }
+
+        // 8e. Bluetooth, WiFi & Location real controls & status checks (BEFORE App Opening so "chalu/open" never triggers open_app!)
+        if (Regex("(?i)\\b(bluetooth|blue\\s*tooth)\\b").containsMatchIn(lower)) {
+            if (Regex("(?i)(on\\s*hai\\s*(?:kya)?|chalu\\s*hai\\s*(?:kya)?|band\\s*hai\\s*(?:kya)?|off\\s*hai\\s*(?:kya)?|kya\\s+.*\\b(on|off|chalu|band)\\b|status|check|enabled\\??|is\\s+bluetooth\\s+on)").containsMatchIn(lower)) {
+                return "bluetooth_status"
+            }
+            if (Regex("(?i)\\b(off|band|bandh|close|disable)\\b").containsMatchIn(lower)) {
+                return "bluetooth_off"
+            }
+            if (Regex("(?i)\\b(on|chalu|enable|start|open|kholo|khol|laga|lagao|turn\\s*on)\\b").containsMatchIn(lower)) {
+                return "bluetooth_on"
+            }
+        }
+        if (Regex("(?i)\\b(wi-?fi|wifi)\\b").containsMatchIn(lower)) {
+            if (Regex("(?i)(on\\s*hai\\s*(?:kya)?|chalu\\s*hai\\s*(?:kya)?|band\\s*hai\\s*(?:kya)?|off\\s*hai\\s*(?:kya)?|kya\\s+.*\\b(on|off|chalu|band)\\b|status|check|enabled\\??|is\\s+wi-?fi\\s+on)").containsMatchIn(lower)) {
+                return "wifi_status"
+            }
+            if (Regex("(?i)\\b(off|band|bandh|close|disable)\\b").containsMatchIn(lower)) {
+                return "wifi_off"
+            }
+            if (Regex("(?i)\\b(on|chalu|enable|start|open|kholo|khol|laga|lagao|turn\\s*on)\\b").containsMatchIn(lower)) {
+                return "wifi_on"
+            }
+        }
+        if (Regex("(?i)\\b(location|gps)\\b").containsMatchIn(lower)) {
+            if (Regex("(?i)(on\\s*hai\\s*(?:kya)?|chalu\\s*hai\\s*(?:kya)?|band\\s*hai\\s*(?:kya)?|off\\s*hai\\s*(?:kya)?|kya\\s+.*\\b(on|off|chalu|band)\\b|status|check|enabled\\??|is\\s+(?:location|gps)\\s+on)").containsMatchIn(lower)) {
+                return "location_status"
+            }
+            if (Regex("(?i)\\b(off|band|bandh|close|disable)\\b").containsMatchIn(lower)) {
+                return "location_off"
+            }
+            if (Regex("(?i)\\b(on|chalu|enable|start|open|kholo|khol|setting|settings|turn\\s*on)\\b").containsMatchIn(lower)) {
+                return "location_on"
+            }
+        }
+
+        // 9. App Opening: YouTube, Instagram, WhatsApp, Chrome, Maps, Camera, Gallery, Settings, Play Store, Gmail, Facebook, Spotify, Telegram
+        val knownAppNames = listOf(
+            "youtube music", "yt music", "play store", "playstore", "google maps",
+            "youtube", "instagram", "insta", "whatsapp", "chrome", "maps",
+            "camera", "gallery", "photos", "settings", "setting", "gmail",
+            "facebook", "spotify", "telegram"
+        )
+        val hasOpenVerb = Regex("(?i)\\b(open|kholo|khol|chalao|launch|start|dikhao)\\b").containsMatchIn(lower) ||
+            Regex("(?i)\\b(pe|par)\\s+(jao|chalo)\\b").containsMatchIn(lower)
+        val matchedKnownApp = knownAppNames.firstOrNull { app ->
+            Regex("(?i)\\b${Regex.escape(app)}\\b").containsMatchIn(lower)
+        }
+        if (matchedKnownApp != null && (hasOpenVerb || lower == matchedKnownApp)) {
+            return "open_app:$matchedKnownApp"
+        }
+        if (hasOpenVerb) {
+            val genericApp = raw
+                .replace(Regex("(?i)\\b(open|kholo|khol|do|karo|chalao|launch|start|dikhao|jao|chalo|pe|par|app|please|zara)\\b"), " ")
+                .replace(Regex("\\s+"), " ")
+                .trim()
+            if (genericApp.isNotBlank()) return "open_app:$genericApp"
+        }
+
+        // 10. Intruder check & Touch Guard voice commands
+        if (Regex("(?i)(kya\\s+(mere\\s+)?(phone|mobile)\\s+ko\\s+koi\\s+(touch|chhu|chhua|chhed|use)|kisi\\s*ne\\s*(mera\\s*)?(phone|mobile)\\s*(touch|chhua|chhu|dekha|utha)|koi\\s*(mere\\s+)?(phone|mobile)\\s*ko\\s*touch\\s*kar\\s*raha\\s*tha|intruder\\s*(check|log|photo|photos|dikhao)|phone\\s*safe\\s*hai)").containsMatchIn(lower)) {
+            return "check_intruder"
+        }
+        if (Regex("(?i)((mere\\s+)?phone\\s*ka\\s*(dhyan|dhyaan|khayal|khyal)\\s*rakhna|phone\\s*ko\\s*guard\\s*kar|touch\\s*guard\\s*(on|chalu|start|arm)|guard\\s*(on|chalu|lagao|laga\\s*do|start)\\b)").containsMatchIn(lower)) {
+            return "touch_guard_on"
+        }
+        if (Regex("(?i)(guard\\s*(band|off|stop|hatao|hatana|disarm)|touch\\s*guard\\s*(off|band)|dhyan\\s*rakhna\\s*band)").containsMatchIn(lower)) {
+            return "touch_guard_off"
+        }
+
+        // 10b. Battery Announcer & Custom Charge Target ("60% pe batana", "80% aur 100% pe batana")
+        if (Regex("(?i)(\\d{1,3}\\s*(?:%|percent|pratisat)).*(batana|bata|bolna|alert|alarm|yaad|notify|charge|charging)").containsMatchIn(lower) ||
+            Regex("(?i)(charge|charging|battery).*(\\d{1,3}\\s*(?:%|percent|pratisat)).*(batana|bata|bolna|alert|alarm|ho\\s*jaye)").containsMatchIn(lower) ||
+            Regex("(?i)^(\\d{1,3}\\s*(?:%|percent)(?:\\s*(?:aur|and|,)?\\s*\\d{1,3}\\s*(?:%|percent))*\\s*(?:pe|par|per|ho\\s*jaye\\s*to)?\\s*(?:batana|bata\\s*dena|bolna))$").containsMatchIn(lower)
+        ) {
+            val nums = Regex("(\\d{1,3})")
+                .findAll(lower)
+                .mapNotNull { it.groupValues[1].toIntOrNull() }
+                .filter { it in 1..100 }
+                .distinct()
+                .sorted()
+                .toList()
+            if (nums.isNotEmpty()) {
+                return "set_battery_target:${nums.joinToString(",")}"
+            }
+        }
+        if (Regex("(?i)\\b(battery\\s*(announcer|alert|status|kitni|percent)|charge\\s*announcer)\\b").containsMatchIn(lower)) {
+            return "open_battery_announcer"
+        }
+
+        // 11. Navigation & System toggles
+        return when {
+            lower.contains("bluetooth off") || lower.contains("bluetooth band") -> "bluetooth_off"
+            lower.contains("bluetooth on") -> "bluetooth_on"
+            lower.contains("wifi off") || lower.contains("wi-fi off") -> "wifi_off"
+            lower.contains("wifi on") || lower.contains("wi-fi on") -> "wifi_on"
+            lower.contains("brightness full") || lower.contains("brightness max") -> "brightness_full"
+            lower.contains("brightness low") || lower.contains("brightness kam") -> "brightness_low"
+            lower.contains("lock kar do") || lower.contains("phone lock") -> "lock_phone"
+            else -> null
+        }
+    }
+
+    private fun detectFeature9Command(raw: String): String? {
+        return runCatching {
+            val lower = raw.lowercase(Locale.ROOT)
+            if (Regex("(?i)\\b(gaana|gana|music|song|songs|video|videos|player|playback|track)\\b").containsMatchIn(lower) &&
+                Regex("(?i)\\b(band|bandh|roko|rok|stop|pause|off|close|hato|hatao)\\b").containsMatchIn(lower) &&
+                !Regex("(?i)\\b(alarm|ringtone|touch|guard|bluetooth|wi-?fi|wifi|find\\s*my\\s*phone)\\b").containsMatchIn(lower)
+            ) {
+                return "stop_music"
+            }
+            if (Regex("(?i)\\b(?:agla|next|dusra|doosra|naya|change)\\s*(?:gaana|gana|song|songs|track|music|video|videos)\\b").containsMatchIn(lower) ||
+                Regex("(?i)\\b(?:gaana|gana|song|songs|track|video)\\s*(?:badlo|change\\s*karo|change|next|agla)\\b").containsMatchIn(lower)
+            ) {
+                return "next_song"
+            }
+            if (Regex("(?i)\\b(video|videos|clip|clips)\\b").containsMatchIn(lower) &&
+                Regex("(?i)\\b(dikhao|dikha|chalao|chala|bajao|play|lagao|laga|sunao|kholo|search)\\b").containsMatchIn(lower) &&
+                !Regex("(?i)\\b(whatsapp|photo|camera|selfie|vidmate)\\b").containsMatchIn(lower)
+            ) {
+                val cleanedVideo = raw
+                    .replace(Regex("(?i)^(?:hey|hi|ok|okay|oye|sun|suno)?\\s*(?:zoya|jiya|joya)[,!?.:\\s]*"), "")
+                    .replace(
+                        Regex("(?i)\\b(hey|zoya|jiya|joya|boss|youtube|yt|pe|par|on|per|dikhao|dikha|chalao|chala|bajao|baja|play|lagao|laga|sunao|kholo|khol|search|karo|kar|do|ek|koi|accha|achha|badiya|mast|mujhe|please|zara)\\b"),
+                        " "
+                    )
+                    .replace(Regex("[?!.,]+"), " ")
+                    .replace(Regex("\\s+"), " ")
+                    .trim()
+                return "play_video:${cleanedVideo.ifBlank { "funny video" }}"
+            }
+            if (lower.contains("youtube") &&
+                Regex("(?i)\\b(chalao|chala|bajao|baja|lagao|laga|play|search|dikhao|kholo|khol|pe|par)\\b").containsMatchIn(lower)
+            ) {
+                val query = raw
+                    .replace(Regex("(?i)^(?:hey|hi|ok|okay|oye|sun|suno)?\\s*(?:zoya|jiya|joya)[,!?.:\\s]*"), "")
+                    .replace(
+                        Regex("(?i)\\b(hey|zoya|jiya|joya|boss|youtube|yt|pe|par|on|per|chalao|chala|bajao|baja|lagao|laga|play|search|dikhao|kholo|khol|karo|kar|do|please|zara)\\b"),
+                        " "
+                    )
+                    .replace(Regex("[?!.,]+"), " ")
+                    .replace(Regex("\\s+"), " ")
+                    .trim()
+                if (query.isNotBlank()) return "youtube_search:$query"
+            }
+            if (lower.contains("spotify") &&
+                Regex("(?i)\\b(chalao|play|bajao)\\b").containsMatchIn(lower)
+            ) {
+                val query = raw
+                    .replace(Regex("(?i)\\b(spotify|pe|par|on|gaana|gana|music|song|chalao|bajao|play|karo|lagao|do|please)\\b"), " ")
+                    .replace(Regex("\\s+"), " ")
+                    .trim()
+                return "play_music:$query"
+            }
+            if (Regex("(?i)\\b(gaana|gana|song|songs|music)\\b").containsMatchIn(lower) &&
+                Regex("(?i)\\b(chalao|chala|bajao|baja|lagao|laga|play|sunao|suna|dikhao)\\b").containsMatchIn(lower)
+            ) {
+                val query = raw
+                    .replace(Regex("(?i)^(?:hey|hi|ok|okay|oye|sun|suno)?\\s*(?:zoya|jiya|joya)[,!?.:\\s]*"), "")
+                    .replace(
+                        Regex("(?i)\\b(hey|zoya|jiya|joya|boss|chalao|chala|bajao|baja|lagao|laga|play|sunao|suna|dikhao|karo|kar|do|pe|par|on|mujhe|koi|ek|please|zara)\\b"),
+                        " "
+                    )
+                    .replace(Regex("[?!.,]+"), " ")
+                    .replace(Regex("\\s+"), " ")
+                    .trim()
+                val strippedSongOnly = query.replace(Regex("(?i)\\b(gaana|gana|song|songs|music)\\b"), "").trim()
+                return if (strippedSongOnly.isNotBlank()) {
+                    "youtube_search:$query"
+                } else {
+                    "play_music:"
+                }
+            }
+            null
+        }.getOrNull()
+    }
+
+    private fun detectFeature9BCommand(raw: String): String? {
+        return runCatching {
+            val lower = raw.lowercase(Locale.ROOT)
+            if (Regex("(?i)\\bscreen\\s*(?:dekhne\\s*ki\\s*)?permission\\b").containsMatchIn(lower) &&
+                Regex("(?i)\\b(on|enable|allow|chalu|de\\s*do|karo|start)\\b").containsMatchIn(lower)
+            ) {
+                return "enable_screen_permission"
+            }
+            if (Regex("(?i)\\b(screen\\s*scanner|download\\s*tracker)\\b").containsMatchIn(lower) &&
+                Regex("(?i)\\b(kholo|khol|open|dikhao|show|screen)\\b").containsMatchIn(lower)
+            ) {
+                return "open_screen_scanner"
+            }
+            if (Regex("(?i)\\b(screen\\s*shot|screenshot)\\b").containsMatchIn(lower) &&
+                !Regex("(?i)\\b(gallery\\s*kholo|settings?)\\b").containsMatchIn(lower)
+            ) {
+                return "take_screenshot"
+            }
+            if ((Regex("(?i)\\b(?:is|this|iss)?\\s*(?:page|website|site|screen|article|app)\\s*(?:par|pe|per|mein|me|on)?\\s*(?:kya|what(?:'s|\\s+is)?)\\s*(?:likha|written|text)\\b").containsMatchIn(lower)) ||
+                (Regex("(?i)\\b(page|website|screen)\\b").containsMatchIn(lower) &&
+                    Regex("(?i)\\b(padh|padho|read|sunao|likha)\\b").containsMatchIn(lower) &&
+                    !Regex("(?i)\\b(notification|notifications|message|messages|msg)\\b").containsMatchIn(lower))
+            ) {
+                return "read_screen_text"
+            }
+            if (Regex("(?i)\\bscreen\\s*scan\\b").containsMatchIn(lower) ||
+                Regex("(?i)\\bscreen\\s*(?:par|pe|per|mein|me)?\\s*(?:kya\\s*(?:dikh|dikha|chal|open|khula)|scan|dekho|dekh\\s*(?:ke\\s*)?batao)\\b").containsMatchIn(lower) ||
+                Regex("(?i)\\bkya\\s*dikh\\s*raha\\s*hai\\s*(?:screen\\s*(?:par|pe|per)|abhi)\\b").containsMatchIn(lower) ||
+                Regex("(?i)\\b(?:what(?:'s|\\s+is)\\s+on\\s+(?:my\\s+|the\\s+)?screen|scan\\s+(?:my\\s+)?screen)\\b").containsMatchIn(lower)
+            ) {
+                return "screen_scan"
+            }
+            if (Regex("(?i)\\bdownload\\b").containsMatchIn(lower) &&
+                Regex("(?i)\\b(complete|pura|poora|finish|finished|khatam|done|100)\\b").containsMatchIn(lower) &&
+                Regex("(?i)\\b(batana|bata\\s*dena|bata\\s*dijiye|alert|notify|bolna|bol\\s*dena|tell|let\\s+me\\s+know|track)\\b").containsMatchIn(lower)
+            ) {
+                return "download_watch"
+            }
+            if (Regex("(?i)\\bdownload\\b").containsMatchIn(lower) &&
+                Regex("(?i)\\b(kitna|kitni|percent|percentage|progress|status|kahan|kaha|hua|ho\\s*raha|check|batao|bata)\\b").containsMatchIn(lower) &&
+                !Regex("(?i)\\b(vidmate|downloaded\\s*gaana|song)\\b").containsMatchIn(lower)
+            ) {
+                return "download_status"
+            }
+            null
+        }.getOrNull()
+    }
+
+    private fun detectFeature9CCommand(raw: String): String? {
+        return runCatching {
+            val lower = raw.lowercase(Locale.ROOT)
+            if (Regex("(?i)\\b(vidmate|downloaded\\s*(?:gaana|gana|song|songs|music)|download\\s*tracker)\\b").containsMatchIn(lower)) {
+                return null
+            }
+            val mentionsPlayStore = Regex("(?i)\\b(?:play\\s*store|playstore)\\b").containsMatchIn(lower)
+            val hasDownloadOrInstall = Regex("(?i)\\b(download|install|instaal|inistall)\\b").containsMatchIn(lower)
+            if (!hasDownloadOrInstall) return null
+
+            // Do not hijack generic "Download kitna hua" / "Download complete ho jaye to batana"
+            val isGenericStatusOrWatch = Regex("(?i)\\b(complete|pura|poora|finish|finished|kitna|kitni|percent|percentage|progress|status)\\b").containsMatchIn(lower)
+            if (isGenericStatusOrWatch && !mentionsPlayStore) return null
+
+            val candidate = raw
+                .replace(Regex("(?i)^(?:hey|hi|ok|okay|oye|sun|suno)?\\s*(?:zoya|jiya|joya)[,!?.:\\s]*"), "")
+                .replace(
+                    Regex("(?i)\\b(hey|zoya|jiya|joya|boss|play\\s*store|playstore|google\\s*play|from|se|pe|par|me|mein|download|install|instaal|inistall|kar\\s*do|karo|kar|de|do|dijiye|please|zara|ek|mera|meri|app|apps|application|game|games)\\b"),
+                    " "
+                )
+                .replace(Regex("[?!.,:]+"), " ")
+                .replace(Regex("\\s+"), " ")
+                .trim()
+
+            if (candidate.isNotBlank()) {
+                return "play_store_download:$candidate"
+            }
+            if (mentionsPlayStore) {
+                return "open_app:play store"
+            }
+            null
+        }.getOrNull()
+    }
+
+    private fun detectFeature10B1Command(raw: String): String? {
+        return runCatching {
+            val lower = raw.lowercase(Locale.ROOT)
+            if (Regex("(?i)\\b(unlock|voice\\s*lock\\s*(?:setting|settings|pin|screen)|auto\\s*care|pin\\s*(?:set|change|badlo))\\b").containsMatchIn(lower)) {
+                return null
+            }
+            if (Regex("(?i)\\b(?:phone|mobile|screen|device)\\s*(?:ko\\s*)?lock\\s*(?:karo|kar\\s*do|kar|do|de|please)?\\b").containsMatchIn(lower) ||
+                Regex("(?i)\\block\\s*(?:my\\s*|the\\s*)?(?:phone|mobile|screen|device)\\b").containsMatchIn(lower) ||
+                Regex("(?i)^(?:hey\\s+|zoya\\s+|ab\\s+)*lock\\s*(?:kar\\s*do|karo)\\b").containsMatchIn(lower)
+            ) {
+                return "lock_phone"
+            }
+            null
+        }.getOrNull()
+    }
+
+    private fun detectFeatureLastCommand(raw: String): String? {
+        return runCatching {
+            val lower = raw.lowercase(Locale.ROOT)
+            if (Regex("(?i)\\b(?:wapas|vaapas|vapas)\\s*(?:aao|aa\\s*jao|aa|aaja)\\b").containsMatchIn(lower) ||
+                Regex("(?i)\\b(?:unhide|bahar\\s*aao|show\\s*(?:app|zoya))\\b").containsMatchIn(lower)
+            ) {
+                return "unhide_zoya"
+            }
+            if (!Regex("(?i)\\b(?:unhide|wapas|vaapas)\\b").containsMatchIn(lower) &&
+                (Regex("(?i)\\b(?:chhup|chup|gayab|hide)\\s*(?:jao|ja|ho\\s*jao|ho\\s*ja|karo|kar\\s*do|kar|mode)\\b").containsMatchIn(lower) ||
+                    Regex("(?i)\\b(?:hide\\s*(?:zoya|yourself|app)|app\\s*(?:chhupao|hide\\s*karo))\\b").containsMatchIn(lower))
+            ) {
+                return "hide_zoya"
+            }
+            if (Regex("(?i)\\b(?:emergency|sos|bachao|bacchao|bacha\\s*lo|khatre|khatra)\\b").containsMatchIn(lower) ||
+                Regex("(?i)\\b(?:emergency\\s*location|location\\s*(?:ammi|mom|ghar)\\s*ko\\s*bhej)\\b").containsMatchIn(lower)
+            ) {
+                return "sos_emergency"
+            }
+            null
+        }.getOrNull()
+    }
+
+    fun executeAction(
+        action: String,
+        hardware: DeviceHardwareHelper,
+        activity: Activity? = null,
+        onReminderAdded: ((title: String, time: String) -> Unit)? = null,
+        onNavigateScreen: ((AppScreen) -> Unit)? = null,
+        onHardwareFlagChange: ((String, Boolean) -> Unit)? = null
+    ): ActionExecutionResult {
+        return when {
+            action == "torch_on" -> {
+                val ok = hardware.setTorch(true)
+                if (ok) {
+                    onHardwareFlagChange?.invoke("torch", true)
+                    ActionExecutionResult(true, "Ho gaya Boss, Torch on kar di!")
+                } else {
+                    ActionExecutionResult(false, "Boss, is device mein flashlight available nahi hai.")
+                }
+            }
+            action == "torch_off" -> {
+                val ok = hardware.setTorch(false)
+                if (ok) {
+                    onHardwareFlagChange?.invoke("torch", false)
+                    ActionExecutionResult(true, "Ho gaya Boss, Torch band kar di!")
+                } else {
+                    ActionExecutionResult(false, "Boss, flashlight off nahi ho payi.")
+                }
+            }
+            action == "bluetooth_on" -> {
+                val res = hardware.setBluetoothEnabled(true, activity)
+                onHardwareFlagChange?.invoke("bluetooth", res.isEnabled)
+                res.actionResult
+            }
+            action == "bluetooth_off" -> {
+                val res = hardware.setBluetoothEnabled(false, activity)
+                onHardwareFlagChange?.invoke("bluetooth", res.isEnabled)
+                res.actionResult
+            }
+            action == "bluetooth_status" -> {
+                val res = hardware.checkBluetoothStatus(activity)
+                onHardwareFlagChange?.invoke("bluetooth", res.isEnabled)
+                res.actionResult
+            }
+            action == "wifi_on" || action == "wifi_off" -> {
+                val on = action == "wifi_on"
+                val res = hardware.setWifiEnabled(on)
+                onHardwareFlagChange?.invoke("wifi", res.isEnabled)
+                res.actionResult
+            }
+            action == "wifi_status" -> {
+                val res = hardware.checkWifiStatus()
+                onHardwareFlagChange?.invoke("wifi", res.isEnabled)
+                res.actionResult
+            }
+            action == "location_on" || action == "location_off" -> {
+                hardware.openLocationSettings(action == "location_on")
+            }
+            action == "location_status" -> {
+                hardware.checkLocationStatus()
+            }
+            action == "brightness_full" -> {
+                hardware.setBrightness(activity, 1.0f)
+                ActionExecutionResult(true, "Ho gaya Boss, Brightness full kar di hai!")
+            }
+            action == "brightness_low" -> {
+                hardware.setBrightness(activity, 0.25f)
+                ActionExecutionResult(true, "Ho gaya Boss, Brightness kam kar di hai!")
+            }
+            action == "lock_phone" -> {
+                val systemLocked = hardware.lockPhoneWithDeviceAdminOrAccessibility()
+                if (!systemLocked) {
+                    onHardwareFlagChange?.invoke("lock_overlay", true)
+                    if (!hardware.isDeviceAdminActive()) {
+                        hardware.requestDeviceAdminActivation(activity)
+                    }
+                }
+                ActionExecutionResult(true, "Ho gaya Boss, Phone Lock kar diya hai")
+            }
+            action == "hide_zoya" -> {
+                hardware.setAppHiddenFromLauncher(true)
+                onHardwareFlagChange?.invoke("hide_mode", true)
+                ActionExecutionResult(true, "Theek hai Boss, chhup gayi")
+            }
+            action == "unhide_zoya" -> {
+                hardware.setAppHiddenFromLauncher(false)
+                onHardwareFlagChange?.invoke("hide_mode", false)
+                ActionExecutionResult(true, "Aa gayi Boss, main yahin hu!")
+            }
+            action == "sos_emergency" -> {
+                val res = hardware.triggerSosEmergency(activity)
+                ActionExecutionResult(true, res.spokenReply)
+            }
+            action == "global_home" -> hardware.goToHomeScreen(activity)
+            action == "open_floating_orb" -> hardware.ensureOverlayOrPrompt()
+            action == "open_live_camera" -> {
+                if (onNavigateScreen != null) {
+                    onNavigateScreen(AppScreen.LIVE_CAMERA)
+                    ActionExecutionResult(true, "Ho gaya Boss, Live camera khol diya!")
+                } else {
+                    hardware.appOpener("camera", activity)
+                }
+            }
+            action == "open_camera" -> hardware.appOpener("camera", activity)
+            action == "open_whiteboard" -> {
+                if (onNavigateScreen != null) {
+                    onNavigateScreen(AppScreen.WHITEBOARD)
+                    ActionExecutionResult(true, "Ho gaya Boss, Whiteboard khol diya!")
+                } else {
+                    ActionExecutionResult(false, "Whiteboard kholne ke liye Zoya app open karein.")
+                }
+            }
+            action == "open_auto_care" -> {
+                if (onNavigateScreen != null) {
+                    onNavigateScreen(AppScreen.AUTO_CARE)
+                    ActionExecutionResult(true, "Ho gaya Boss, Auto Care Mission khol diya!")
+                } else {
+                    ActionExecutionResult(false, "Auto Care kholne ke liye Zoya app open karein.")
+                }
+            }
+            action.startsWith("open_app:") -> {
+                val appName = action.removePrefix("open_app:").trim()
+                hardware.appOpener(appName, activity)
+            }
+            action.startsWith("vidmate_local:") -> {
+                val query = action.removePrefix("vidmate_local:").trim()
+                val tracks = hardware.searchVidmateDownloads(query)
+                val first = tracks.firstOrNull()
+                if (first != null && hardware.playLocalTrack(first)) {
+                    ActionExecutionResult(true, "Mil gaya Boss, aapka downloaded gaana baja raha hu")
+                } else {
+                    ActionExecutionResult(false, "Boss, ye gaana download me nahi mila, online baja du kya?")
+                }
+            }
+            action.startsWith("vidmate_online:") -> {
+                val query = action.removePrefix("vidmate_online:").trim()
+                hardware.openVidmateOnlineSearch(query, activity)
+            }
+            action.startsWith("youtube_search:") -> {
+                val query = action.removePrefix("youtube_search:").trim()
+                hardware.openYouTubeSearch(query, activity, isVideo = false)
+            }
+            action.startsWith("play_video:") -> {
+                val query = action.removePrefix("play_video:").trim().ifBlank { "funny video" }
+                hardware.openYouTubeSearch(query, activity, isVideo = true)
+            }
+            action == "stop_music" -> {
+                hardware.stopExternalOrLocalMedia()
+            }
+            action == "next_song" -> {
+                hardware.skipToNextMediaTrack()
+            }
+            action.startsWith("play_music:") -> {
+                val query = action.removePrefix("play_music:").trim()
+                hardware.openMusicPlayer(query, activity)
+            }
+            action.startsWith("google_search:") -> {
+                val query = action.removePrefix("google_search:").trim()
+                hardware.openGoogleSearch(query, activity)
+            }
+            action.startsWith("alarm:") -> {
+                val parts = action.removePrefix("alarm:").split(":", limit = 2)
+                val time = parts.getOrNull(0)?.trim().orEmpty()
+                val title = parts.getOrNull(1)?.trim().orEmpty().ifBlank { "Zoya Alarm" }
+                if (time.isNotBlank()) {
+                    onReminderAdded?.invoke(title, time)
+                }
+                hardware.setAlarmClock(time, title, activity)
+            }
+            action.startsWith("whatsapp:") -> {
+                val parts = action.removePrefix("whatsapp:").split(":", limit = 2)
+                val recipient = parts.getOrNull(0)?.trim().orEmpty()
+                val msg = parts.getOrNull(1)?.trim().orEmpty()
+                hardware.sendWhatsApp(recipient, msg, activity)
+            }
+            action.startsWith("call:") -> {
+                val target = action.removePrefix("call:").trim()
+                hardware.callContact(target, activity)
+            }
+            action.startsWith("call_direct:") -> {
+                val num = action.removePrefix("call_direct:").trim()
+                hardware.callDirectNumber(num, activity)
+            }
+            action == "call_answer" -> hardware.answerIncomingCallWithSpeaker()
+            action == "call_reject" -> hardware.endIncomingCall()
+            action == "read_notifications" -> {
+                val spoken = hardware.readRealNotifications()
+                ActionExecutionResult(true, spoken)
+            }
+            action.startsWith("reply_notification:") -> {
+                val parts = action.split(":", limit = 3)
+                val sender = parts.getOrNull(1)?.trim().orEmpty()
+                val msg = parts.getOrNull(2)?.trim().orEmpty().ifBlank { "Ok Boss" }
+                hardware.replyToNotification(sender, msg, activity)
+            }
+            action.startsWith("reminder:") -> {
+                val parts = action.split(":", limit = 3)
+                val time = parts.getOrNull(1)?.trim().orEmpty().ifBlank { "08:00 PM" }
+                val rawTitle = parts.getOrNull(2)?.trim().orEmpty().ifBlank { "Reminder" }
+                val info = ZoyaReminderScheduler.formatNaturalReminder(rawTitle)
+                onReminderAdded?.invoke(info.savedTitle, time)
+                val displayTime = ZoyaReminderScheduler.parseSchedule(time).first
+                val reply = if (info.savedTitle == "Reminder") {
+                    "Ho gaya Boss! $displayTime ke liye reminder set kar diya hai"
+                } else {
+                    info.confirmationReply
+                }
+                ActionExecutionResult(true, reply)
+            }
+            action == "battery_status" -> {
+                val snap = hardware.readBatteryDoctorSnapshot()
+                ActionExecutionResult(true, snap.spokenStatus)
+            }
+            action == "tell_joke" -> {
+                ActionExecutionResult(true, com.example.data.ZoyaCatalogs.pickFreshHindiJoke())
+            }
+            action == "tell_shayari" -> {
+                ActionExecutionResult(true, com.example.data.ZoyaCatalogs.pickFreshCuteShayari())
+            }
+            action == "open_screen_scanner" -> {
+                if (onNavigateScreen != null) {
+                    onNavigateScreen(AppScreen.SCREEN_SCANNER)
+                    ActionExecutionResult(true, "Ho gaya Boss, Screen Scanner khol diya!")
+                } else {
+                    ActionExecutionResult(false, "Screen Scanner kholne ke liye Zoya app open karein.")
+                }
+            }
+            action == "download_watch" -> {
+                ActionExecutionResult(
+                    true,
+                    "Theek hai Boss, jaise hi Download complete hoga main bata dungi, aap aaram karo"
+                )
+            }
+            action == "download_status" -> {
+                val info = hardware.queryActiveDownloadProgress()
+                val reply = when {
+                    info.completed || info.percent >= 100 ->
+                        "Boss, Download Complete Successfully ho gaya hai, check kar lijiye"
+                    info.active ->
+                        "Boss, abhi ${info.percent}% Download hua hai"
+                    else ->
+                        "Boss, abhi koi active download nahi dikh raha hai"
+                }
+                ActionExecutionResult(true, reply)
+            }
+            action.startsWith("play_store_download:") -> {
+                val rawApp = action.removePrefix("play_store_download:").trim()
+                val spec = hardware.openPlayStoreDownload(rawApp, activity)
+                ActionExecutionResult(
+                    true,
+                    "Yes Boss, abhi kar deti hu, ${spec.appName} download kar rahi hu"
+                )
+            }
+            else -> ActionExecutionResult(false, "Boss, yeh action abhi supported nahi hai.")
+        }
+    }
+
+    fun isRefusalReply(reply: String): Boolean {
+        val lower = reply.lowercase(Locale.ROOT)
+        return Regex("(?i)(nahi\\s*khol\\s*sakt|directly\\s*open\\s*nahi|direct\\s*open\\s*nahi|cannot\\s*open\\s*(the\\s*)?(home|directly)|permission\\s*nahi\\s*hai|access\\s*nahi\\s*hai)").containsMatchIn(lower)
+    }
+
+    fun fallbackActionForRefusal(userText: String): String {
+        detectLocalCommand(userText)?.let { return it }
+        val lower = userText.lowercase(Locale.ROOT)
+        if (lower.contains("home")) return "global_home"
+        if (lower.contains("orb")) return "open_floating_orb"
+        val cleanedTarget = userText
+            .replace(Regex("(?i)\\b(open|kholo|khol|do|karo|chalao|launch|start|dikhao|jao|chalo|pe|par|app|please|zara|hey|zoya)\\b"), " ")
+            .replace(Regex("\\s+"), " ")
+            .trim()
+        return if (cleanedTarget.isNotBlank()) "open_app:$cleanedTarget" else "global_home"
+    }
+}

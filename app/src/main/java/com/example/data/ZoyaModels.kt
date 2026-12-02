@@ -23,9 +23,13 @@ enum class AppScreen {
     REMINDERS,
     AUTO_REPLY,
     MESSAGE_ANNOUNCER,
+    BATTERY_ANNOUNCER,
+    PHONE_COOLER,
     VOICE_SPEED_OVERLAY,
     GEMINI_MODELS,
     DEVICE_CONTROLS,
+    AUTO_CARE,
+    SCREEN_SCANNER,
     CREATOR_LINKS
 }
 
@@ -99,20 +103,50 @@ data class ReminderItem(
     val id: String,
     val title: String,
     val timeText: String,
-    val enabled: Boolean = true
+    val enabled: Boolean = true,
+    val triggerAtMillis: Long = 0L
 )
 
 data class IntruderLog(
     val id: String,
     val timestamp: Long,
     val detail: String,
-    val gForce: Float
+    val gForce: Float,
+    val photoPath: String = "",
+    val galleryUri: String = "",
+    val triggerSource: String = "Motion"
 )
 
 data class AutoReplyRule(
     val appName: String,
     val enabled: Boolean,
     val template: String
+)
+
+data class LocalMediaTrack(
+    val id: String,
+    val title: String,
+    val pathOrUri: String,
+    val isVideo: Boolean = false
+)
+
+data class BatteryAppDrainItem(
+    val id: String,
+    val name: String,
+    val packageName: String,
+    val drainPercent: Int,
+    val usageText: String,
+    val category: String
+)
+
+data class CoolerAppItem(
+    val id: String,
+    val name: String,
+    val packageName: String,
+    val ramMb: Int,
+    val tempImpactC: Float,
+    val reason: String,
+    val selected: Boolean = true
 )
 
 data class DeviceHardwareState(
@@ -128,7 +162,8 @@ data class DeviceHardwareState(
 data class VoiceOverlayBanner(
     val userCommand: String,
     val zoyaReply: String,
-    val visible: Boolean = true
+    val visible: Boolean = true,
+    val createdAt: Long = System.currentTimeMillis()
 )
 
 enum class ApiKeyStatus {
@@ -146,7 +181,10 @@ data class ZoyaUiState(
     val selectedAvatarId: String = "zoya_classic",
     val selectedMoodId: String = "bestie",
     val selectedLanguage: TalkLanguage = TalkLanguage.HINDI,
-    val wakeWordEnabled: Boolean = false,
+    val wakeWordEnabled: Boolean = true,
+    val alwaysListeningEnabled: Boolean = true,
+    val conversationModeActive: Boolean = false,
+    val conversationSecondsLeft: Int = 0,
     val isListening: Boolean = false,
     val isThinking: Boolean = false,
     val isSpeaking: Boolean = false,
@@ -157,10 +195,10 @@ data class ZoyaUiState(
     val apiKeyStatusMessage: String = "No key to check.",
     val cuteVoiceEnabled: Boolean = true,
     val naturalPauseEnabled: Boolean = true,
-    val speechRate: Float = 0.88f,
+    val speechRate: Float = 1.15f,
     val speechPitch: Float = 1.06f,
     val orb3DEnabled: Boolean = true,
-    val floatingOrbOverlay: Boolean = false,
+    val floatingOrbOverlay: Boolean = true,
     val edgeLightingEnabled: Boolean = true,
     val edgeStyle: EdgeStyle = EdgeStyle.NEON,
     val edgeColorHex: Long = 0xFFA855F7,
@@ -168,6 +206,8 @@ data class ZoyaUiState(
     val edgeThickness: Float = 0.65f,
     val touchGuardArmed: Boolean = false,
     val touchGuardAlarmActive: Boolean = false,
+    val findMyPhoneActive: Boolean = false,
+    val selectedIntruderLogId: String? = null,
     val callAssistantEnabled: Boolean = true,
     val callAutoAnswerSpeaker: Boolean = false,
     val incomingCallActive: Boolean = false,
@@ -175,6 +215,30 @@ data class ZoyaUiState(
     val incomingCallerNumber: String = "+92 300 4829104",
     val goodMorningEnabled: Boolean = true,
     val messageAnnouncerEnabled: Boolean = true,
+    val batteryVoiceEnabled: Boolean = true,
+    val batteryTargetLevels: List<Int> = emptyList(),
+    val batteryLevel: Int = 60,
+    val isCharging: Boolean = false,
+    val batteryBackupText: String = "1 ghanta 36 minute chalegi",
+    val batteryTempC: Float = 32.8f,
+    val batteryHealthLabel: String = "Good",
+    val batteryDrainingApps: List<BatteryAppDrainItem> = emptyList(),
+    val usageAccessGranted: Boolean = false,
+    val coolerApps: List<CoolerAppItem> = emptyList(),
+    val coolerCooledRecently: Boolean = false,
+    val coolerIsScanning: Boolean = false,
+    val autoCareEnabled: Boolean = true,
+    val autoCareReminderEnabled: Boolean = true,
+    val autoCareNight11PmEnabled: Boolean = true,
+    val autoCareScreenAutoOffEnabled: Boolean = true,
+    val autoCareThresholdMinutes: Int = 45,
+    val autoCareContinuousMinutes: Int = 0,
+    val autoCareWarningStage: Int = 0,
+    val autoCareWarningTitle: String = "",
+    val autoCareWarningMessage: String = "",
+    val autoCareWarningPersonaName: String = "",
+    val autoCareIsNightTrigger: Boolean = false,
+    val autoCareBreakLockUntilMs: Long = 0L,
     val voiceLockEnabled: Boolean = false,
     val isPhoneLocked: Boolean = false,
     val voiceLockPin: String = "4747",
@@ -187,7 +251,43 @@ data class ZoyaUiState(
     val permissionGrantedMap: Map<String, Boolean> = emptyMap(),
     val hardwareState: DeviceHardwareState = DeviceHardwareState(),
     val voiceBanner: VoiceOverlayBanner? = null,
+    val activeReminderAlert: ReminderItem? = null,
+    val lastBriefingText: String = "",
     val lastLiveTranscript: String = "",
     val lastLiveReply: String = "",
-    val apiErrorBanner: String? = null
+    val apiErrorBanner: String? = null,
+    val miniPlayerTrack: LocalMediaTrack? = null,
+    val miniPlayerPlaylist: List<LocalMediaTrack> = emptyList(),
+    val miniPlayerIndex: Int = 0,
+    val miniPlayerPlaying: Boolean = false,
+    val youtubePlayerQuery: String? = null,
+    val youtubePlayerMode: String = "music",
+    val youtubeQueue: List<String> = emptyList(),
+    val youtubeQueueIndex: Int = 0,
+    val photoCaptureActive: Boolean = false,
+    val lastCapturedPhotoUri: String? = null,
+    val pendingCallConfirmNumber: String? = null,
+    val awaitingDialNumber: Boolean = false,
+    val pendingVidmateOnlineQuery: String? = null,
+    val screenPermissionEnabled: Boolean = false,
+    val lastScreenScanSummary: String = "",
+    val lastScreenshotUri: String? = null,
+    val downloadWatchActive: Boolean = false,
+    val downloadProgressPercent: Int = 0,
+    val downloadFileName: String = "",
+    val downloadActive: Boolean = false,
+    val playStoreDownloadApp: String? = null,
+    val playStoreDownloadPackage: String? = null,
+    val playStoreDownloadProgress: Int = 0,
+    val playStoreDownloadStatus: String = "",
+    val playStoreWatchActive: Boolean = false,
+    val playStoreDownloadCompleted: Boolean = false,
+    val pendingOpenDownloadedApp: String? = null,
+    val isHiddenMode: Boolean = false,
+    val sosEmergencyActive: Boolean = false,
+    val sosRecipientName: String = "Ammi",
+    val sosLocationText: String = "",
+    val sosMapUrl: String = "",
+    val sosSmsSent: Boolean = false,
+    val sosWhatsappSent: Boolean = false
 )

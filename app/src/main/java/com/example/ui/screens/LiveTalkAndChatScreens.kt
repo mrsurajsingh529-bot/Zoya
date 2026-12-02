@@ -121,10 +121,29 @@ fun GeminiLiveTalkScreen(
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
         ZoyaSubScreenTopBar(
-            title = "Zoya • Live",
-            subtitle = "v4.7 • by Suraj Boss",
+            title = "${state.assistantName.ifBlank { "Zoya" }} • Live",
+            subtitle = if (state.alwaysListeningEnabled) "Always Listening ON • Hands-Free" else "Always Listening OFF",
             theme = theme,
-            onBack = { viewModel.navigateBack() }
+            onBack = { viewModel.navigateBack() },
+            trailing = {
+                Surface(
+                    color = if (state.alwaysListeningEnabled) Color(0xFF10B981).copy(alpha = 0.2f) else theme.surface,
+                    shape = RoundedCornerShape(16.dp),
+                    border = BorderStroke(
+                        1.dp,
+                        if (state.alwaysListeningEnabled) Color(0xFF10B981) else Color.White.copy(alpha = 0.2f)
+                    ),
+                    modifier = Modifier.clickable { viewModel.toggleAlwaysListening() }
+                ) {
+                    Text(
+                        text = if (state.alwaysListeningEnabled) "ON" else "OFF",
+                        color = if (state.alwaysListeningEnabled) Color(0xFF34D399) else Color.White.copy(alpha = 0.7f),
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Bold,
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+                    )
+                }
+            }
         )
 
         Spacer(modifier = Modifier.weight(0.5f))
@@ -132,7 +151,7 @@ fun GeminiLiveTalkScreen(
         ZoyaAvatarOrb(
             avatar = avatar,
             theme = theme,
-            isActive = state.isListening || state.isSpeaking || state.isThinking,
+            isActive = state.alwaysListeningEnabled || state.isListening || state.isSpeaking || state.isThinking,
             orb3DEnabled = state.orb3DEnabled,
             showSideEqualizer = false,
             orbSize = 158.dp,
@@ -198,9 +217,12 @@ fun GeminiLiveTalkScreen(
             Text(
                 text = when {
                     state.isThinking -> "Zoya jawab tayyar kar rahi hai..."
-                    state.isListening -> "Boliye, Zoya sun rahi hai..."
+                    state.isSpeaking -> state.lastLiveReply.ifBlank { "Zoya bol rahi hai..." }
+                    state.conversationModeActive -> "Listening... (Conversation ${state.conversationSecondsLeft}s)"
+                    state.alwaysListeningEnabled -> state.lastLiveReply.ifBlank { "Listening... Boliye Boss!" }
+                    state.isListening -> "Listening..."
                     state.lastLiveReply.isNotBlank() -> state.lastLiveReply
-                    else -> "Urdu, Hindi ya English select karein aur mic dabakar baat karein."
+                    else -> "Always Listening ON karein hands-free baat karne ke liye."
                 },
                 color = Color.White,
                 fontSize = 15.sp,
@@ -220,7 +242,7 @@ fun GeminiLiveTalkScreen(
 
         Spacer(modifier = Modifier.weight(0.7f))
 
-        // Live Mic Button
+        // Live Mic Indicator / Button
         Box(
             contentAlignment = Alignment.Center,
             modifier = Modifier
@@ -228,7 +250,7 @@ fun GeminiLiveTalkScreen(
                 .clip(CircleShape)
                 .background(
                     Brush.linearGradient(
-                        if (state.isListening) listOf(Color(0xFFEF4444), Color(0xFFFF2A6D))
+                        if (state.alwaysListeningEnabled || state.isListening) listOf(Color(0xFF10B981), Color(0xFF059669))
                         else listOf(theme.accentSecondary, theme.accent)
                     )
                 )
@@ -239,19 +261,27 @@ fun GeminiLiveTalkScreen(
                 CircularProgressIndicator(color = Color.White, modifier = Modifier.size(26.dp), strokeWidth = 2.5.dp)
             } else {
                 Icon(
-                    imageVector = if (state.isListening) Icons.Rounded.Stop else Icons.Rounded.Mic,
-                    contentDescription = "Speak",
+                    imageVector = if (!state.alwaysListeningEnabled && state.isListening) Icons.Rounded.Stop else Icons.Rounded.Mic,
+                    contentDescription = "Listening",
                     tint = Color.White,
                     modifier = Modifier.size(30.dp)
                 )
             }
         }
 
-        Spacer(modifier = Modifier.height(18.dp))
+        Spacer(modifier = Modifier.height(10.dp))
+        Text(
+            text = if (state.alwaysListeningEnabled || state.isListening) "Listening..." else "Always Listening OFF",
+            color = if (state.alwaysListeningEnabled || state.isListening) Color(0xFF34D399) else Color.White.copy(alpha = 0.7f),
+            fontSize = 12.sp,
+            fontWeight = FontWeight.SemiBold
+        )
+
+        Spacer(modifier = Modifier.height(8.dp))
 
         ZoyaWaveformStrip(
             color = theme.accent,
-            isAnimating = state.isListening || state.isSpeaking,
+            isAnimating = state.alwaysListeningEnabled || state.isListening || state.isSpeaking,
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(horizontal = 40.dp, vertical = 14.dp)
@@ -268,6 +298,13 @@ fun ChatHistoryScreen(
     val activity = LocalContext.current as? Activity
     var draft by remember { mutableStateOf("") }
     val fmt = remember { SimpleDateFormat("hh:mm a", Locale.getDefault()) }
+    val listState = androidx.compose.foundation.lazy.rememberLazyListState()
+
+    LaunchedEffect(state.chatMessages.size, state.isThinking, state.apiErrorBanner) {
+        if (state.chatMessages.isNotEmpty()) {
+            listState.animateScrollToItem(state.chatMessages.size - 1)
+        }
+    }
 
     Column(
         modifier = Modifier
@@ -277,7 +314,11 @@ fun ChatHistoryScreen(
     ) {
         ZoyaSubScreenTopBar(
             title = "Chat History",
-            subtitle = "${state.chatMessages.size} messages saved",
+            subtitle = when {
+                state.isThinking -> "${state.assistantName.ifBlank { "Zoya" }} jawab likh rahi hai..."
+                state.isSpeaking -> "${state.assistantName.ifBlank { "Zoya" }} bol rahi hai..."
+                else -> "${state.chatMessages.size} messages saved"
+            },
             theme = theme,
             onBack = { viewModel.navigateBack() },
             trailing = {
@@ -306,21 +347,31 @@ fun ChatHistoryScreen(
             }
         } else {
             LazyColumn(
+                state = listState,
                 contentPadding = PaddingValues(16.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp),
                 modifier = Modifier.weight(1f)
             ) {
                 items(state.chatMessages, key = { it.id }) { msg ->
+                    val isErr = !msg.isUser && msg.actionBadge == "error"
                     Row(
                         horizontalArrangement = if (msg.isUser) Arrangement.End else Arrangement.Start,
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         Surface(
-                            color = if (msg.isUser) theme.accent else theme.surface,
+                            color = when {
+                                msg.isUser -> theme.accent
+                                isErr -> Color(0xFF7F1D1D).copy(alpha = 0.85f)
+                                else -> theme.surface
+                            },
                             shape = RoundedCornerShape(18.dp),
                             border = BorderStroke(
                                 1.dp,
-                                if (msg.isUser) Color.White.copy(alpha = 0.2f) else theme.surfaceBorder
+                                when {
+                                    msg.isUser -> Color.White.copy(alpha = 0.2f)
+                                    isErr -> Color(0xFFF87171).copy(alpha = 0.6f)
+                                    else -> theme.surfaceBorder
+                                }
                             ),
                             modifier = Modifier.fillMaxWidth(0.84f)
                         ) {
@@ -340,6 +391,40 @@ fun ChatHistoryScreen(
                         }
                     }
                 }
+                if (state.isThinking) {
+                    item(key = "thinking_row") {
+                        Surface(
+                            color = theme.surface,
+                            shape = RoundedCornerShape(18.dp),
+                            border = BorderStroke(1.dp, theme.accent.copy(alpha = 0.5f))
+                        ) {
+                            Text(
+                                text = "${state.assistantName.ifBlank { "Zoya" }} jawab likh rahi hai...",
+                                color = Color.White.copy(alpha = 0.85f),
+                                fontSize = 13.sp,
+                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        if (!state.apiErrorBanner.isNullOrBlank()) {
+            Surface(
+                color = Color(0xFF7F1D1D).copy(alpha = 0.88f),
+                shape = RoundedCornerShape(14.dp),
+                border = BorderStroke(1.dp, Color(0xFFF87171).copy(alpha = 0.55f)),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 4.dp)
+            ) {
+                Text(
+                    text = "Error: ${state.apiErrorBanner}",
+                    color = Color(0xFFFEE2E2),
+                    fontSize = 12.sp,
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
+                )
             }
         }
 

@@ -35,17 +35,21 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Chat
 import androidx.compose.material.icons.automirrored.rounded.Send
+import androidx.compose.material.icons.rounded.AcUnit
 import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.BatteryChargingFull
 import androidx.compose.material.icons.rounded.Bluetooth
 import androidx.compose.material.icons.rounded.Brush
 import androidx.compose.material.icons.rounded.CameraAlt
 import androidx.compose.material.icons.rounded.DarkMode
 import androidx.compose.material.icons.rounded.FlashlightOn
 import androidx.compose.material.icons.rounded.GraphicEq
+import androidx.compose.material.icons.rounded.HealthAndSafety
 import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.Home
 import androidx.compose.material.icons.rounded.Menu
 import androidx.compose.material.icons.rounded.Mic
+import androidx.compose.material.icons.rounded.NotificationsActive
 import androidx.compose.material.icons.rounded.Palette
 import androidx.compose.material.icons.rounded.RecordVoiceOver
 import androidx.compose.material.icons.rounded.ScreenRotation
@@ -53,6 +57,7 @@ import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material.icons.rounded.Stop
 import androidx.compose.material.icons.rounded.Tune
+import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material.icons.rounded.VolumeUp
 import androidx.compose.material.icons.rounded.WbSunny
 import androidx.compose.material.icons.rounded.Wifi
@@ -63,6 +68,8 @@ import androidx.compose.material3.ModalDrawerSheet
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -141,10 +148,10 @@ fun ZoyaDrawerContent(
                     Text("$charName AI", color = Color.White, fontSize = 18.sp, fontWeight = FontWeight.Bold)
                     Text("v4.7 • by $bossName", color = theme.accent.copy(alpha = 0.9f), fontSize = 11.sp)
                     Spacer(modifier = Modifier.height(6.dp))
-                    WakeWordPill(
-                        enabled = state.wakeWordEnabled,
+                    AlwaysListeningTopSwitch(
+                        enabled = state.alwaysListeningEnabled,
                         theme = theme,
-                        onClick = onToggleWakeWord
+                        onToggle = { onToggleWakeWord() }
                     )
                 }
             }
@@ -155,6 +162,10 @@ fun ZoyaDrawerContent(
 
             val drawerItems = listOf(
                 Triple("Home", Icons.Rounded.Home, AppScreen.HOME),
+                Triple("Battery Doctor", Icons.Rounded.BatteryChargingFull, AppScreen.BATTERY_ANNOUNCER),
+                Triple("Phone Cooler", Icons.Rounded.AcUnit, AppScreen.PHONE_COOLER),
+                Triple("Screen Scanner (9B)", Icons.Rounded.Visibility, AppScreen.SCREEN_SCANNER),
+                Triple("Auto Care Mission", Icons.Rounded.HealthAndSafety, AppScreen.AUTO_CARE),
                 Triple("Settings", Icons.Rounded.Settings, AppScreen.SETTINGS),
                 Triple("Whiteboard", Icons.Rounded.Brush, AppScreen.WHITEBOARD),
                 Triple("Live Camera", Icons.Rounded.CameraAlt, AppScreen.LIVE_CAMERA),
@@ -270,23 +281,23 @@ fun ZoyaDrawerContent(
 }
 
 @Composable
-private fun WakeWordPill(
+private fun AlwaysListeningTopSwitch(
     enabled: Boolean,
     theme: ZoyaTheme,
-    onClick: () -> Unit
+    onToggle: (Boolean) -> Unit
 ) {
     Surface(
-        color = if (enabled) Color(0xFF10B981).copy(alpha = 0.18f) else theme.surface.copy(alpha = 0.9f),
-        shape = CircleShape,
+        color = if (enabled) Color(0xFF10B981).copy(alpha = 0.16f) else theme.surface.copy(alpha = 0.92f),
+        shape = RoundedCornerShape(20.dp),
         border = BorderStroke(
             1.dp,
-            if (enabled) Color(0xFF10B981).copy(alpha = 0.6f) else Color.White.copy(alpha = 0.14f)
+            if (enabled) Color(0xFF10B981).copy(alpha = 0.65f) else Color.White.copy(alpha = 0.16f)
         ),
-        modifier = Modifier.clickable(onClick = onClick)
+        modifier = Modifier.clickable { onToggle(!enabled) }
     ) {
         Row(
             verticalAlignment = Alignment.CenterVertically,
-            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+            modifier = Modifier.padding(start = 10.dp, end = 6.dp, top = 4.dp, bottom = 4.dp)
         ) {
             Box(
                 modifier = Modifier
@@ -295,11 +306,31 @@ private fun WakeWordPill(
                     .background(if (enabled) Color(0xFF10B981) else Color.White.copy(alpha = 0.45f))
             )
             Spacer(modifier = Modifier.width(6.dp))
-            Text(
-                text = if (enabled) "ON" else "OFF",
-                color = Color.White,
-                fontSize = 11.sp,
-                fontWeight = FontWeight.SemiBold
+            Column(modifier = Modifier.padding(end = 6.dp)) {
+                Text(
+                    text = "ALWAYS LISTENING",
+                    color = Color.White.copy(alpha = 0.72f),
+                    fontSize = 8.sp,
+                    fontWeight = FontWeight.Bold
+                )
+                Text(
+                    text = if (enabled) "ON" else "OFF",
+                    color = if (enabled) Color(0xFF34D399) else Color.White.copy(alpha = 0.7f),
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.Bold
+                )
+            }
+            Switch(
+                checked = enabled,
+                onCheckedChange = onToggle,
+                colors = SwitchDefaults.colors(
+                    checkedThumbColor = Color.White,
+                    checkedTrackColor = Color(0xFF10B981),
+                    uncheckedThumbColor = Color.White.copy(alpha = 0.75f),
+                    uncheckedTrackColor = Color.White.copy(alpha = 0.2f),
+                    uncheckedBorderColor = Color.Transparent
+                ),
+                modifier = Modifier.height(26.dp)
             )
         }
     }
@@ -376,10 +407,10 @@ fun ZoyaHomeScreen(
                 )
             }
 
-            WakeWordPill(
-                enabled = state.wakeWordEnabled,
+            AlwaysListeningTopSwitch(
+                enabled = state.alwaysListeningEnabled,
                 theme = theme,
-                onClick = { viewModel.toggleWakeWord() }
+                onToggle = { viewModel.toggleAlwaysListening(it) }
             )
         }
 
@@ -389,7 +420,7 @@ fun ZoyaHomeScreen(
         ZoyaAvatarOrb(
             avatar = avatar,
             theme = theme,
-            isActive = state.isListening || state.isThinking || state.isSpeaking,
+            isActive = state.alwaysListeningEnabled || state.isListening || state.isThinking || state.isSpeaking,
             orb3DEnabled = state.orb3DEnabled,
             showSideEqualizer = true,
             orbSize = 166.dp,
@@ -436,6 +467,85 @@ fun ZoyaHomeScreen(
 
         Spacer(modifier = Modifier.weight(0.45f))
 
+        // Auto Care ON/OFF Quick Card on Home Screen
+        Surface(
+            color = if (state.autoCareEnabled) theme.surface.copy(alpha = 0.92f) else theme.surface.copy(alpha = 0.65f),
+            shape = RoundedCornerShape(18.dp),
+            border = BorderStroke(
+                1.dp,
+                if (state.autoCareEnabled) theme.accent.copy(alpha = 0.7f) else theme.surfaceBorder.copy(alpha = 0.5f)
+            ),
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(bottom = 8.dp)
+                .clickable { viewModel.navigateTo(AppScreen.AUTO_CARE) }
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier.padding(horizontal = 14.dp, vertical = 9.dp)
+            ) {
+                Box(
+                    contentAlignment = Alignment.Center,
+                    modifier = Modifier
+                        .size(34.dp)
+                        .clip(CircleShape)
+                        .background(if (state.autoCareEnabled) theme.accent.copy(alpha = 0.22f) else Color.White.copy(alpha = 0.08f))
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.HealthAndSafety,
+                        contentDescription = "Auto Care",
+                        tint = if (state.autoCareEnabled) theme.accent else Color.White.copy(alpha = 0.55f),
+                        modifier = Modifier.size(19.dp)
+                    )
+                }
+                Spacer(modifier = Modifier.width(10.dp))
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = if (state.autoCareEnabled) "Auto Care ON" else "Auto Care OFF",
+                        color = Color.White,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                    val thresholdText = if (state.autoCareThresholdMinutes == 60) "1h" else "${state.autoCareThresholdMinutes}m"
+                    val careSubtitle = if (state.autoCareEnabled) {
+                        "${state.autoCareContinuousMinutes}m / $thresholdText • ${mood.emoji} ${mood.name}"
+                    } else {
+                        "Tap to configure break & night care"
+                    }
+                    Text(
+                        text = careSubtitle,
+                        color = Color.White.copy(alpha = 0.65f),
+                        fontSize = 11.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                Switch(
+                    checked = state.autoCareEnabled,
+                    onCheckedChange = { viewModel.setAutoCareEnabled(it, speakFeedback = false) },
+                    colors = SwitchDefaults.colors(
+                        checkedThumbColor = Color.White,
+                        checkedTrackColor = theme.accent,
+                        uncheckedThumbColor = Color.White.copy(alpha = 0.75f),
+                        uncheckedTrackColor = Color.White.copy(alpha = 0.2f),
+                        uncheckedBorderColor = Color.Transparent
+                    ),
+                    modifier = Modifier.height(28.dp)
+                )
+            }
+        }
+
+        // Orange Gradient "Phone Dhoondo 📱" Quick Trigger on Home Screen
+        FindMyPhoneOrangeButton(
+            onClick = {
+                (activity as? com.example.MainActivity)?.ensureFindPhonePermissions()
+                viewModel.startFindMyPhone(activity)
+            },
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(bottom = 10.dp)
+        )
+
         // Quick Action Chips Row (Touch Guard, Whiteboard, Edge Lighting, Live Talk, Controls)
         Row(
             horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -479,6 +589,20 @@ fun ZoyaHomeScreen(
                 onClick = { viewModel.navigateTo(AppScreen.DEVICE_CONTROLS) }
             )
             QuickHomeChip(
+                icon = Icons.Rounded.BatteryChargingFull,
+                label = "Battery ${state.batteryLevel}%",
+                highlighted = state.isCharging,
+                theme = theme,
+                onClick = { viewModel.navigateTo(AppScreen.BATTERY_ANNOUNCER) }
+            )
+            QuickHomeChip(
+                icon = Icons.Rounded.AcUnit,
+                label = "Cooler",
+                highlighted = false,
+                theme = theme,
+                onClick = { viewModel.navigateTo(AppScreen.PHONE_COOLER) }
+            )
+            QuickHomeChip(
                 icon = Icons.Rounded.WbSunny,
                 label = "Briefing",
                 highlighted = false,
@@ -506,14 +630,19 @@ fun ZoyaHomeScreen(
                     modifier = Modifier
                         .size(7.dp)
                         .clip(CircleShape)
-                        .background(theme.accent)
+                        .background(if (state.alwaysListeningEnabled || state.isListening) Color(0xFF10B981) else theme.accent)
                 )
                 Spacer(modifier = Modifier.width(8.dp))
                 Text(
-                    text = if (state.isListening) state.lastLiveTranscript.ifBlank { "Sun rahi hoon..." }
-                    else if (state.isThinking) "Zoya soch rahi hai..."
-                    else "\"Hey Zoya\" bolo...",
-                    color = Color.White.copy(alpha = 0.8f),
+                    text = when {
+                        state.isThinking -> "Zoya soch rahi hai..."
+                        state.isSpeaking -> "Zoya bol rahi hai..."
+                        state.conversationModeActive -> "Conversation ON (${state.conversationSecondsLeft}s) • Listening..."
+                        state.alwaysListeningEnabled -> if (state.lastLiveTranscript.isNotBlank() && state.lastLiveTranscript != "Listening...") state.lastLiveTranscript else "Listening... (Hands-Free)"
+                        state.isListening -> state.lastLiveTranscript.ifBlank { "Listening..." }
+                        else -> "\"Hey ${state.assistantName.ifBlank { "Zoya" }}\" bolo..."
+                    },
+                    color = Color.White.copy(alpha = 0.85f),
                     fontSize = 12.sp,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
@@ -623,7 +752,7 @@ fun ZoyaHomeScreen(
                         .clip(CircleShape)
                         .background(
                             Brush.linearGradient(
-                                if (state.isListening) listOf(Color(0xFFEF4444), Color(0xFFFF2A6D))
+                                if (state.alwaysListeningEnabled || state.isListening) listOf(Color(0xFF10B981), Color(0xFF059669))
                                 else listOf(theme.accentSecondary, theme.accent)
                             )
                         )
@@ -631,8 +760,8 @@ fun ZoyaHomeScreen(
                         .clickable { viewModel.startVoiceCapture(activity) }
                 ) {
                     Icon(
-                        imageVector = if (state.isListening) Icons.Rounded.Stop else Icons.Rounded.Mic,
-                        contentDescription = "Tap to speak",
+                        imageVector = if (!state.alwaysListeningEnabled && state.isListening) Icons.Rounded.Stop else Icons.Rounded.Mic,
+                        contentDescription = if (state.alwaysListeningEnabled) "Listening..." else "Speak",
                         tint = Color.White,
                         modifier = Modifier.size(28.dp)
                     )
@@ -654,14 +783,19 @@ fun ZoyaHomeScreen(
 
         Spacer(modifier = Modifier.height(6.dp))
         Text(
-            text = if (state.isListening) "Listening... Tap to stop" else "Tap to speak",
-            color = Color.White.copy(alpha = 0.72f),
+            text = when {
+                state.conversationModeActive -> "Listening... (Conversation ${state.conversationSecondsLeft}s)"
+                state.alwaysListeningEnabled -> "Listening..."
+                state.isListening -> "Listening..."
+                else -> "Always Listening OFF"
+            },
+            color = if (state.alwaysListeningEnabled || state.isListening) Color(0xFF34D399) else Color.White.copy(alpha = 0.72f),
             fontSize = 12.sp,
-            fontWeight = FontWeight.Medium
+            fontWeight = FontWeight.SemiBold
         )
         Text(
-            text = "Ready when you are",
-            color = Color.White.copy(alpha = 0.42f),
+            text = if (state.alwaysListeningEnabled) "Hands-Free • No tap needed" else "Switch ON above for hands-free",
+            color = Color.White.copy(alpha = 0.48f),
             fontSize = 10.sp,
             modifier = Modifier.padding(bottom = 8.dp)
         )
@@ -716,6 +850,10 @@ fun DeviceControlsScreen(
     val activity = LocalContext.current as? Activity
     val hw = state.hardwareState
 
+    androidx.compose.runtime.LaunchedEffect(Unit) {
+        viewModel.syncRealHardwareState()
+    }
+
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -733,6 +871,15 @@ fun DeviceControlsScreen(
             verticalArrangement = Arrangement.spacedBy(12.dp),
             modifier = Modifier.fillMaxSize()
         ) {
+            item {
+                FindMyPhoneOrangeButton(
+                    onClick = {
+                        (activity as? com.example.MainActivity)?.ensureFindPhonePermissions()
+                        viewModel.startFindMyPhone(activity)
+                    },
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
             item {
                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
                     ControlTile(
@@ -862,22 +1009,107 @@ private fun ControlTile(
     modifier: Modifier = Modifier,
     onClick: () -> Unit
 ) {
+    val activeGreen = Color(0xFF16A34A)
+    val inactiveGrey = Color(0xFF333945)
     Surface(
-        color = if (active) theme.accent else theme.surface.copy(alpha = 0.9f),
+        color = if (active) activeGreen else inactiveGrey,
         shape = RoundedCornerShape(18.dp),
-        border = BorderStroke(1.dp, if (active) Color.White.copy(alpha = 0.25f) else theme.surfaceBorder),
+        border = BorderStroke(
+            1.dp,
+            if (active) Color(0xFF4ADE80).copy(alpha = 0.7f) else Color.White.copy(alpha = 0.14f)
+        ),
         modifier = modifier.clickable(onClick = onClick)
     ) {
         Row(
             verticalAlignment = Alignment.CenterVertically,
             modifier = Modifier.padding(16.dp)
         ) {
-            Icon(icon, contentDescription = title, tint = Color.White, modifier = Modifier.size(22.dp))
+            Icon(
+                icon,
+                contentDescription = title,
+                tint = if (active) Color.White else Color.White.copy(alpha = 0.78f),
+                modifier = Modifier.size(22.dp)
+            )
             Spacer(modifier = Modifier.width(10.dp))
             Column {
-                Text(title, color = Color.White, fontWeight = FontWeight.Bold, fontSize = 14.sp)
-                Text(if (active) "On" else "Off", color = Color.White.copy(alpha = 0.8f), fontSize = 11.sp)
+                Text(
+                    title,
+                    color = if (active) Color.White else Color.White.copy(alpha = 0.88f),
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 14.sp
+                )
+                Text(
+                    if (active) "On" else "Off",
+                    color = if (active) Color.White.copy(alpha = 0.9f) else Color.White.copy(alpha = 0.62f),
+                    fontSize = 11.sp
+                )
             }
+        }
+    }
+}
+
+@Composable
+private fun FindMyPhoneOrangeButton(
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Box(
+        modifier = modifier
+            .clip(RoundedCornerShape(18.dp))
+            .background(
+                Brush.horizontalGradient(
+                    listOf(Color(0xFFFF4D00), Color(0xFFFF7A18), Color(0xFFFFA53B))
+                )
+            )
+            .border(1.dp, Color.White.copy(alpha = 0.28f), RoundedCornerShape(18.dp))
+            .clickable(onClick = onClick)
+            .padding(horizontal = 16.dp, vertical = 13.dp)
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Box(
+                    contentAlignment = Alignment.Center,
+                    modifier = Modifier
+                        .size(34.dp)
+                        .clip(CircleShape)
+                        .background(Color.White.copy(alpha = 0.2f))
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.NotificationsActive,
+                        contentDescription = "Phone Dhoondo",
+                        tint = Color.White,
+                        modifier = Modifier.size(19.dp)
+                    )
+                }
+                Spacer(modifier = Modifier.width(12.dp))
+                Column {
+                    Text(
+                        text = "Phone Dhoondo 📱",
+                        color = Color.White,
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Text(
+                        text = "Full Alarm · Torch 5x · Vibrate 3x",
+                        color = Color.White.copy(alpha = 0.88f),
+                        fontSize = 11.sp
+                    )
+                }
+            }
+            Text(
+                text = "RING",
+                color = Color(0xFF7C2D12),
+                fontSize = 11.sp,
+                fontWeight = FontWeight.ExtraBold,
+                modifier = Modifier
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(Color.White)
+                    .padding(horizontal = 10.dp, vertical = 5.dp)
+            )
         }
     }
 }

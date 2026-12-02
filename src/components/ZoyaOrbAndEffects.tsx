@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { ArrowLeft, X } from 'lucide-react';
 import type { EdgeStyle, VoiceOverlayBanner, ZoyaAvatar, ZoyaTheme } from '../data/zoyaTypes';
 
@@ -217,14 +217,45 @@ export const ZoyaSubScreenTopBar: React.FC<{
 };
 
 export const ZoyaVoiceBanner: React.FC<{
-  banner: VoiceOverlayBanner;
+  banner: VoiceOverlayBanner | null;
   avatar: ZoyaAvatar;
   theme: ZoyaTheme;
+  isSpeaking?: boolean;
   onDismiss: () => void;
-}> = ({ banner, avatar, theme, onDismiss }) => {
+}> = ({ banner, avatar, theme, isSpeaking = true, onDismiss }) => {
+  const [renderedBanner, setRenderedBanner] = useState<VoiceOverlayBanner | null>(banner);
+  const [visible, setVisible] = useState(Boolean(banner));
+
+  useEffect(() => {
+    if (banner) {
+      setRenderedBanner(banner);
+      const raf = window.requestAnimationFrame(() => setVisible(true));
+      return () => window.cancelAnimationFrame(raf);
+    }
+    setVisible(false);
+    const hideTimer = window.setTimeout(() => {
+      setRenderedBanner(null);
+    }, 300);
+    return () => window.clearTimeout(hideTimer);
+  }, [banner]);
+
+  if (!renderedBanner) return null;
+
   return (
     <div
-      className="fixed bottom-4 left-1/2 -translate-x-1/2 z-50 w-[min(92vw,440px)] rounded-2xl p-3.5 shadow-2xl border backdrop-blur-md"
+      onClick={onDismiss}
+      role="button"
+      tabIndex={0}
+      aria-label="Zoya reply bar — tap to hide"
+      onKeyDown={(e) => {
+        if (e.key === 'Enter' || e.key === ' ' || e.key === 'Escape') {
+          e.preventDefault();
+          onDismiss();
+        }
+      }}
+      className={`fixed bottom-4 left-1/2 -translate-x-1/2 z-50 w-[min(92vw,440px)] rounded-2xl p-3.5 shadow-2xl border backdrop-blur-md cursor-pointer transition-all duration-300 ease-out ${
+        visible ? 'translate-y-0 opacity-100' : 'translate-y-[120%] opacity-0 pointer-events-none'
+      }`}
       style={{
         backgroundColor: 'rgba(22, 11, 9, 0.96)',
         borderColor: `${theme.accent}99`,
@@ -235,39 +266,332 @@ export const ZoyaVoiceBanner: React.FC<{
           <ZoyaAvatarImage avatar={avatar} className="w-full h-full" />
         </div>
         <span className="font-bold text-sm text-white shrink-0">Zoya</span>
-        <ZoyaWaveformStrip color={theme.accent} isAnimating={true} className="flex-1" />
+        <ZoyaWaveformStrip color={theme.accent} isAnimating={isSpeaking} className="flex-1" />
         <button
           type="button"
-          onClick={onDismiss}
+          onClick={(e) => {
+            e.stopPropagation();
+            onDismiss();
+          }}
           aria-label="Close voice overlay"
           className="min-h-[36px] min-w-[36px] flex items-center justify-center rounded-lg text-white/60 hover:text-white cursor-pointer"
         >
           <X className="w-4 h-4" />
         </button>
       </div>
-      <p className="text-xs text-white/60 mt-2 truncate">&ldquo;{banner.userCommand}&rdquo;</p>
-      <p className="text-sm font-semibold text-white mt-0.5">{banner.zoyaReply}</p>
+      <p className="text-xs text-white/60 mt-2 truncate">&ldquo;{renderedBanner.userCommand}&rdquo;</p>
+      <p className="text-sm font-semibold text-white mt-0.5">{renderedBanner.zoyaReply}</p>
     </div>
   );
 };
 
+const ORB_POS_STORAGE_KEY = 'zoya_floating_orb_pos_v1';
+
 export const FloatingOrbBubble: React.FC<{
   avatar: ZoyaAvatar;
   theme: ZoyaTheme;
+  assistantName?: string;
+  alwaysListening?: boolean;
+  orb3DEnabled?: boolean;
+  conversationSeconds?: number;
   onClick: () => void;
-}> = ({ avatar, theme, onClick }) => {
+  onToggleMic?: () => void;
+  onCloseOrb?: () => void;
+}> = ({
+  avatar,
+  theme,
+  assistantName = 'Zoya',
+  alwaysListening = true,
+  orb3DEnabled = true,
+  conversationSeconds = 0,
+  onClick,
+  onToggleMic,
+  onCloseOrb,
+}) => {
+  const btnRef = useRef<HTMLDivElement | null>(null);
+  const [pos, setPos] = useState<{ x: number; y: number } | null>(null);
+  const [isDragging, setIsDragging] = useState(false);
+  const [menuOpen, setMenuOpen] = useState(false);
+  const suppressClickRef = useRef(false);
+  const longPressTimerRef = useRef<number | null>(null);
+  const longPressFiredRef = useRef(false);
+  const dragRef = useRef<{
+    active: boolean;
+    moved: boolean;
+    pointerId: number;
+    startX: number;
+    startY: number;
+    origX: number;
+    origY: number;
+    elW: number;
+    elH: number;
+  }>({
+    active: false,
+    moved: false,
+    pointerId: -1,
+    startX: 0,
+    startY: 0,
+    origX: 0,
+    origY: 0,
+    elW: 76,
+    elH: 76,
+  });
+
+  const clampPosition = (x: number, y: number, elW: number, elH: number) => {
+    const pad = 8;
+    const maxX = Math.max(pad, window.innerWidth - elW - pad);
+    const maxY = Math.max(pad, window.innerHeight - elH - pad);
+    return {
+      x: Math.min(Math.max(pad, x), maxX),
+      y: Math.min(Math.max(pad, y), maxY),
+    };
+  };
+
+  useEffect(() => {
+    const initPosition = () => {
+      const rect = btnRef.current?.getBoundingClientRect();
+      const elW = rect?.width || 76;
+      const elH = rect?.height || 76;
+      let initial: { x: number; y: number } | null = null;
+      try {
+        const saved = localStorage.getItem(ORB_POS_STORAGE_KEY);
+        if (saved) {
+          const parsed = JSON.parse(saved) as { x?: number; y?: number };
+          if (typeof parsed.x === 'number' && typeof parsed.y === 'number') {
+            initial = clampPosition(parsed.x, parsed.y, elW, elH);
+          }
+        }
+      } catch {
+        // ignore storage errors
+      }
+      if (!initial) {
+        initial = clampPosition(window.innerWidth - elW - 10, window.innerHeight * 0.64, elW, elH);
+      }
+      setPos(initial);
+    };
+
+    initPosition();
+
+    const handleResize = () => {
+      const rect = btnRef.current?.getBoundingClientRect();
+      const elW = rect?.width || 76;
+      const elH = rect?.height || 76;
+      setPos((prev) =>
+        prev
+          ? clampPosition(prev.x, prev.y, elW, elH)
+          : clampPosition(window.innerWidth - elW - 10, window.innerHeight * 0.64, elW, elH)
+      );
+    };
+
+    window.addEventListener('resize', handleResize);
+    return () => {
+      window.removeEventListener('resize', handleResize);
+      if (longPressTimerRef.current !== null) {
+        window.clearTimeout(longPressTimerRef.current);
+      }
+    };
+  }, []);
+
+  const clearLongPress = () => {
+    if (longPressTimerRef.current !== null) {
+      window.clearTimeout(longPressTimerRef.current);
+      longPressTimerRef.current = null;
+    }
+  };
+
+  const handlePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
+    const rect = e.currentTarget.getBoundingClientRect();
+    const curX = pos?.x ?? rect.left;
+    const curY = pos?.y ?? rect.top;
+
+    dragRef.current = {
+      active: true,
+      moved: false,
+      pointerId: e.pointerId,
+      startX: e.clientX,
+      startY: e.clientY,
+      origX: curX,
+      origY: curY,
+      elW: rect.width || 76,
+      elH: rect.height || 76,
+    };
+    suppressClickRef.current = false;
+    longPressFiredRef.current = false;
+    setIsDragging(true);
+
+    clearLongPress();
+    longPressTimerRef.current = window.setTimeout(() => {
+      longPressTimerRef.current = null;
+      if (!dragRef.current.moved) {
+        longPressFiredRef.current = true;
+        suppressClickRef.current = true;
+        setMenuOpen(true);
+      }
+    }, 520);
+
+    try {
+      e.currentTarget.setPointerCapture(e.pointerId);
+    } catch {
+      // ignore
+    }
+  };
+
+  const handlePointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
+    const d = dragRef.current;
+    if (!d.active || e.pointerId !== d.pointerId) return;
+
+    const dx = e.clientX - d.startX;
+    const dy = e.clientY - d.startY;
+    if (!d.moved && Math.hypot(dx, dy) > 6) {
+      d.moved = true;
+      clearLongPress();
+      setMenuOpen(false);
+    }
+    if (!d.moved) return;
+
+    const clamped = clampPosition(d.origX + dx, d.origY + dy, d.elW, d.elH);
+    setPos(clamped);
+  };
+
+  const finishDrag = (e: React.PointerEvent<HTMLDivElement>) => {
+    clearLongPress();
+    const d = dragRef.current;
+    if (!d.active || e.pointerId !== d.pointerId) return;
+
+    d.active = false;
+    setIsDragging(false);
+    try {
+      if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+        e.currentTarget.releasePointerCapture(e.pointerId);
+      }
+    } catch {
+      // ignore
+    }
+
+    if (d.moved) {
+      suppressClickRef.current = true;
+      const dx = e.clientX - d.startX;
+      const dy = e.clientY - d.startY;
+      const clamped = clampPosition(d.origX + dx, d.origY + dy, d.elW, d.elH);
+      // Stick to nearest horizontal screen edge
+      const pad = 8;
+      const maxX = Math.max(pad, window.innerWidth - d.elW - pad);
+      const snappedX = clamped.x + d.elW / 2 < window.innerWidth / 2 ? pad : maxX;
+      const finalPos = { x: snappedX, y: clamped.y };
+      setPos(finalPos);
+      try {
+        localStorage.setItem(ORB_POS_STORAGE_KEY, JSON.stringify(finalPos));
+      } catch {
+        // ignore
+      }
+      window.setTimeout(() => {
+        suppressClickRef.current = false;
+      }, 120);
+    }
+  };
+
+  const micOn = alwaysListening || conversationSeconds > 0;
+  const isOnLeft = pos ? pos.x < window.innerWidth / 2 : false;
+
   return (
-    <button
-      type="button"
-      onClick={onClick}
-      aria-label="Open Zoya Live Talk"
-      className="fixed bottom-24 right-5 z-40 w-14 h-14 rounded-full overflow-hidden shadow-2xl border-2 transition-transform hover:scale-105 active:scale-95 cursor-pointer"
-      style={{
-        borderColor: theme.accent,
-        boxShadow: `0 0 22px ${theme.glow}80`,
+    <div
+      ref={btnRef}
+      onPointerDown={handlePointerDown}
+      onPointerMove={handlePointerMove}
+      onPointerUp={finishDrag}
+      onPointerCancel={finishDrag}
+      onContextMenu={(e) => {
+        e.preventDefault();
+        setMenuOpen((prev) => !prev);
       }}
+      onClick={(e) => {
+        if (suppressClickRef.current || longPressFiredRef.current) {
+          e.preventDefault();
+          suppressClickRef.current = false;
+          longPressFiredRef.current = false;
+          return;
+        }
+        if (menuOpen) {
+          setMenuOpen(false);
+          return;
+        }
+        onClick();
+      }}
+      role="button"
+      tabIndex={0}
+      aria-label={`Floating ${assistantName} Orb — tap to open chat or long press for options`}
+      className={`fixed z-50 w-[76px] h-[76px] flex items-center justify-center touch-none select-none ${
+        isDragging ? 'scale-105 cursor-grabbing' : 'transition-[left,top,transform] duration-200 cursor-grab'
+      } ${pos ? '' : 'bottom-24 right-3'}`}
+      style={pos ? { left: `${pos.x}px`, top: `${pos.y}px` } : undefined}
     >
-      <ZoyaAvatarImage avatar={avatar} className="w-full h-full" />
-    </button>
+      {/* Pink outer breathing glow when Mic is ON */}
+      {micOn && (
+        <span
+          className="absolute inset-0 rounded-full pointer-events-none"
+          style={{
+            background: 'radial-gradient(circle, rgba(255,77,166,0.58) 0%, rgba(236,72,153,0.22) 55%, transparent 74%)',
+            animation: 'orbPulse 1.9s ease-in-out infinite',
+          }}
+        />
+      )}
+
+      {/* 65px x 65px round Zoya avatar orb */}
+      <div
+        className="relative w-[65px] h-[65px] rounded-full overflow-hidden border-[3px] shrink-0 pointer-events-none transition-all duration-300"
+        style={{
+          backgroundColor: theme.surface,
+          borderColor: micOn ? '#FF4DA6' : '#6B7280',
+          opacity: micOn ? 1 : 0.62,
+          boxShadow: micOn
+            ? '0 0 18px rgba(255, 77, 166, 0.72), 0 8px 20px rgba(0, 0, 0, 0.55)'
+            : '0 4px 12px rgba(0, 0, 0, 0.45)',
+          transform: micOn && orb3DEnabled ? 'perspective(260px) rotateY(4deg) scale(1.02)' : 'scale(1)',
+        }}
+      >
+        <ZoyaAvatarImage avatar={avatar} className="w-full h-full pointer-events-none" />
+      </div>
+
+      {/* Small green live dot (grey when Mic OFF) */}
+      <span
+        className="absolute top-1.5 right-1.5 w-3.5 h-3.5 rounded-full border-2 border-white pointer-events-none shadow"
+        style={{ backgroundColor: micOn ? '#10B981' : '#6B7280' }}
+      />
+
+      {/* Long-press / context menu: Mic ON/OFF & Close Orb */}
+      {menuOpen && (
+        <div
+          onPointerDown={(e) => e.stopPropagation()}
+          onClick={(e) => e.stopPropagation()}
+          className={`absolute top-0 ${isOnLeft ? 'left-[82px]' : 'right-[82px]'} w-40 rounded-2xl border p-1.5 shadow-2xl backdrop-blur-md z-50`}
+          style={{
+            backgroundColor: 'rgba(22, 10, 15, 0.96)',
+            borderColor: 'rgba(255, 77, 166, 0.6)',
+          }}
+        >
+          <button
+            type="button"
+            onClick={() => {
+              setMenuOpen(false);
+              onToggleMic?.();
+            }}
+            className="w-full text-left px-3 py-2 rounded-xl text-xs font-semibold text-white hover:bg-white/10 cursor-pointer"
+          >
+            {micOn ? '🎙️ Mic OFF' : '🎙️ Mic ON'}
+          </button>
+          <div className="my-1 h-px bg-white/10" />
+          <button
+            type="button"
+            onClick={() => {
+              setMenuOpen(false);
+              onCloseOrb?.();
+            }}
+            className="w-full text-left px-3 py-2 rounded-xl text-xs font-semibold text-rose-400 hover:bg-white/10 cursor-pointer"
+          >
+            ✖ Close Orb
+          </button>
+        </div>
+      )}
+    </div>
   );
 };

@@ -132,6 +132,9 @@ export const ZOYA_PERMISSIONS: PermissionSpec[] = [
   { id: 'alarms', title: 'Alarms & reminders', subtitle: 'Theek waqt par reminder' },
   { id: 'full_screen_alarm', title: 'Full-screen alarm', subtitle: 'Touch Guard lock screen par' },
   { id: 'write_settings', title: 'Modify system settings', subtitle: 'Voice se brightness' },
+  { id: 'media_storage', title: 'Storage / Downloaded Music', subtitle: 'Vidmate downloaded gaane search & play' },
+  { id: 'screen_scanner', title: 'Screen Dekhne Ki Permission', subtitle: 'Accessibility + Screen Capture (Zoya screen dekhegi)' },
+  { id: 'device_admin', title: 'Device Admin (Phone Lock)', subtitle: 'Asli APK me Device Admin se sach me Phone Lock karne ke liye' },
 ];
 
 export const EDGE_COLOR_PRESETS = ['#FF2A6D', '#FF8A00', '#00E5FF', '#A855F7', '#22C55E', '#FFFFFF'];
@@ -158,6 +161,24 @@ export const DEFAULT_AUTO_REPLIES: AutoReplyRule[] = [
   { appName: 'SMS', enabled: true, template: 'Busy right now, will call back soon.' },
 ];
 
+export const DEFAULT_INITIAL_CHAT_MESSAGES = [
+  {
+    id: 'init_u_1',
+    isUser: true,
+    text: 'Hello Zoya',
+    timestamp: Date.now() - 120000,
+    moodName: 'Bestie',
+  },
+  {
+    id: 'init_a_1',
+    isUser: false,
+    text: 'Namaste Boss! Main Zoya hoon, bolo aaj kya help karu?',
+    timestamp: Date.now() - 115000,
+    moodName: 'Bestie',
+    actionBadge: null,
+  },
+];
+
 export const DEFAULT_PERSISTENT_STATE: ZoyaPersistentSettings = {
   userName: 'Suraj Boss',
   assistantName: 'Zoya',
@@ -165,16 +186,17 @@ export const DEFAULT_PERSISTENT_STATE: ZoyaPersistentSettings = {
   selectedAvatarId: 'zoya_classic',
   selectedMoodId: 'bestie',
   selectedLanguage: 'Hindi',
-  wakeWordEnabled: false,
+  alwaysListeningEnabled: true,
+  wakeWordEnabled: true,
   fastMode: true,
   selectedModel: 'gemini-4-hydrogen',
   geminiApiKey: '',
   cuteVoiceEnabled: true,
   naturalPauseEnabled: true,
-  speechRate: 0.88,
+  speechRate: 1.15,
   speechPitch: 1.06,
   orb3DEnabled: true,
-  floatingOrbOverlay: false,
+  floatingOrbOverlay: true,
   edgeLightingEnabled: true,
   edgeStyle: 'Neon',
   edgeColorHex: '#A855F7',
@@ -184,10 +206,19 @@ export const DEFAULT_PERSISTENT_STATE: ZoyaPersistentSettings = {
   callAutoAnswerSpeaker: false,
   goodMorningEnabled: true,
   messageAnnouncerEnabled: true,
+  batteryVoiceEnabled: true,
+  batteryTargetLevels: [],
+  autoCareEnabled: true,
+  autoCareReminderEnabled: true,
+  autoCareNight11PmEnabled: true,
+  autoCareScreenAutoOffEnabled: true,
+  autoCareThresholdMinutes: 45,
+  screenPermissionEnabled: false,
   voiceLockEnabled: false,
   voiceLockPin: '4747',
   voiceLockSecretWord: 'Khul ja Zoya',
-  chatMessages: [],
+  isHiddenMode: false,
+  chatMessages: DEFAULT_INITIAL_CHAT_MESSAGES,
   memories: DEFAULT_MEMORIES,
   reminders: DEFAULT_REMINDERS,
   intruderLogs: [],
@@ -202,6 +233,9 @@ export const DEFAULT_PERSISTENT_STATE: ZoyaPersistentSettings = {
     alarms: true,
     full_screen_alarm: true,
     write_settings: true,
+    media_storage: true,
+    screen_scanner: false,
+    device_admin: true,
   },
   hardwareState: {
     wifiEnabled: true,

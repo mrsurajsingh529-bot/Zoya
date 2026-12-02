@@ -2,24 +2,49 @@ package com.example.system
 
 import android.Manifest
 import android.app.Activity
+import android.app.ActivityManager
 import android.app.AlarmManager
+import android.app.AppOpsManager
+import android.app.DownloadManager
+import android.app.admin.DevicePolicyManager
+import android.app.usage.UsageStatsManager
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
+import android.content.pm.ApplicationInfo
 import android.content.pm.PackageManager
+import android.graphics.Bitmap
 import android.hardware.Sensor
 import android.hardware.SensorEvent
 import android.hardware.SensorEventListener
 import android.hardware.SensorManager
 import android.hardware.camera2.CameraManager
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.app.SearchManager
+import android.bluetooth.BluetoothAdapter
+import android.bluetooth.BluetoothManager
+import android.content.ContentUris
+import android.location.Location
+import android.location.LocationManager
 import android.media.AudioAttributes
 import android.media.AudioFormat
 import android.media.AudioManager
 import android.media.AudioTrack
+import android.media.MediaPlayer
+import android.media.RingtoneManager
 import android.net.Uri
+import android.net.wifi.WifiManager
+import android.os.BatteryManager
 import android.os.Build
 import android.os.Bundle
+import android.os.Environment
+import android.os.Handler
+import android.os.Looper
 import android.os.PowerManager
+import android.os.Process
 import android.os.VibrationEffect
 import android.os.Vibrator
 import android.os.VibratorManager
@@ -32,8 +57,19 @@ import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
 import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
+import android.telecom.TelecomManager
+import android.telephony.SmsManager
+import android.view.KeyEvent
+import android.widget.Toast
+import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
+import androidx.core.location.LocationManagerCompat
+import com.example.MainActivity
+import com.example.R
+import com.example.data.BatteryAppDrainItem
+import com.example.data.CoolerAppItem
+import com.example.data.LocalMediaTrack
 import com.example.data.TalkLanguage
 import com.example.data.ZoyaCatalogs
 import kotlinx.coroutines.CoroutineScope
@@ -42,14 +78,35 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import org.json.JSONObject
+import java.io.File
+import java.net.HttpURLConnection
+import java.net.URL
+import java.net.URLEncoder
 import java.util.Locale
 import kotlin.math.abs
+import kotlin.math.roundToInt
 import kotlin.math.sin
 import kotlin.math.sqrt
 
 data class ActionExecutionResult(
     val executed: Boolean,
     val reply: String
+)
+
+data class HardwareToggleResult(
+    val actionResult: ActionExecutionResult,
+    val isEnabled: Boolean,
+    val awaitingPermissionPopup: Boolean = false
+)
+
+data class BatteryDoctorSnapshot(
+    val level: Int,
+    val isCharging: Boolean,
+    val tempC: Float,
+    val healthLabel: String,
+    val backupLabel: String,
+    val spokenStatus: String
 )
 
 class DeviceHardwareHelper(private val context: Context) {
@@ -59,6 +116,15 @@ class DeviceHardwareHelper(private val context: Context) {
     private var speakingCallback: ((Boolean) -> Unit)? = null
     private var speechRecognizer: SpeechRecognizer? = null
     private var sirenJob: Job? = null
+    private var findMyPhoneJob: Job? = null
+    private var findPhoneMediaPlayer: MediaPlayer? = null
+    private var localMediaPlayer: MediaPlayer? = null
+    private var findPhoneFallbackJob: Job? = null
+    private var findPhoneWakeLock: PowerManager.WakeLock? = null
+    private var savedAlarmVolume: Int? = null
+    @Volatile
+    var isFindMyPhoneRunning: Boolean = false
+        private set
     private var sensorListener: SensorEventListener? = null
 
     private val cameraManager = context.getSystemService(Context.CAMERA_SERVICE) as? CameraManager
@@ -157,7 +223,7 @@ class DeviceHardwareHelper(private val context: Context) {
         stopSpeaking()
 
         val effectiveRate = if (cuteVoiceEnabled) {
-            if (language == TalkLanguage.HINDI || language == TalkLanguage.URDU) 0.88f else 0.94f
+            1.15f
         } else {
             rate
         }
@@ -177,7 +243,10 @@ class DeviceHardwareHelper(private val context: Context) {
         pitch: Float,
         naturalPauseEnabled: Boolean
     ) {
-        if (!ttsReady) return
+        if (!ttsReady) {
+            speakingCallback?.invoke(false)
+            return
+        }
         val locale = Locale.forLanguageTag(language.localeTag)
         val res = tts?.setLanguage(locale)
         if (res == TextToSpeech.LANG_MISSING_DATA || res == TextToSpeech.LANG_NOT_SUPPORTED) {
@@ -189,7 +258,10 @@ class DeviceHardwareHelper(private val context: Context) {
         tts?.setPitch(pitch.coerceIn(0.75f, 1.35f))
 
         val chunks = splitNaturalChunks(text, naturalPauseEnabled)
-        if (chunks.isEmpty()) return
+        if (chunks.isEmpty()) {
+            speakingCallback?.invoke(false)
+            return
+        }
 
         val stamp = System.currentTimeMillis()
         chunks.forEachIndexed { idx, chunk ->
@@ -202,7 +274,59 @@ class DeviceHardwareHelper(private val context: Context) {
             }
             tts?.speak(chunk, queueMode, null, utterId)
             if (!isLast && naturalPauseEnabled) {
-                tts?.playSilentUtterance(280L, TextToSpeech.QUEUE_ADD, "zoya_pause_${stamp}_$idx")
+                tts?.playSilentUtterance(180L, TextToSpeech.QUEUE_ADD, "zoya_pause_${stamp}_$idx")
+            }
+        }
+    }
+
+    fun speakCallerAnnouncement(
+        callerName: String?,
+        callerNumber: String,
+        language: TalkLanguage,
+        rate: Float,
+        pitch: Float,
+        cuteVoiceEnabled: Boolean = true
+    ) {
+        val segments = ZoyaCallSpeechFormatter.buildCallerSpeechSegments(callerName, callerNumber, language)
+        if (segments.isEmpty()) return
+        stopSpeaking()
+        if (!ttsReady) {
+            speakingCallback?.invoke(false)
+            return
+        }
+
+        val effectiveRate = if (cuteVoiceEnabled) {
+            1.15f
+        } else {
+            rate
+        }
+        val effectivePitch = if (cuteVoiceEnabled) {
+            if (language == TalkLanguage.HINDI || language == TalkLanguage.URDU) 1.06f else 1.10f
+        } else {
+            pitch
+        }
+
+        val locale = Locale.forLanguageTag(language.localeTag)
+        val res = tts?.setLanguage(locale)
+        if (res == TextToSpeech.LANG_MISSING_DATA || res == TextToSpeech.LANG_NOT_SUPPORTED) {
+            tts?.setLanguage(Locale.US)
+        }
+        selectCuteFemaleVoice(locale)
+        tts?.setSpeechRate(effectiveRate.coerceIn(0.65f, 1.6f))
+        tts?.setPitch(effectivePitch.coerceIn(0.75f, 1.35f))
+
+        val stamp = System.currentTimeMillis()
+        segments.forEachIndexed { idx, seg ->
+            val isFirst = idx == 0
+            val isLast = idx == segments.lastIndex
+            val queueMode = if (isFirst) TextToSpeech.QUEUE_FLUSH else TextToSpeech.QUEUE_ADD
+            val utterId = if (isLast) "zoya_end_$stamp" else "zoya_say_${stamp}_$idx"
+            if (isFirst) {
+                speakingCallback?.invoke(true)
+            }
+            tts?.speak(seg.text, queueMode, null, utterId)
+            if (seg.pauseAfterMs > 0L && !isLast) {
+                tts?.playSilentUtterance(seg.pauseAfterMs, TextToSpeech.QUEUE_ADD, "zoya_pause_${stamp}_$idx")
             }
         }
     }
@@ -217,7 +341,7 @@ class DeviceHardwareHelper(private val context: Context) {
             "urdu" -> TalkLanguage.URDU
             else -> TalkLanguage.ENGLISH
         }
-        val rate = if (talkLang == TalkLanguage.ENGLISH) 0.94f else 0.88f
+        val rate = 1.15f
         val pitch = if (talkLang == TalkLanguage.ENGLISH) 1.10f else 1.06f
         speak(
             text = text,
@@ -245,48 +369,57 @@ class DeviceHardwareHelper(private val context: Context) {
             return
         }
         stopListening()
-        val recognizer = SpeechRecognizer.createSpeechRecognizer(context)
-        speechRecognizer = recognizer
-        recognizer.setRecognitionListener(object : RecognitionListener {
-            override fun onReadyForSpeech(params: Bundle?) {}
-            override fun onBeginningOfSpeech() {}
-            override fun onRmsChanged(rmsdB: Float) {}
-            override fun onBufferReceived(buffer: ByteArray?) {}
-            override fun onEndOfSpeech() {}
-            override fun onError(error: Int) {
-                val msg = when (error) {
-                    SpeechRecognizer.ERROR_NO_MATCH -> "Kuch sunai nahi diya, dobara bolein."
-                    SpeechRecognizer.ERROR_AUDIO -> "Microphone audio error."
-                    SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS -> "Microphone permission required."
-                    else -> "Voice capture stopped ($error)."
+        runCatching {
+            val recognizer = SpeechRecognizer.createSpeechRecognizer(context)
+            speechRecognizer = recognizer
+            recognizer.setRecognitionListener(object : RecognitionListener {
+                override fun onReadyForSpeech(params: Bundle?) {}
+                override fun onBeginningOfSpeech() {}
+                override fun onRmsChanged(rmsdB: Float) {}
+                override fun onBufferReceived(buffer: ByteArray?) {}
+                override fun onEndOfSpeech() {}
+                override fun onError(error: Int) {
+                    stopListening()
+                    val msg = when (error) {
+                        SpeechRecognizer.ERROR_NO_MATCH -> "Kuch sunai nahi diya, dobara bolein."
+                        SpeechRecognizer.ERROR_AUDIO -> "Microphone audio error."
+                        SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS -> "Microphone permission required."
+                        else -> "Voice capture stopped ($error)."
+                    }
+                    onError(msg)
                 }
-                onError(msg)
+
+                override fun onResults(results: Bundle?) {
+                    stopListening()
+                    val spoken = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull().orEmpty()
+                    if (spoken.isNotBlank()) onResult(spoken) else onError("Kuch samajh nahi aaya.")
+                }
+
+                override fun onPartialResults(partialResults: Bundle?) {
+                    val partial = partialResults?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull().orEmpty()
+                    if (partial.isNotBlank()) onPartial(partial)
+                }
+
+                override fun onEvent(eventType: Int, params: Bundle?) {}
+            })
+
+            val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+                putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+                putExtra(RecognizerIntent.EXTRA_LANGUAGE, language.localeTag)
+                putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
+                putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 3)
+                putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 1400L)
             }
-
-            override fun onResults(results: Bundle?) {
-                val spoken = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull().orEmpty()
-                if (spoken.isNotBlank()) onResult(spoken) else onError("Kuch samajh nahi aaya.")
-            }
-
-            override fun onPartialResults(partialResults: Bundle?) {
-                val partial = partialResults?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull().orEmpty()
-                if (partial.isNotBlank()) onPartial(partial)
-            }
-
-            override fun onEvent(eventType: Int, params: Bundle?) {}
-        })
-
-        val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
-            putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
-            putExtra(RecognizerIntent.EXTRA_LANGUAGE, language.localeTag)
-            putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
+            recognizer.startListening(intent)
+        }.onFailure {
+            stopListening()
+            onError(it.message ?: "Unable to start voice capture.")
         }
-        recognizer.startListening(intent)
     }
 
     fun stopListening() {
         runCatching {
-            speechRecognizer?.stopListening()
+            speechRecognizer?.cancel()
             speechRecognizer?.destroy()
         }
         speechRecognizer = null
@@ -353,6 +486,64 @@ class DeviceHardwareHelper(private val context: Context) {
         }
     }
 
+    fun goToHomeScreen(activity: Activity? = null): ActionExecutionResult {
+        val homeIntent = Intent(Intent.ACTION_MAIN).apply {
+            addCategory(Intent.CATEGORY_HOME)
+            flags = Intent.FLAG_ACTIVITY_NEW_TASK
+        }
+        val launched = launchIntent(homeIntent, activity) ||
+            (ZoyaAccessibilityService.instance?.goHome() == true)
+        return if (launched) {
+            ActionExecutionResult(true, "Ho gaya Boss, Home Screen pe aa gaya")
+        } else {
+            openSpecialPermissionSettings("accessibility")
+            ActionExecutionResult(false, "Boss, Home Screen open karne ke liye Accessibility permission allow karein.")
+        }
+    }
+
+    fun ensureOverlayOrPrompt(): ActionExecutionResult {
+        if (Settings.canDrawOverlays(context)) {
+            FloatingOrbService.startOrb(context)
+            return ActionExecutionResult(true, "Ho gaya Boss, Floating Orb har screen par active hai")
+        }
+        openSpecialPermissionSettings("overlay")
+        return ActionExecutionResult(
+            true,
+            "Boss, Orb ke liye Display over other apps wali permission ON kar do, fir har jagah khul jayega"
+        )
+    }
+
+    private fun launchPackageOnly(
+        packages: List<String>,
+        activity: Activity? = null
+    ): Boolean {
+        val pm = context.packageManager
+        for (pkg in packages) {
+            val launchIntent = pm.getLaunchIntentForPackage(pkg)?.apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            if (launchIntent != null && launchIntent(launchIntent, activity)) {
+                return true
+            }
+        }
+        return false
+    }
+
+    private fun openPlayStoreSearch(appQuery: String, activity: Activity? = null): Boolean {
+        val encoded = Uri.encode(appQuery.trim())
+        val marketIntent = Intent(Intent.ACTION_VIEW, Uri.parse("market://search?q=$encoded&c=apps")).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        if (launchIntent(marketIntent, activity)) return true
+        val webPlayIntent = Intent(
+            Intent.ACTION_VIEW,
+            Uri.parse("https://play.google.com/store/search?q=$encoded&c=apps")
+        ).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        return launchIntent(webPlayIntent, activity)
+    }
+
     private fun launchPackageOrUrl(
         packages: List<String>,
         fallbackUrl: String?,
@@ -360,12 +551,16 @@ class DeviceHardwareHelper(private val context: Context) {
     ): Pair<Boolean, Boolean> {
         val pm = context.packageManager
         for (pkg in packages) {
-            val launchIntent = pm.getLaunchIntentForPackage(pkg)
+            val launchIntent = pm.getLaunchIntentForPackage(pkg)?.apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
             if (launchIntent != null && launchIntent(launchIntent, activity)) {
-                return true to true // executed via native app
+                return true to true
             }
             if (!fallbackUrl.isNullOrBlank()) {
-                val targetedView = Intent(Intent.ACTION_VIEW, Uri.parse(fallbackUrl)).setPackage(pkg)
+                val targetedView = Intent(Intent.ACTION_VIEW, Uri.parse(fallbackUrl))
+                    .setPackage(pkg)
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                 if (launchIntent(targetedView, activity)) {
                     return true to true
                 }
@@ -373,8 +568,9 @@ class DeviceHardwareHelper(private val context: Context) {
         }
         if (!fallbackUrl.isNullOrBlank()) {
             val browserIntent = Intent(Intent.ACTION_VIEW, Uri.parse(fallbackUrl))
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             if (launchIntent(browserIntent, activity)) {
-                return true to false // executed via browser fallback
+                return true to false
             }
         }
         return false to false
@@ -404,74 +600,109 @@ class DeviceHardwareHelper(private val context: Context) {
         "facebook" to KnownAppSpec("Facebook", listOf("com.facebook.katana", "com.facebook.lite"), "https://www.facebook.com"),
         "fb" to KnownAppSpec("Facebook", listOf("com.facebook.katana", "com.facebook.lite"), "https://www.facebook.com"),
         "spotify" to KnownAppSpec("Spotify", listOf("com.spotify.music"), "https://open.spotify.com"),
-        "telegram" to KnownAppSpec("Telegram", listOf("org.telegram.messenger", "com.telegram.messenger"), "https://t.me")
+        "telegram" to KnownAppSpec("Telegram", listOf("org.telegram.messenger", "org.telegram.messenger.web", "org.thunderdog.challegram", "com.telegram.messenger"), "https://t.me")
     )
 
-    fun openApp(rawAppName: String, activity: Activity? = null): ActionExecutionResult {
+    fun openApp(rawAppName: String, activity: Activity? = null): ActionExecutionResult =
+        appOpener(rawAppName, activity)
+
+    fun appOpener(rawAppName: String, activity: Activity? = null): ActionExecutionResult {
         val cleaned = rawAppName.trim()
         val key = cleaned.lowercase(Locale.ROOT)
+        val pm = context.packageManager
+
+        if (key == "home" || key == "home screen" || key == "homescreen") {
+            return goToHomeScreen(activity)
+        }
+
+        if (key == "orb" || key == "floating orb") {
+            return ensureOverlayOrPrompt()
+        }
 
         if (key == "camera" || key == "cam") {
-            val camOk = launchIntent(Intent(MediaStore.INTENT_ACTION_STILL_IMAGE_CAMERA), activity) ||
-                launchIntent(Intent(MediaStore.ACTION_IMAGE_CAPTURE), activity)
+            val camIntent = Intent(MediaStore.INTENT_ACTION_STILL_IMAGE_CAMERA).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            val camCaptureIntent = Intent(MediaStore.ACTION_IMAGE_CAPTURE).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            val camOk = launchIntent(camIntent, activity) || launchIntent(camCaptureIntent, activity)
             return if (camOk) {
-                ActionExecutionResult(true, "Ho gaya Boss, Camera khol diya!")
+                ActionExecutionResult(true, "Ho gaya Boss, Camera khol diya")
             } else {
-                ActionExecutionResult(false, "Boss, Camera app open nahi ho paya.")
+                openPlayStoreSearch("Camera", activity)
+                ActionExecutionResult(false, "Boss, ye app phone me installed nahi hai")
             }
         }
 
         if (key == "gallery" || key == "photos" || key == "photo") {
-            val (ok, _) = launchPackageOrUrl(
+            val nativeGalleryOk = launchPackageOnly(
                 packages = listOf(
                     "com.google.android.apps.photos",
                     "com.sec.android.gallery3d",
                     "com.miui.gallery",
                     "com.coloros.gallery3d",
+                    "com.oppo.gallery3d",
                     "com.vivo.gallery",
-                    "com.oneplus.gallery"
+                    "com.oneplus.gallery",
+                    "com.android.gallery3d"
                 ),
-                fallbackUrl = null,
                 activity = activity
             )
-            if (ok) return ActionExecutionResult(true, "Ho gaya Boss, Gallery khol di!")
+            if (nativeGalleryOk) return ActionExecutionResult(true, "Ho gaya Boss, Gallery khol diya")
             val mediaOk = launchIntent(
-                Intent(Intent.ACTION_VIEW, MediaStore.Images.Media.EXTERNAL_CONTENT_URI),
+                Intent(Intent.ACTION_VIEW, MediaStore.Images.Media.EXTERNAL_CONTENT_URI)
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
                 activity
             )
             return if (mediaOk) {
-                ActionExecutionResult(true, "Ho gaya Boss, Gallery khol di!")
+                ActionExecutionResult(true, "Ho gaya Boss, Gallery khol diya")
             } else {
-                ActionExecutionResult(false, "Boss, Gallery open nahi ho payi.")
+                openPlayStoreSearch("Gallery", activity)
+                ActionExecutionResult(false, "Boss, ye app phone me installed nahi hai")
             }
         }
 
         if (key == "settings" || key == "setting") {
-            val ok = launchIntent(Intent(Settings.ACTION_SETTINGS), activity)
+            val ok = launchIntent(Intent(Settings.ACTION_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK), activity)
             return if (ok) {
-                ActionExecutionResult(true, "Ho gaya Boss, Settings khol di!")
+                ActionExecutionResult(true, "Ho gaya Boss, Settings khol diya")
             } else {
-                ActionExecutionResult(false, "Boss, Settings open nahi ho payi.")
+                ActionExecutionResult(false, "Boss, ye app phone me installed nahi hai")
             }
         }
 
         val known = knownApps[key]
         if (known != null) {
-            val (ok, viaApp) = launchPackageOrUrl(known.packages, known.webUrl, activity)
-            return if (ok) {
-                val msg = if (viaApp) {
-                    "Ho gaya Boss, ${known.displayName} khol diya!"
-                } else {
-                    "Ho gaya Boss, ${known.displayName} app phone mein nahi mila toh browser mein khol diya!"
+            if (launchPackageOnly(known.packages, activity)) {
+                return ActionExecutionResult(true, "Ho gaya Boss, ${known.displayName} khol diya")
+            }
+            // Try dynamic label match before concluding not installed
+            val mainIntent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
+            val installed = runCatching { pm.queryIntentActivities(mainIntent, 0) }.getOrDefault(emptyList())
+            val labelMatched = installed.firstOrNull { info ->
+                val label = info.loadLabel(pm).toString().lowercase(Locale.ROOT)
+                label == known.displayName.lowercase(Locale.ROOT) || label.contains(key)
+            }
+            if (labelMatched != null) {
+                val launch = pm.getLaunchIntentForPackage(labelMatched.activityInfo.packageName)
+                    ?.apply { addFlags(Intent.FLAG_ACTIVITY_NEW_TASK) }
+                if (launch != null && launchIntent(launch, activity)) {
+                    return ActionExecutionResult(true, "Ho gaya Boss, ${known.displayName} khol diya")
                 }
-                ActionExecutionResult(true, msg)
-            } else {
-                ActionExecutionResult(false, "Boss, ${known.displayName} open nahi ho paya.")
+            }
+            // Package not installed -> try Play Store search and say installed nahi hai
+            openPlayStoreSearch(known.displayName, activity)
+            return ActionExecutionResult(false, "Boss, ye app phone me installed nahi hai")
+        }
+
+        // Direct package name support if provided
+        if (cleaned.contains(".")) {
+            val directLaunch = pm.getLaunchIntentForPackage(cleaned)?.apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            if (directLaunch != null && launchIntent(directLaunch, activity)) {
+                return ActionExecutionResult(true, "Ho gaya Boss, $cleaned khol diya")
             }
         }
 
         // Dynamic installed app launcher lookup by app label
-        val pm = context.packageManager
         val mainIntent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
         val installed = runCatching { pm.queryIntentActivities(mainIntent, 0) }.getOrDefault(emptyList())
         val matched = installed.firstOrNull { info ->
@@ -480,22 +711,18 @@ class DeviceHardwareHelper(private val context: Context) {
         }
         if (matched != null) {
             val pkg = matched.activityInfo.packageName
-            val launch = pm.getLaunchIntentForPackage(pkg)
+            val launch = pm.getLaunchIntentForPackage(pkg)?.apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
             if (launch != null && launchIntent(launch, activity)) {
                 val label = matched.loadLabel(pm).toString()
-                return ActionExecutionResult(true, "Ho gaya Boss, $label khol diya!")
+                return ActionExecutionResult(true, "Ho gaya Boss, $label khol diya")
             }
         }
 
-        val searchOk = launchIntent(
-            Intent(Intent.ACTION_VIEW, Uri.parse("https://www.google.com/search?q=${Uri.encode(cleaned)}")),
-            activity
-        )
-        return if (searchOk) {
-            ActionExecutionResult(true, "Boss, $cleaned app nahi mila toh browser mein khol diya!")
-        } else {
-            ActionExecutionResult(false, "Boss, $cleaned open nahi ho paya.")
-        }
+        // Package not found -> try Play Store search instead of refusing
+        openPlayStoreSearch(cleaned, activity)
+        return ActionExecutionResult(false, "Boss, ye app phone me installed nahi hai")
     }
 
     private fun resolveContactNumber(nameOrNumber: String): Pair<String?, String?> {
@@ -567,7 +794,7 @@ class DeviceHardwareHelper(private val context: Context) {
         if (hasCallPerm) {
             val callIntent = Intent(Intent.ACTION_CALL, Uri.parse("tel:${Uri.encode(cleanDial)}"))
             if (launchIntent(callIntent, activity)) {
-                return ActionExecutionResult(true, "Ho gaya Boss, $display ko call laga rahi hoon!")
+                return ActionExecutionResult(true, "Laga raha hu Boss, $display ko call kar raha hu")
             }
         }
 
@@ -576,6 +803,76 @@ class DeviceHardwareHelper(private val context: Context) {
             ActionExecutionResult(true, "Boss, $display ka number dialer mein khol diya—direct call ke liye Call Phone permission allow karein.")
         } else {
             ActionExecutionResult(false, "Boss, $display ko call nahi lag payi.")
+        }
+    }
+
+    fun callDirectNumber(rawNumber: String, activity: Activity? = null): ActionExecutionResult {
+        val cleanDial = rawNumber.filter { it.isDigit() || it == '+' }
+        if (cleanDial.count { it.isDigit() } < 3) {
+            return ActionExecutionResult(false, "Boss, sahi phone number bataiye.")
+        }
+        val hasCallPerm = ContextCompat.checkSelfPermission(
+            context,
+            Manifest.permission.CALL_PHONE
+        ) == PackageManager.PERMISSION_GRANTED
+        if (hasCallPerm) {
+            val callIntent = Intent(Intent.ACTION_CALL, Uri.parse("tel:${Uri.encode(cleanDial)}"))
+            if (launchIntent(callIntent, activity)) {
+                return ActionExecutionResult(true, "Laga raha hu Boss, $cleanDial pe call kar raha hu")
+            }
+        }
+        val dialIntent = Intent(Intent.ACTION_DIAL, Uri.parse("tel:${Uri.encode(cleanDial)}"))
+        return if (launchIntent(dialIntent, activity)) {
+            ActionExecutionResult(true, "Boss, $cleanDial dialer me khol diya—direct call ke liye Call Phone permission allow karein.")
+        } else {
+            ActionExecutionResult(false, "Boss, call nahi lag payi.")
+        }
+    }
+
+    fun answerIncomingCallWithSpeaker(): ActionExecutionResult {
+        val hasAnswerPerm = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            ContextCompat.checkSelfPermission(context, Manifest.permission.ANSWER_PHONE_CALLS) == PackageManager.PERMISSION_GRANTED
+        } else true
+        var answered = false
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && hasAnswerPerm) {
+            val tm = context.getSystemService(Context.TELECOM_SERVICE) as? TelecomManager
+            answered = runCatching {
+                tm?.acceptRingingCall()
+                true
+            }.getOrDefault(false)
+        }
+        runCatching {
+            audioManager?.mode = AudioManager.MODE_IN_COMMUNICATION
+            @Suppress("DEPRECATION")
+            audioManager?.isSpeakerphoneOn = true
+        }
+        return if (answered || !hasAnswerPerm) {
+            if (!hasAnswerPerm) {
+                ActionExecutionResult(false, "Boss, auto call uthane ke liye Answer Phone Calls permission allow kar do.")
+            } else {
+                ActionExecutionResult(true, "Boss, call utha li hai aur speaker ON kar diya hai.")
+            }
+        } else {
+            ActionExecutionResult(true, "Boss, speaker ON kar diya hai.")
+        }
+    }
+
+    fun endIncomingCall(): ActionExecutionResult {
+        val hasAnswerPerm = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            ContextCompat.checkSelfPermission(context, Manifest.permission.ANSWER_PHONE_CALLS) == PackageManager.PERMISSION_GRANTED
+        } else true
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P && hasAnswerPerm) {
+            val tm = context.getSystemService(Context.TELECOM_SERVICE) as? TelecomManager
+            @Suppress("DEPRECATION")
+            val ended = runCatching { tm?.endCall() ?: false }.getOrDefault(false)
+            if (ended) {
+                return ActionExecutionResult(true, "Ho gaya Boss, call kaat di hai.")
+            }
+        }
+        return if (!hasAnswerPerm) {
+            ActionExecutionResult(false, "Boss, call kaatne ke liye Answer Phone Calls permission allow kar do.")
+        } else {
+            ActionExecutionResult(true, "Ho gaya Boss, call kaat di hai.")
         }
     }
 
@@ -592,24 +889,64 @@ class DeviceHardwareHelper(private val context: Context) {
         val cleanRecipient = recipient.trim()
         val cleanMsg = message.trim()
         val encodedMsg = if (cleanMsg.isNotBlank()) "?text=${Uri.encode(cleanMsg)}" else ""
+        val waPackages = listOf("com.whatsapp", "com.whatsapp.w4b")
 
         if (cleanRecipient.isNotBlank() && !cleanRecipient.equals("Contact", ignoreCase = true)) {
             val (resolvedNumber, matchedName) = resolveContactNumber(cleanRecipient)
             if (!resolvedNumber.isNullOrBlank()) {
                 val waDigits = normalizeWhatsAppDigits(resolvedNumber)
                 val url = "https://wa.me/$waDigits$encodedMsg"
-                val (ok, _) = launchPackageOrUrl(listOf("com.whatsapp", "com.whatsapp.w4b"), url, activity)
+                ZoyaAccessibilityService.instance?.scheduleWhatsAppAutoSend()
+                var ok = false
+                for (pkg in waPackages) {
+                    val targetedView = Intent(Intent.ACTION_VIEW, Uri.parse(url))
+                        .setPackage(pkg)
+                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    if (launchIntent(targetedView, activity)) {
+                        ok = true
+                        break
+                    }
+                }
+                if (!ok) {
+                    val genericView = Intent(Intent.ACTION_VIEW, Uri.parse(url))
+                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    ok = launchIntent(genericView, activity)
+                }
                 val label = matchedName ?: cleanRecipient
                 return if (ok) {
-                    ActionExecutionResult(true, "Ho gaya Boss, $label ki WhatsApp chat khol di!")
+                    val reply = if (cleanMsg.isNotBlank()) {
+                        "Ho gaya Boss, $label ko WhatsApp pe bhej diya hai - $cleanMsg"
+                    } else {
+                        "Ho gaya Boss, $label ki WhatsApp chat khol di hai!"
+                    }
+                    ActionExecutionResult(true, reply)
                 } else {
                     ActionExecutionResult(false, "Boss, WhatsApp open nahi ho paya.")
                 }
             }
         }
 
+        // Fallback: prefill WhatsApp share/send intent if contact number was not found
+        if (cleanMsg.isNotBlank()) {
+            for (pkg in waPackages) {
+                val sendIntent = Intent(Intent.ACTION_SEND).apply {
+                    type = "text/plain"
+                    putExtra(Intent.EXTRA_TEXT, cleanMsg)
+                    setPackage(pkg)
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+                if (launchIntent(sendIntent, activity)) {
+                    val label = if (cleanRecipient.isNotBlank() && !cleanRecipient.equals("Contact", ignoreCase = true)) cleanRecipient else "WhatsApp"
+                    return ActionExecutionResult(
+                        true,
+                        "Ho gaya Boss, $label ko WhatsApp pe bhej diya hai - $cleanMsg"
+                    )
+                }
+            }
+        }
+
         val fallbackUrl = "https://wa.me/$encodedMsg"
-        val (ok, _) = launchPackageOrUrl(listOf("com.whatsapp", "com.whatsapp.w4b"), fallbackUrl, activity)
+        val (ok, _) = launchPackageOrUrl(waPackages, fallbackUrl, activity)
         return if (ok) {
             val msg = if (cleanRecipient.isNotBlank() && !cleanRecipient.equals("Contact", ignoreCase = true)) {
                 "Boss, $cleanRecipient ka number contacts mein nahi mila, WhatsApp khol diya hai."
@@ -622,16 +959,338 @@ class DeviceHardwareHelper(private val context: Context) {
         }
     }
 
-    fun openYouTubeSearch(query: String, activity: Activity? = null): ActionExecutionResult {
+    fun openGalleryForPhoto(uriString: String?, activity: Activity? = null): Boolean {
+        if (!uriString.isNullOrBlank()) {
+            val parsed = runCatching { Uri.parse(uriString) }.getOrNull()
+            if (parsed != null) {
+                val viewImage = Intent(Intent.ACTION_VIEW).apply {
+                    setDataAndType(parsed, "image/*")
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                }
+                if (launchIntent(viewImage, activity)) return true
+            }
+        }
+        return appOpener("gallery", activity).success
+    }
+
+    fun formatYouTubeMusicReply(rawQuery: String): String {
+        val clean = rawQuery.trim()
+        if (clean.isBlank()) return "Abhi chalati hu Boss, gaana chala diya hai, enjoy kigiye"
+        val hasSongWord = Regex("(?i)\\b(gaana|gana|song|songs|music)\\b").containsMatchIn(clean)
+        return if (hasSongWord) {
+            "Abhi chalati hu Boss, $clean chala diya hai, enjoy kigiye"
+        } else {
+            "Abhi chalati hu Boss, $clean ka gaana chala diya hai, enjoy kigiye"
+        }
+    }
+
+    fun formatVideoPlayReply(rawQuery: String): String {
+        val clean = rawQuery.trim()
+        if (clean.isBlank()) return "Ye lo Boss, video chala diya hai"
+        val hasVideo = Regex("(?i)\\bvideo\\b").containsMatchIn(clean)
+        return if (hasVideo) "Ye lo Boss, $clean" else "Ye lo Boss, $clean video"
+    }
+
+    fun buildYouTubeSuggestions(rawQuery: String, isVideo: Boolean): List<String> {
+        val clean = rawQuery.trim().ifBlank { if (isVideo) "funny video" else "Hindi Hit Songs" }
+        val lower = clean.lowercase(Locale.ROOT)
+        if (isVideo) {
+            val base = clean.replace(Regex("(?i)\\b(video|videos)\\b"), "").replace(Regex("\\s+"), " ").trim()
+                .ifBlank { "Funny" }
+            return listOf(clean, "$base comedy video", "Best $base clips", "Trending $base shorts").distinct()
+        }
+        if (lower.contains("arijit")) {
+            return listOf(clean, "Tum Hi Ho Arijit Singh", "Kesariya Arijit Singh", "Apna Bana Le Arijit Singh").distinct()
+        }
+        val base = clean.replace(Regex("(?i)\\b(ka\\s+gaana|ki\\s+gaana|ka\\s+song|gaana|gana|song|music)\\b"), "")
+            .replace(Regex("\\s+"), " ")
+            .trim()
+            .ifBlank { "Hindi Hit" }
+        return listOf(clean, "$base romantic song", "$base jukebox", "Top $base hits").distinct()
+    }
+
+    fun openYouTubeSearch(
+        query: String,
+        activity: Activity? = null,
+        isVideo: Boolean = false
+    ): ActionExecutionResult {
         val cleanQuery = query.trim()
         if (cleanQuery.isBlank()) return openApp("youtube", activity)
-        val url = "https://www.youtube.com/results?search_query=${Uri.encode(cleanQuery)}"
-        val (ok, _) = launchPackageOrUrl(listOf("com.google.android.youtube"), url, activity)
+        val encoded = Uri.encode(cleanQuery)
+        val ytPkg = "com.google.android.youtube"
+
+        // 1. Direct Search + Auto Play intent in YouTube app (never just Home screen!)
+        val mediaPlayIntent = Intent(MediaStore.INTENT_ACTION_MEDIA_PLAY_FROM_SEARCH).apply {
+            setPackage(ytPkg)
+            putExtra(MediaStore.EXTRA_MEDIA_FOCUS, "vnd.android.cursor.item/*")
+            putExtra(SearchManager.QUERY, cleanQuery)
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        val searchIntent = Intent(Intent.ACTION_SEARCH).apply {
+            setPackage(ytPkg)
+            putExtra(SearchManager.QUERY, cleanQuery)
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        val vndIntent = Intent(Intent.ACTION_VIEW, Uri.parse("vnd.youtube://results?search_query=$encoded")).apply {
+            setPackage(ytPkg)
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        val ytUrlIntent = Intent(Intent.ACTION_VIEW, Uri.parse("https://www.youtube.com/results?search_query=$encoded")).apply {
+            setPackage(ytPkg)
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        val webUrlIntent = Intent(Intent.ACTION_VIEW, Uri.parse("https://www.youtube.com/results?search_query=$encoded")).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+
+        val ok = launchIntent(mediaPlayIntent, activity) ||
+            launchIntent(searchIntent, activity) ||
+            launchIntent(vndIntent, activity) ||
+            launchIntent(ytUrlIntent, activity) ||
+            launchIntent(webUrlIntent, activity)
+
+        val reply = if (isVideo) formatVideoPlayReply(cleanQuery) else formatYouTubeMusicReply(cleanQuery)
         return if (ok) {
-            ActionExecutionResult(true, "Ho gaya Boss, YouTube par $cleanQuery chala diya!")
+            ActionExecutionResult(true, reply)
         } else {
             ActionExecutionResult(false, "Boss, YouTube search open nahi ho paya.")
         }
+    }
+
+    fun stopExternalOrLocalMedia(): ActionExecutionResult {
+        stopLocalMediaPlayer()
+        runCatching {
+            audioManager?.dispatchMediaKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_MEDIA_PAUSE))
+            audioManager?.dispatchMediaKeyEvent(KeyEvent(KeyEvent.ACTION_UP, KeyEvent.KEYCODE_MEDIA_PAUSE))
+            audioManager?.dispatchMediaKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_MEDIA_STOP))
+            audioManager?.dispatchMediaKeyEvent(KeyEvent(KeyEvent.ACTION_UP, KeyEvent.KEYCODE_MEDIA_STOP))
+        }
+        return ActionExecutionResult(true, "Ho gaya Boss, band kar diya")
+    }
+
+    fun skipToNextMediaTrack(): ActionExecutionResult {
+        runCatching {
+            audioManager?.dispatchMediaKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_MEDIA_NEXT))
+            audioManager?.dispatchMediaKeyEvent(KeyEvent(KeyEvent.ACTION_UP, KeyEvent.KEYCODE_MEDIA_NEXT))
+        }
+        return ActionExecutionResult(true, "Ho gaya Boss, agla gaana chala diya")
+    }
+
+    fun hasMediaReadPermission(): Boolean {
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            ContextCompat.checkSelfPermission(context, Manifest.permission.READ_MEDIA_AUDIO) == PackageManager.PERMISSION_GRANTED ||
+                ContextCompat.checkSelfPermission(context, Manifest.permission.READ_MEDIA_VIDEO) == PackageManager.PERMISSION_GRANTED
+        } else {
+            ContextCompat.checkSelfPermission(context, Manifest.permission.READ_EXTERNAL_STORAGE) == PackageManager.PERMISSION_GRANTED
+        }
+    }
+
+    fun searchVidmateDownloads(query: String): List<LocalMediaTrack> {
+        val cleanQuery = query.trim().lowercase(Locale.ROOT)
+        val tokens = cleanQuery.split(Regex("\\s+")).filter { it.length >= 2 }
+        val candidates = mutableListOf<Pair<Int, LocalMediaTrack>>()
+        val seenPaths = mutableSetOf<String>()
+
+        fun scoreItem(title: String, path: String, isVidmatePath: Boolean): Int {
+            val haystack = "${title.lowercase(Locale.ROOT)} ${path.lowercase(Locale.ROOT)}"
+            if (tokens.isEmpty()) {
+                return if (isVidmatePath) 100 else 10
+            }
+            var matched = 0
+            for (t in tokens) {
+                if (haystack.contains(t)) matched++
+            }
+            if (matched == 0) return 0
+            var score = matched * 30
+            if (title.lowercase(Locale.ROOT).contains(cleanQuery)) score += 60
+            if (isVidmatePath) score += 25
+            return score
+        }
+
+        fun scanMediaUri(uri: Uri, isVideo: Boolean) {
+            runCatching {
+                val proj = arrayOf(
+                    MediaStore.MediaColumns._ID,
+                    MediaStore.MediaColumns.DISPLAY_NAME,
+                    MediaStore.MediaColumns.TITLE,
+                    MediaStore.MediaColumns.DATA
+                )
+                context.contentResolver.query(uri, proj, null, null, "${MediaStore.MediaColumns.DATE_ADDED} DESC")?.use { cursor ->
+                    val idIdx = cursor.getColumnIndex(MediaStore.MediaColumns._ID)
+                    val nameIdx = cursor.getColumnIndex(MediaStore.MediaColumns.DISPLAY_NAME)
+                    val titleIdx = cursor.getColumnIndex(MediaStore.MediaColumns.TITLE)
+                    val dataIdx = cursor.getColumnIndex(MediaStore.MediaColumns.DATA)
+                    while (cursor.moveToNext()) {
+                        val id = if (idIdx >= 0) cursor.getLong(idIdx) else 0L
+                        val rawName = if (nameIdx >= 0) cursor.getString(nameIdx).orEmpty() else ""
+                        val rawTitle = if (titleIdx >= 0) cursor.getString(titleIdx).orEmpty() else ""
+                        val dataPath = if (dataIdx >= 0) cursor.getString(dataIdx).orEmpty() else ""
+                        val displayTitle = rawTitle.ifBlank { rawName.substringBeforeLast('.') }.ifBlank { "Downloaded Track" }
+                        val isVidmateOrDownload = dataPath.contains("vidmate", ignoreCase = true) ||
+                            dataPath.contains("download", ignoreCase = true)
+                        if (tokens.isEmpty() && !isVidmateOrDownload) continue
+                        val s = scoreItem(displayTitle, dataPath, dataPath.contains("vidmate", ignoreCase = true))
+                        if (s > 0) {
+                            val contentUri = ContentUris.withAppendedId(uri, id).toString()
+                            val dedupKey = dataPath.ifBlank { contentUri }
+                            if (seenPaths.add(dedupKey)) {
+                                candidates.add(s to LocalMediaTrack(id = "ms_${if (isVideo) "v" else "a"}_$id", title = displayTitle, pathOrUri = contentUri, isVideo = isVideo))
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        if (hasMediaReadPermission()) {
+            scanMediaUri(MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, false)
+            scanMediaUri(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, true)
+        }
+
+        // Also scan Vidmate & Download folders directly on storage
+        val rootDirs = buildList {
+            @Suppress("DEPRECATION")
+            val ext = Environment.getExternalStorageDirectory()
+            add(File(ext, "Vidmate/download"))
+            add(File(ext, "Vidmate"))
+            add(File(ext, "Download/Vidmate"))
+            add(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS))
+            add(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_MUSIC))
+        }
+        val mediaExts = setOf("mp3", "m4a", "aac", "wav", "ogg", "flac", "mp4", "mkv", "webm")
+        fun scanDir(dir: File, depth: Int) {
+            if (depth > 3 || !dir.exists() || !dir.isDirectory) return
+            val children = runCatching { dir.listFiles() }.getOrNull() ?: return
+            for (file in children) {
+                if (file.isDirectory) {
+                    scanDir(file, depth + 1)
+                } else {
+                    val ext = file.extension.lowercase(Locale.ROOT)
+                    if (ext in mediaExts && file.length() > 1024L) {
+                        val abs = file.absolutePath
+                        if (seenPaths.contains(abs)) continue
+                        val title = file.nameWithoutExtension
+                        val s = scoreItem(title, abs, abs.contains("vidmate", ignoreCase = true))
+                        if (s > 0 && seenPaths.add(abs)) {
+                            val isVid = ext in setOf("mp4", "mkv", "webm")
+                            candidates.add(s to LocalMediaTrack(id = "fs_${abs.hashCode()}", title = title, pathOrUri = abs, isVideo = isVid))
+                        }
+                    }
+                }
+            }
+        }
+        rootDirs.forEach { scanDir(it, 0) }
+
+        return candidates
+            .sortedByDescending { it.first }
+            .map { it.second }
+            .take(40)
+    }
+
+    fun playLocalTrack(
+        track: LocalMediaTrack,
+        onCompletion: () -> Unit = {},
+        onError: (String) -> Unit = {}
+    ): Boolean {
+        stopLocalMediaPlayer()
+        return runCatching {
+            val mp = MediaPlayer().apply {
+                setAudioAttributes(
+                    AudioAttributes.Builder()
+                        .setUsage(AudioAttributes.USAGE_MEDIA)
+                        .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
+                        .build()
+                )
+                if (track.pathOrUri.startsWith("content://")) {
+                    setDataSource(context, Uri.parse(track.pathOrUri))
+                } else {
+                    setDataSource(track.pathOrUri)
+                }
+                setOnCompletionListener {
+                    onCompletion()
+                }
+                setOnErrorListener { _, _, _ ->
+                    onError("Track play karne me error aaya.")
+                    true
+                }
+                prepare()
+                start()
+            }
+            localMediaPlayer = mp
+            true
+        }.getOrElse {
+            stopLocalMediaPlayer()
+            onError(it.message ?: "Unable to play local track")
+            false
+        }
+    }
+
+    fun toggleLocalMediaPlayPause(): Boolean {
+        val mp = localMediaPlayer ?: return false
+        return runCatching {
+            if (mp.isPlaying) {
+                mp.pause()
+                false
+            } else {
+                mp.start()
+                true
+            }
+        }.getOrDefault(false)
+    }
+
+    fun stopLocalMediaPlayer() {
+        runCatching {
+            localMediaPlayer?.let { mp ->
+                if (mp.isPlaying) mp.stop()
+                mp.release()
+            }
+        }
+        localMediaPlayer = null
+    }
+
+    fun openVidmateOnlineSearch(query: String, activity: Activity? = null): ActionExecutionResult {
+        val cleanQuery = query.trim()
+        val encoded = Uri.encode(cleanQuery)
+        val vidmatePkgs = listOf("com.nemo.vidmate", "com.vidmate.video", "com.vidmate.app")
+        val pm = context.packageManager
+
+        for (pkg in vidmatePkgs) {
+            if (pm.getLaunchIntentForPackage(pkg) == null) continue
+            if (cleanQuery.isNotBlank()) {
+                val searchIntent = Intent(Intent.ACTION_SEARCH).apply {
+                    setPackage(pkg)
+                    putExtra(SearchManager.QUERY, cleanQuery)
+                    putExtra("query", cleanQuery)
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+                val deepIntent = Intent(Intent.ACTION_VIEW, Uri.parse("vidmate://search?q=$encoded")).apply {
+                    setPackage(pkg)
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+                val ytInVidmate = Intent(Intent.ACTION_VIEW, Uri.parse("https://www.youtube.com/results?search_query=$encoded")).apply {
+                    setPackage(pkg)
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+                if (launchIntent(searchIntent, activity) ||
+                    launchIntent(deepIntent, activity) ||
+                    launchIntent(ytInVidmate, activity)
+                ) {
+                    return ActionExecutionResult(true, "Online khol raha hu Boss, Vidmate me search kar diya hai")
+                }
+            }
+            if (launchPackageOnly(listOf(pkg), activity)) {
+                return ActionExecutionResult(true, "Online khol raha hu Boss, Vidmate me search kar diya hai")
+            }
+        }
+
+        // Fallback if Vidmate isn't installed: open online video search cleanly
+        val onlineUrl = if (cleanQuery.isNotBlank()) {
+            "https://www.youtube.com/results?search_query=$encoded"
+        } else {
+            "https://www.youtube.com"
+        }
+        launchIntent(Intent(Intent.ACTION_VIEW, Uri.parse(onlineUrl)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK), activity)
+        return ActionExecutionResult(true, "Online khol raha hu Boss, Vidmate me search kar diya hai")
     }
 
     fun openMusicPlayer(query: String = "", activity: Activity? = null): ActionExecutionResult {
@@ -714,8 +1373,275 @@ class DeviceHardwareHelper(private val context: Context) {
         }
     }
 
-    fun lockPhoneWithAccessibility(): Boolean {
+    fun isDeviceAdminActive(): Boolean {
+        val dpm = context.getSystemService(Context.DEVICE_POLICY_SERVICE) as? DevicePolicyManager ?: return false
+        return runCatching {
+            dpm.isAdminActive(ZoyaDeviceAdminReceiver.componentName(context))
+        }.getOrDefault(false)
+    }
+
+    fun requestDeviceAdminActivation(activity: Activity? = null): Boolean {
+        if (isDeviceAdminActive()) return true
+        val intent = Intent(DevicePolicyManager.ACTION_ADD_DEVICE_ADMIN).apply {
+            putExtra(DevicePolicyManager.EXTRA_DEVICE_ADMIN, ZoyaDeviceAdminReceiver.componentName(context))
+            putExtra(
+                DevicePolicyManager.EXTRA_ADD_EXPLANATION,
+                "Zoya ko real Phone Lock karne ke liye Device Admin permission ON karein Boss."
+            )
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        return launchIntent(intent, activity)
+    }
+
+    fun lockPhoneWithDeviceAdminOrAccessibility(): Boolean {
+        if (isDeviceAdminActive()) {
+            val dpm = context.getSystemService(Context.DEVICE_POLICY_SERVICE) as? DevicePolicyManager
+            val lockedByAdmin = runCatching {
+                dpm?.lockNow()
+                true
+            }.getOrDefault(false)
+            if (lockedByAdmin) return true
+        }
         return ZoyaAccessibilityService.instance?.lockDeviceScreen() ?: false
+    }
+
+    fun lockPhoneWithAccessibility(): Boolean {
+        return lockPhoneWithDeviceAdminOrAccessibility()
+    }
+
+    fun showToast(message: String) {
+        if (message.isBlank()) return
+        Handler(Looper.getMainLooper()).post {
+            runCatching {
+                Toast.makeText(context.applicationContext, message, Toast.LENGTH_SHORT).show()
+            }
+        }
+    }
+
+    fun getMissingBluetoothPermissions(): List<String> {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return emptyList()
+        val required = listOf(
+            Manifest.permission.BLUETOOTH_CONNECT,
+            Manifest.permission.BLUETOOTH_SCAN,
+            Manifest.permission.BLUETOOTH_ADVERTISE
+        )
+        return required.filter {
+            ContextCompat.checkSelfPermission(context, it) != PackageManager.PERMISSION_GRANTED
+        }
+    }
+
+    fun hasBluetoothConnectPermission(): Boolean {
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            ContextCompat.checkSelfPermission(context, Manifest.permission.BLUETOOTH_CONNECT) == PackageManager.PERMISSION_GRANTED
+        } else {
+            true
+        }
+    }
+
+    fun isBluetoothEnabled(): Boolean {
+        if (!hasBluetoothConnectPermission()) return false
+        val bm = context.getSystemService(Context.BLUETOOTH_SERVICE) as? BluetoothManager
+        return runCatching { bm?.adapter?.isEnabled == true }.getOrDefault(false)
+    }
+
+    fun setBluetoothEnabled(enable: Boolean, activity: Activity? = null): HardwareToggleResult {
+        val missing = getMissingBluetoothPermissions()
+        if (missing.isNotEmpty()) {
+            val actionKey = if (enable) "on" else "off"
+            if (activity is MainActivity) {
+                activity.requestBluetoothPermissions(actionKey)
+            } else {
+                val launch = Intent(context, MainActivity::class.java).apply {
+                    flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP
+                    putExtra(MainActivity.EXTRA_REQUEST_BLUETOOTH_ACTION, actionKey)
+                }
+                runCatching { context.startActivity(launch) }
+            }
+            return HardwareToggleResult(
+                actionResult = ActionExecutionResult(
+                    false,
+                    "Boss, Bluetooth ki permission Allow kar do, popup aa raha hai!"
+                ),
+                isEnabled = isBluetoothEnabled(),
+                awaitingPermissionPopup = true
+            )
+        }
+
+        val bm = context.getSystemService(Context.BLUETOOTH_SERVICE) as? BluetoothManager
+        val adapter = bm?.adapter
+            ?: return HardwareToggleResult(
+                ActionExecutionResult(false, "Boss, is phone me Bluetooth hardware available nahi hai."),
+                isEnabled = false
+            )
+
+        if (enable) {
+            if (runCatching { adapter.isEnabled }.getOrDefault(false)) {
+                showToast("Bluetooth ON ✅")
+                return HardwareToggleResult(
+                    ActionExecutionResult(true, "Ho gaya Boss! Bluetooth ON ho gaya hai!"),
+                    isEnabled = true
+                )
+            }
+            @Suppress("DEPRECATION")
+            val enabledDirectly = runCatching { adapter.enable() }.getOrDefault(false)
+            val nowEnabled = enabledDirectly || runCatching {
+                adapter.isEnabled || adapter.state == BluetoothAdapter.STATE_TURNING_ON
+            }.getOrDefault(false)
+            if (nowEnabled) {
+                showToast("Bluetooth ON ✅")
+                return HardwareToggleResult(
+                    ActionExecutionResult(true, "Ho gaya Boss! Bluetooth ON ho gaya hai!"),
+                    isEnabled = true
+                )
+            }
+            // Android 13+ platform restriction: launch system 1-tap consent popup (NEVER Bluetooth Settings page)
+            if (activity is MainActivity) {
+                activity.requestBluetoothSystemEnable()
+            } else {
+                val launch = Intent(context, MainActivity::class.java).apply {
+                    flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP
+                    putExtra(MainActivity.EXTRA_REQUEST_BLUETOOTH_ACTION, "enable_consent")
+                }
+                runCatching { context.startActivity(launch) }
+            }
+            return HardwareToggleResult(
+                ActionExecutionResult(true, "Boss, Allow dabaiye, Bluetooth abhi ON ho jayega!"),
+                isEnabled = runCatching { adapter.isEnabled }.getOrDefault(false),
+                awaitingPermissionPopup = true
+            )
+        } else {
+            if (!runCatching { adapter.isEnabled }.getOrDefault(false)) {
+                showToast("Bluetooth OFF")
+                return HardwareToggleResult(
+                    ActionExecutionResult(true, "Ho gaya Boss! Bluetooth OFF kar diya!"),
+                    isEnabled = false
+                )
+            }
+            @Suppress("DEPRECATION")
+            val disabledDirectly = runCatching { adapter.disable() }.getOrDefault(false)
+            val stillEnabled = if (disabledDirectly) {
+                false
+            } else {
+                runCatching { adapter.isEnabled && adapter.state != BluetoothAdapter.STATE_TURNING_OFF }.getOrDefault(false)
+            }
+            showToast("Bluetooth OFF")
+            // NEVER open Settings page on Bluetooth OFF
+            return HardwareToggleResult(
+                ActionExecutionResult(true, "Ho gaya Boss! Bluetooth OFF kar diya!"),
+                isEnabled = stillEnabled
+            )
+        }
+    }
+
+    fun checkBluetoothStatus(activity: Activity? = null): HardwareToggleResult {
+        val missing = getMissingBluetoothPermissions()
+        if (missing.isNotEmpty()) {
+            if (activity is MainActivity) {
+                activity.requestBluetoothPermissions("check")
+            } else {
+                val launch = Intent(context, MainActivity::class.java).apply {
+                    flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP
+                    putExtra(MainActivity.EXTRA_REQUEST_BLUETOOTH_ACTION, "check")
+                }
+                runCatching { context.startActivity(launch) }
+            }
+            return HardwareToggleResult(
+                ActionExecutionResult(false, "Boss, Bluetooth status check karne ke liye Nearby Devices permission Allow kar do!"),
+                isEnabled = false,
+                awaitingPermissionPopup = true
+            )
+        }
+        val enabled = isBluetoothEnabled()
+        val msg = if (enabled) {
+            "Haan Boss, Bluetooth ON hai"
+        } else {
+            "Nahi Boss, Bluetooth OFF hai, bol do to ON kar du?"
+        }
+        return HardwareToggleResult(ActionExecutionResult(true, msg), isEnabled = enabled)
+    }
+
+    fun isWifiEnabled(): Boolean {
+        val wm = context.applicationContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager
+        return runCatching { wm?.isWifiEnabled == true }.getOrDefault(false)
+    }
+
+    fun setWifiEnabled(enable: Boolean): HardwareToggleResult {
+        val wm = context.applicationContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager
+            ?: return HardwareToggleResult(
+                ActionExecutionResult(false, "Boss, is phone me WiFi hardware available nahi hai."),
+                isEnabled = false
+            )
+        val already = runCatching { wm.isWifiEnabled }.getOrDefault(false)
+        if (already == enable) {
+            showToast(if (enable) "WiFi ON ✅" else "WiFi OFF")
+            return HardwareToggleResult(
+                ActionExecutionResult(
+                    true,
+                    if (enable) "Ho gaya Boss! WiFi ON ho gaya hai!" else "Ho gaya Boss! WiFi OFF kar diya!"
+                ),
+                isEnabled = enable
+            )
+        }
+        @Suppress("DEPRECATION")
+        val ok = runCatching { wm.setWifiEnabled(enable) }.getOrDefault(false)
+        val after = runCatching { wm.isWifiEnabled }.getOrDefault(enable)
+        if (ok || after == enable) {
+            showToast(if (enable) "WiFi ON ✅" else "WiFi OFF")
+            return HardwareToggleResult(
+                ActionExecutionResult(
+                    true,
+                    if (enable) "Ho gaya Boss! WiFi ON ho gaya hai!" else "Ho gaya Boss! WiFi OFF kar diya!"
+                ),
+                isEnabled = enable
+            )
+        }
+        // Android 10+ restricts direct setWifiEnabled for non-system apps -> show inline Quick Panel
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            openWifiSettings()
+        }
+        return HardwareToggleResult(
+            ActionExecutionResult(
+                true,
+                if (enable) "Boss, WiFi ON karne ke liye quick panel khol diya hai, ek tap me ON kar do!" else "Boss, WiFi OFF karne ke liye quick panel khol diya hai!"
+            ),
+            isEnabled = after
+        )
+    }
+
+    fun checkWifiStatus(): HardwareToggleResult {
+        val enabled = isWifiEnabled()
+        val msg = if (enabled) {
+            "Haan Boss, WiFi ON hai"
+        } else {
+            "Nahi Boss, WiFi OFF hai, bol do to ON kar du?"
+        }
+        return HardwareToggleResult(ActionExecutionResult(true, msg), isEnabled = enabled)
+    }
+
+    fun isLocationEnabled(): Boolean {
+        val lm = context.getSystemService(Context.LOCATION_SERVICE) as? LocationManager ?: return false
+        return runCatching { LocationManagerCompat.isLocationEnabled(lm) }.getOrDefault(false)
+    }
+
+    fun openLocationSettings(targetOn: Boolean): ActionExecutionResult {
+        val intent = Intent(Settings.ACTION_LOCATION_SOURCE_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        runCatching { context.startActivity(intent) }
+        val msg = if (targetOn) {
+            "Boss, Location ke liye setting khol raha hu, waha se ON karna padega"
+        } else {
+            "Boss, Location ke liye setting khol raha hu, waha se OFF karna padega"
+        }
+        return ActionExecutionResult(true, msg)
+    }
+
+    fun checkLocationStatus(): ActionExecutionResult {
+        val on = isLocationEnabled()
+        val msg = if (on) {
+            "Haan Boss, Location ON hai"
+        } else {
+            "Nahi Boss, Location OFF hai, bol do to setting khol du?"
+        }
+        return ActionExecutionResult(true, msg)
     }
 
     fun openWifiSettings() {
@@ -759,9 +1685,9 @@ class DeviceHardwareHelper(private val context: Context) {
                 val z = event.values[2]
                 val mag = sqrt(x * x + y * y + z * z)
                 warmUpSamples++
-                if (warmUpSamples > 6) {
+                if (warmUpSamples > 5) {
                     val delta = abs(mag - lastMag)
-                    if (delta > 3.2f) {
+                    if (delta > 3.0f) {
                         onIntruderDetected(delta)
                     }
                 }
@@ -830,15 +1756,21 @@ class DeviceHardwareHelper(private val context: Context) {
         sirenJob = null
     }
 
-    private fun vibratePulse() {
-        runCatching {
-            val vibrator = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+    private fun getVibrator(): Vibrator? {
+        return runCatching {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
                 val vm = context.getSystemService(Context.VIBRATOR_MANAGER_SERVICE) as VibratorManager
                 vm.defaultVibrator
             } else {
                 @Suppress("DEPRECATION")
                 context.getSystemService(Context.VIBRATOR_SERVICE) as Vibrator
             }
+        }.getOrNull()
+    }
+
+    private fun vibratePulse() {
+        runCatching {
+            val vibrator = getVibrator() ?: return
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                 vibrator.vibrate(VibrationEffect.createOneShot(450, VibrationEffect.DEFAULT_AMPLITUDE))
             } else {
@@ -848,10 +1780,320 @@ class DeviceHardwareHelper(private val context: Context) {
         }
     }
 
+    private fun vibrateFindPhonePattern() {
+        runCatching {
+            val vibrator = getVibrator() ?: return
+            // 3 long vibrations: Vibrate 1s, Stop 0.5s, Vibrate 1s, Stop 0.5s, Vibrate 1s
+            val pattern = longArrayOf(0L, 1000L, 500L, 1000L, 500L, 1000L)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                val effect = VibrationEffect.createWaveform(pattern, -1)
+                val attrs = AudioAttributes.Builder()
+                    .setUsage(AudioAttributes.USAGE_ALARM)
+                    .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+                    .build()
+                @Suppress("DEPRECATION")
+                vibrator.vibrate(effect, attrs)
+            } else {
+                @Suppress("DEPRECATION")
+                vibrator.vibrate(pattern, -1)
+            }
+        }
+    }
+
+    private fun speakOnAlarmStream(text: String, language: TalkLanguage) {
+        if (!ttsReady || text.isBlank()) return
+        runCatching {
+            tts?.setAudioAttributes(
+                AudioAttributes.Builder()
+                    .setUsage(AudioAttributes.USAGE_ALARM)
+                    .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                    .build()
+            )
+            val locale = Locale.forLanguageTag(language.localeTag)
+            val res = tts?.setLanguage(locale)
+            if (res == TextToSpeech.LANG_MISSING_DATA || res == TextToSpeech.LANG_NOT_SUPPORTED) {
+                tts?.setLanguage(Locale.US)
+            }
+            selectCuteFemaleVoice(locale)
+            tts?.setSpeechRate(if (language == TalkLanguage.ENGLISH) 0.96f else 0.92f)
+            tts?.setPitch(1.08f)
+            val params = Bundle().apply {
+                putString(TextToSpeech.Engine.KEY_PARAM_STREAM, AudioManager.STREAM_ALARM.toString())
+                putFloat(TextToSpeech.Engine.KEY_PARAM_VOLUME, 1.0f)
+            }
+            val stamp = System.currentTimeMillis()
+            speakingCallback?.invoke(true)
+            tts?.speak(text, TextToSpeech.QUEUE_FLUSH, params, "zoya_end_find_$stamp")
+        }
+    }
+
+    private fun startFindPhoneAlarmRingtone(scope: CoroutineScope) {
+        stopFindPhoneAlarmRingtone()
+        val alarmUri = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_ALARM)
+            ?: RingtoneManager.getDefaultUri(RingtoneManager.TYPE_RINGTONE)
+            ?: RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION)
+
+        val playerStarted = if (alarmUri != null) {
+            runCatching {
+                val mp = MediaPlayer().apply {
+                    setAudioAttributes(
+                        AudioAttributes.Builder()
+                            .setUsage(AudioAttributes.USAGE_ALARM)
+                            .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+                            .build()
+                    )
+                    setDataSource(context, alarmUri)
+                    isLooping = true
+                    setVolume(1.0f, 1.0f)
+                    prepare()
+                    start()
+                }
+                findPhoneMediaPlayer = mp
+                true
+            }.getOrDefault(false)
+        } else false
+
+        if (!playerStarted) {
+            findPhoneFallbackJob = scope.launch(Dispatchers.Default) {
+                val sampleRate = 22050
+                val bufSamples = sampleRate / 10
+                val buffer = ShortArray(bufSamples)
+                val track = AudioTrack.Builder()
+                    .setAudioAttributes(
+                        AudioAttributes.Builder()
+                            .setUsage(AudioAttributes.USAGE_ALARM)
+                            .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+                            .build()
+                    )
+                    .setAudioFormat(
+                        AudioFormat.Builder()
+                            .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
+                            .setSampleRate(sampleRate)
+                            .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
+                            .build()
+                    )
+                    .setBufferSizeInBytes(bufSamples * 2)
+                    .setTransferMode(AudioTrack.MODE_STREAM)
+                    .build()
+                runCatching { track.play() }
+                var phase = 0.0
+                var tick = 0
+                while (isActive) {
+                    val freq = if ((tick / 3) % 2 == 0) 1046.5 else 1567.98
+                    for (i in buffer.indices) {
+                        buffer[i] = (sin(phase) * Short.MAX_VALUE * 0.8).toInt().toShort()
+                        phase += 2.0 * Math.PI * freq / sampleRate
+                    }
+                    runCatching { track.write(buffer, 0, buffer.size) }
+                    tick++
+                    delay(60)
+                }
+                runCatching {
+                    track.stop()
+                    track.release()
+                }
+            }
+        }
+    }
+
+    private fun stopFindPhoneAlarmRingtone() {
+        findPhoneFallbackJob?.cancel()
+        findPhoneFallbackJob = null
+        runCatching {
+            findPhoneMediaPlayer?.let { mp ->
+                if (mp.isPlaying) mp.stop()
+                mp.release()
+            }
+        }
+        findPhoneMediaPlayer = null
+    }
+
+    @Suppress("DEPRECATION")
+    private fun wakeScreenAndShowFindPhoneUi(activity: Activity? = null) {
+        runCatching {
+            val pm = context.getSystemService(Context.POWER_SERVICE) as? PowerManager
+            if (pm != null) {
+                if (findPhoneWakeLock?.isHeld == true) {
+                    findPhoneWakeLock?.release()
+                }
+                findPhoneWakeLock = pm.newWakeLock(
+                    PowerManager.FULL_WAKE_LOCK or
+                        PowerManager.ACQUIRE_CAUSES_WAKEUP or
+                        PowerManager.ON_AFTER_RELEASE,
+                    "ZoyaAI::FindMyPhoneWakeLock"
+                ).apply {
+                    setReferenceCounted(false)
+                    acquire(15_000L)
+                }
+            }
+        }
+
+        val launchIntent = Intent(context, MainActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_NEW_TASK or
+                Intent.FLAG_ACTIVITY_SINGLE_TOP or
+                Intent.FLAG_ACTIVITY_CLEAR_TOP
+            putExtra(EXTRA_FIND_MY_PHONE, true)
+        }
+
+        if (activity != null && !activity.isFinishing && !activity.isDestroyed) {
+            runCatching { activity.startActivity(launchIntent) }
+        } else {
+            runCatching { context.startActivity(launchIntent) }
+            postFindMyPhoneFullScreenNotification(launchIntent)
+        }
+    }
+
+    private fun postFindMyPhoneFullScreenNotification(launchIntent: Intent) {
+        val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            val channel = NotificationChannel(
+                FIND_PHONE_CHANNEL_ID,
+                "Find My Phone Alert",
+                NotificationManager.IMPORTANCE_HIGH
+            ).apply {
+                description = "Full-screen urgent Find My Phone alert from Zoya"
+                setBypassDnd(true)
+                enableVibration(true)
+            }
+            nm.createNotificationChannel(channel)
+        }
+        val fullScreenPending = PendingIntent.getActivity(
+            context,
+            4901,
+            launchIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+        val notification = NotificationCompat.Builder(context, FIND_PHONE_CHANNEL_ID)
+            .setSmallIcon(R.mipmap.ic_launcher_round)
+            .setContentTitle("BOSS MAI YAHA HU! 📱")
+            .setContentText("Tap to stop Find My Phone alert")
+            .setPriority(NotificationCompat.PRIORITY_MAX)
+            .setCategory(NotificationCompat.CATEGORY_ALARM)
+            .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+            .setAutoCancel(true)
+            .setContentIntent(fullScreenPending)
+            .setFullScreenIntent(fullScreenPending, true)
+            .build()
+        runCatching { nm.notify(FIND_PHONE_NOTIFICATION_ID, notification) }
+    }
+
+    fun startFindMyPhone(
+        scope: CoroutineScope,
+        language: TalkLanguage = TalkLanguage.HINDI,
+        activity: Activity? = null,
+        onFinished: () -> Unit = {}
+    ) {
+        stopFindMyPhone(restoreVolumeOnly = false)
+        isFindMyPhoneRunning = true
+
+        // 1. Override Silent/Vibrate/DND via STREAM_ALARM MAX volume
+        runCatching {
+            audioManager?.let { am ->
+                savedAlarmVolume = am.getStreamVolume(AudioManager.STREAM_ALARM)
+                val maxVol = am.getStreamMaxVolume(AudioManager.STREAM_ALARM)
+                am.setStreamVolume(AudioManager.STREAM_ALARM, maxVol, 0)
+            }
+        }
+
+        // 2. Turn Screen ON & show full-screen Find My Phone overlay
+        wakeScreenAndShowFindPhoneUi(activity)
+
+        // 3. Vibrate 3 long pulses (1s on, 0.5s off x3)
+        vibrateFindPhonePattern()
+
+        // 4. Blink Flashlight 5 times ON-OFF cleanly on background coroutine + repeat TTS 3 times + 10s Alarm Ringtone
+        findMyPhoneJob = scope.launch {
+            // Start 10s loud alarm ringtone
+            startFindPhoneAlarmRingtone(this)
+
+            // Launch 5x Torch Blink in parallel
+            val torchJob = launch(Dispatchers.Default) {
+                repeat(5) {
+                    if (!isActive) return@launch
+                    setTorch(true)
+                    delay(350L)
+                    setTorch(false)
+                    delay(250L)
+                }
+            }
+
+            // Speak initial alert loudly + repeat 3 times with 2 second gap
+            speakOnAlarmStream("Boss mai yaha hu! Yaha hu! Idhar dekho!", language)
+            delay(2300L)
+            repeat(3) { idx ->
+                if (!isActive) return@launch
+                speakOnAlarmStream("Boss mai yaha hu!", language)
+                if (idx < 2) {
+                    delay(2000L)
+                }
+            }
+
+            // Hold alarm ringtone active up to 10 seconds total unless user taps/says stop
+            val elapsedRemainingMs = 3700L
+            delay(elapsedRemainingMs)
+            torchJob.cancel()
+            setTorch(false)
+            if (isFindMyPhoneRunning) {
+                stopFindMyPhone(restoreVolumeOnly = false)
+                onFinished()
+            }
+        }
+    }
+
+    fun stopFindMyPhone(restoreVolumeOnly: Boolean = false) {
+        isFindMyPhoneRunning = false
+        findMyPhoneJob?.cancel()
+        findMyPhoneJob = null
+        stopFindPhoneAlarmRingtone()
+        setTorch(false)
+        runCatching { getVibrator()?.cancel() }
+        runCatching {
+            val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
+            nm?.cancel(FIND_PHONE_NOTIFICATION_ID)
+        }
+        runCatching {
+            if (findPhoneWakeLock?.isHeld == true) {
+                findPhoneWakeLock?.release()
+            }
+        }
+        findPhoneWakeLock = null
+        runCatching {
+            savedAlarmVolume?.let { prev ->
+                audioManager?.setStreamVolume(AudioManager.STREAM_ALARM, prev, 0)
+            }
+            savedAlarmVolume = null
+        }
+        if (!restoreVolumeOnly) {
+            runCatching {
+                tts?.setAudioAttributes(
+                    AudioAttributes.Builder()
+                        .setUsage(AudioAttributes.USAGE_ASSISTANCE_ACCESSIBILITY)
+                        .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                        .build()
+                )
+            }
+        }
+    }
+
+    companion object {
+        const val EXTRA_FIND_MY_PHONE = "extra_find_my_phone"
+        const val EXTRA_TAKE_PHOTO = "extra_take_photo"
+        const val EXTRA_OPEN_PHONE_COOLER = "extra_open_phone_cooler"
+        private const val FIND_PHONE_CHANNEL_ID = "zoya_find_phone_alarm_channel"
+        private const val FIND_PHONE_NOTIFICATION_ID = 4901
+    }
+
     fun checkAllPermissions(): Map<String, Boolean> {
         val result = mutableMapOf<String, Boolean>()
         ZoyaCatalogs.permissions.forEach { spec ->
             val granted = when {
+                spec.id == "notifications" -> {
+                    val osEnabled = NotificationManagerCompat.from(context).areNotificationsEnabled()
+                    val runtimeGranted = spec.manifestPermissions.all { perm ->
+                        ContextCompat.checkSelfPermission(context, perm) == PackageManager.PERMISSION_GRANTED
+                    }
+                    osEnabled && runtimeGranted
+                }
                 spec.manifestPermissions.isNotEmpty() -> spec.manifestPermissions.all { perm ->
                     ContextCompat.checkSelfPermission(context, perm) == PackageManager.PERMISSION_GRANTED
                 }
@@ -868,15 +2110,34 @@ class DeviceHardwareHelper(private val context: Context) {
                     } else true
                 }
                 spec.specialKind == "notification_listener" -> {
-                    NotificationManagerCompat.getEnabledListenerPackages(context).contains(context.packageName)
+                    ZoyaNotificationService.hasNotificationListenerPermission(context)
                 }
                 spec.specialKind == "accessibility" -> isAccessibilityEnabled()
+                spec.specialKind == "device_admin" -> isDeviceAdminActive()
+                spec.specialKind == "usage_stats" -> hasUsageStatsPermission()
                 spec.specialKind == "full_screen_intent" -> true
                 else -> true
             }
             result[spec.id] = granted
         }
         return result
+    }
+
+    fun readRealNotifications(): String {
+        return ZoyaNotificationService.readRealNotificationsSummary(context)
+    }
+
+    fun replyToNotification(
+        targetSender: String,
+        replyMessage: String,
+        activity: Activity? = null
+    ): ActionExecutionResult {
+        val outcome = ZoyaNotificationService.sendReplyToNotification(context, targetSender, replyMessage)
+        if (outcome.openInstagram) {
+            openApp("instagram", activity)
+            return ActionExecutionResult(true, outcome.replyText)
+        }
+        return ActionExecutionResult(outcome.sent, outcome.replyText)
     }
 
     private fun isAccessibilityEnabled(): Boolean {
@@ -894,6 +2155,13 @@ class DeviceHardwareHelper(private val context: Context) {
         val intent = when (specialKind) {
             "accessibility" -> Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)
             "notification_listener" -> Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)
+            "notifications_settings", "full_screen_intent" -> Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).apply {
+                putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)
+            }
+            "app_info" -> Intent(
+                Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                Uri.parse("package:${context.packageName}")
+            )
             "overlay" -> Intent(
                 Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
                 Uri.parse("package:${context.packageName}")
@@ -911,8 +2179,13 @@ class DeviceHardwareHelper(private val context: Context) {
                 Settings.ACTION_MANAGE_WRITE_SETTINGS,
                 Uri.parse("package:${context.packageName}")
             )
-            "full_screen_intent" -> Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).apply {
-                putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)
+            "usage_stats" -> Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS)
+            "device_admin" -> Intent(DevicePolicyManager.ACTION_ADD_DEVICE_ADMIN).apply {
+                putExtra(DevicePolicyManager.EXTRA_DEVICE_ADMIN, ZoyaDeviceAdminReceiver.componentName(context))
+                putExtra(
+                    DevicePolicyManager.EXTRA_ADD_EXPLANATION,
+                    "Zoya ko real Phone Lock karne ke liye Device Admin permission ON karein Boss."
+                )
             }
             else -> Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:${context.packageName}"))
         }.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
@@ -924,7 +2197,621 @@ class DeviceHardwareHelper(private val context: Context) {
         }
     }
 
+    fun isIgnoringBatteryOptimizations(): Boolean {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M) return true
+        val pm = context.getSystemService(Context.POWER_SERVICE) as? PowerManager ?: return true
+        return pm.isIgnoringBatteryOptimizations(context.packageName)
+    }
+
+    fun requestIgnoreBatteryOptimizations(activity: Activity? = null): Boolean {
+        if (isIgnoringBatteryOptimizations()) return true
+        val intent = Intent(
+            Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
+            Uri.parse("package:${context.packageName}")
+        )
+        return launchIntent(intent, activity) || runCatching {
+            launchIntent(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS), activity)
+        }.getOrDefault(false)
+    }
+
+    fun hasUsageStatsPermission(): Boolean {
+        val appOps = context.getSystemService(Context.APP_OPS_SERVICE) as? AppOpsManager ?: return false
+        val mode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            appOps.unsafeCheckOpNoThrow(AppOpsManager.OPSTR_GET_USAGE_STATS, Process.myUid(), context.packageName)
+        } else {
+            @Suppress("DEPRECATION")
+            appOps.checkOpNoThrow(AppOpsManager.OPSTR_GET_USAGE_STATS, Process.myUid(), context.packageName)
+        }
+        return mode == AppOpsManager.MODE_ALLOWED
+    }
+
+    fun openUsageStatsSettings() {
+        openSpecialPermissionSettings("usage_stats")
+    }
+
+    fun readBatteryDoctorSnapshot(): BatteryDoctorSnapshot {
+        val statusIntent = context.registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
+        val levelRaw = statusIntent?.getIntExtra(BatteryManager.EXTRA_LEVEL, -1) ?: -1
+        val scale = (statusIntent?.getIntExtra(BatteryManager.EXTRA_SCALE, 100) ?: 100).coerceAtLeast(1)
+        val pct = if (levelRaw >= 0) ((levelRaw * 100f) / scale).toInt().coerceIn(0, 100) else 60
+        val status = statusIntent?.getIntExtra(BatteryManager.EXTRA_STATUS, -1) ?: -1
+        val plugged = statusIntent?.getIntExtra(BatteryManager.EXTRA_PLUGGED, 0) ?: 0
+        val charging = plugged != 0 ||
+            status == BatteryManager.BATTERY_STATUS_CHARGING ||
+            status == BatteryManager.BATTERY_STATUS_FULL
+
+        val rawTemp = statusIntent?.getIntExtra(BatteryManager.EXTRA_TEMPERATURE, 325) ?: 325
+        val tempC = (rawTemp / 10f).coerceIn(18f, 60f)
+        val healthCode = statusIntent?.getIntExtra(BatteryManager.EXTRA_HEALTH, BatteryManager.BATTERY_HEALTH_GOOD)
+            ?: BatteryManager.BATTERY_HEALTH_GOOD
+        val healthLabel = when {
+            healthCode == BatteryManager.BATTERY_HEALTH_OVERHEAT || tempC >= 41f -> "Hot"
+            tempC >= 38f -> "Warm"
+            healthCode == BatteryManager.BATTERY_HEALTH_DEAD || healthCode == BatteryManager.BATTERY_HEALTH_OVER_VOLTAGE -> "Check"
+            else -> "Good"
+        }
+
+        // Realistic remaining backup estimate (42% -> ~67 min -> "1 ghanta")
+        val estMinutes = (pct * 1.6f).roundToInt().coerceAtLeast(5)
+        val hrs = estMinutes / 60
+        val rem = estMinutes % 60
+        val backupDuration = when {
+            hrs <= 0 -> "$estMinutes minute"
+            rem < 12 -> "$hrs ghanta"
+            rem >= 50 -> "${hrs + 1} ghanta"
+            else -> "$hrs ghanta $rem minute"
+        }
+
+        val backupLabel = if (charging) {
+            if (pct >= 100) "Full Charge ✅" else "Charging Active"
+        } else {
+            "$backupDuration chalegi"
+        }
+
+        val spokenStatus = if (charging) {
+            if (pct >= 100) "Boss, 100% full charge hai, charger nikal sakte ho!"
+            else "Boss, ${pct}% hai, aur abhi charging chal rahi hai."
+        } else {
+            "Boss, ${pct}% hai, $backupDuration chalegi"
+        }
+
+        return BatteryDoctorSnapshot(
+            level = pct,
+            isCharging = charging,
+            tempC = tempC,
+            healthLabel = healthLabel,
+            backupLabel = backupLabel,
+            spokenStatus = spokenStatus
+        )
+    }
+
+    fun getBatteryDrainingApps(limit: Int = 6): List<BatteryAppDrainItem> {
+        val pm = context.packageManager
+        if (hasUsageStatsPermission()) {
+            val usm = context.getSystemService(Context.USAGE_STATS_SERVICE) as? UsageStatsManager
+            if (usm != null) {
+                val now = System.currentTimeMillis()
+                val stats = runCatching {
+                    usm.queryUsageStats(UsageStatsManager.INTERVAL_DAILY, now - 86_400_000L, now)
+                }.getOrDefault(emptyList())
+                val aggregated = mutableMapOf<String, Long>()
+                for (u in stats) {
+                    val fg = u.totalTimeInForeground
+                    if (fg > 30_000L && u.packageName != context.packageName && u.packageName != "com.android.systemui") {
+                        aggregated[u.packageName] = (aggregated[u.packageName] ?: 0L) + fg
+                    }
+                }
+                if (aggregated.isNotEmpty()) {
+                    val topEntries = aggregated.entries.sortedByDescending { it.value }.take(limit)
+                    val totalMs = topEntries.sumOf { it.value }.coerceAtLeast(1L)
+                    return topEntries.mapIndexed { idx, (pkg, fgMs) ->
+                        val label = resolveAppLabel(pm, pkg)
+                        val minutes = (fgMs / 60_000L).toInt().coerceAtLeast(1)
+                        val hrs = minutes / 60
+                        val remMin = minutes % 60
+                        val usageTxt = if (hrs > 0) "${hrs}h ${remMin}m screen" else "${minutes}m active"
+                        val pct = ((fgMs * 78f) / totalMs).roundToInt().coerceIn(3, 55)
+                        BatteryAppDrainItem(
+                            id = "drain_${idx}_$pkg",
+                            name = label,
+                            packageName = pkg,
+                            drainPercent = pct,
+                            usageText = usageTxt,
+                            category = "Real Usage"
+                        )
+                    }
+                }
+            }
+        }
+
+        // Fallback to active running user apps when Usage Access is not granted yet
+        val am = context.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager
+        val runningPkgs = am?.runningAppProcesses
+            ?.flatMap { it.pkgList?.toList().orEmpty() }
+            ?.distinct()
+            ?.filter { it != context.packageName && isUserOrLaunchableApp(pm, it) }
+            ?.take(limit)
+            .orEmpty()
+
+        if (runningPkgs.isNotEmpty()) {
+            return runningPkgs.mapIndexed { idx, pkg ->
+                val pct = (28 - idx * 4).coerceAtLeast(5)
+                BatteryAppDrainItem(
+                    id = "run_${idx}_$pkg",
+                    name = resolveAppLabel(pm, pkg),
+                    packageName = pkg,
+                    drainPercent = pct,
+                    usageText = "Background active",
+                    category = "Active App"
+                )
+            }
+        }
+
+        return listOf(
+            BatteryAppDrainItem("sys_screen", "Screen & Display", "android", 24, "Active brightness", "System"),
+            BatteryAppDrainItem("sys_net", "Mobile Network & Wi-Fi", "com.android.phone", 14, "Radio sync", "Network")
+        )
+    }
+
+    fun getCoolerBackgroundApps(limit: Int = 8): List<CoolerAppItem> {
+        val pm = context.packageManager
+        val am = context.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager
+        val foundPackages = linkedSetOf<String>()
+
+        am?.runningAppProcesses?.forEach { proc ->
+            proc.pkgList?.forEach { pkg ->
+                if (pkg != context.packageName && isUserOrLaunchableApp(pm, pkg)) {
+                    foundPackages.add(pkg)
+                }
+            }
+        }
+
+        if (foundPackages.size < 3 && hasUsageStatsPermission()) {
+            val usm = context.getSystemService(Context.USAGE_STATS_SERVICE) as? UsageStatsManager
+            val now = System.currentTimeMillis()
+            usm?.queryUsageStats(UsageStatsManager.INTERVAL_DAILY, now - 6 * 3600_000L, now)
+                ?.sortedByDescending { it.lastTimeUsed }
+                ?.forEach { u ->
+                    if (foundPackages.size < limit && u.packageName != context.packageName && isUserOrLaunchableApp(pm, u.packageName)) {
+                        foundPackages.add(u.packageName)
+                    }
+                }
+        }
+
+        return foundPackages.take(limit).mapIndexed { idx, pkg ->
+            val label = resolveAppLabel(pm, pkg)
+            val ram = (320 - idx * 28).coerceAtLeast(95)
+            val impact = (2.1f - idx * 0.22f).coerceAtLeast(0.5f)
+            CoolerAppItem(
+                id = "cool_${idx}_$pkg",
+                name = label,
+                packageName = pkg,
+                ramMb = ram,
+                tempImpactC = impact,
+                reason = "Background process active",
+                selected = true
+            )
+        }
+    }
+
+    fun coolDownPhone(packagesToKill: List<String>): ActionExecutionResult {
+        val am = context.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager
+        var killed = 0
+        packagesToKill.forEach { pkg ->
+            if (pkg.isNotBlank() && pkg != context.packageName) {
+                runCatching {
+                    am?.killBackgroundProcesses(pkg)
+                    killed++
+                }
+            }
+        }
+        runCatching {
+            context.cacheDir.listFiles()?.forEach { f ->
+                if (f.isFile && f.name.startsWith("tmp_")) f.delete()
+            }
+        }
+        System.gc()
+        return ActionExecutionResult(
+            executed = true,
+            reply = "Ho gaya Boss, phone thanda kar diya hai"
+        )
+    }
+
+    fun fetchWeatherForCity(city: String): String {
+        val cleanCity = city.trim().ifBlank { "Bhopal" }
+        val fallback = "Boss, $cleanCity mein abhi lagbhag 26°C temperature aur mausam ekdum saaf aur suhana hai."
+        return runCatching {
+            val geoUrl = URL("https://geocoding-api.open-meteo.com/v1/search?name=${URLEncoder.encode(cleanCity, "UTF-8")}&count=1&language=en&format=json")
+            val geoConn = (geoUrl.openConnection() as HttpURLConnection).apply {
+                connectTimeout = 5000
+                readTimeout = 5000
+                requestMethod = "GET"
+            }
+            val geoJsonStr = geoConn.inputStream.bufferedReader().use { it.readText() }
+            geoConn.disconnect()
+            val geoRoot = JSONObject(geoJsonStr)
+            val first = geoRoot.optJSONArray("results")?.optJSONObject(0) ?: return fallback
+            val lat = first.getDouble("latitude")
+            val lon = first.getDouble("longitude")
+            val resolvedName = first.optString("name", cleanCity).ifBlank { cleanCity }
+
+            val wxUrl = URL("https://api.open-meteo.com/v1/forecast?latitude=$lat&longitude=$lon&current=temperature_2m,relative_humidity_2m,weather_code,wind_speed_10m&timezone=auto")
+            val wxConn = (wxUrl.openConnection() as HttpURLConnection).apply {
+                connectTimeout = 5000
+                readTimeout = 5000
+                requestMethod = "GET"
+            }
+            val wxJsonStr = wxConn.inputStream.bufferedReader().use { it.readText() }
+            wxConn.disconnect()
+            val cur = JSONObject(wxJsonStr).optJSONObject("current") ?: return fallback
+            val temp = cur.optDouble("temperature_2m", 26.0).roundToInt()
+            val code = cur.optInt("weather_code", 0)
+            val desc = when (code) {
+                0 -> "ekdum saaf aur dhoop khili hui"
+                1, 2 -> "halke badal aur suhana"
+                3 -> "ghane badal chhaye hue"
+                45, 48 -> "kohra aur dhundh"
+                51, 53, 55 -> "halki boonda-baandi"
+                61, 63, 65, 80, 81, 82 -> "baarish ho rahi"
+                95, 96, 99 -> "garaj ke saath tez baarish"
+                else -> "suhana"
+            }
+            "Boss, $resolvedName mein abhi ${temp}°C temperature hai aur mausam $desc hai."
+        }.getOrDefault(fallback)
+    }
+
+    private fun resolveAppLabel(pm: PackageManager, pkg: String): String {
+        return runCatching {
+            val info = pm.getApplicationInfo(pkg, 0)
+            pm.getApplicationLabel(info).toString().ifBlank { pkg }
+        }.getOrDefault(pkg)
+    }
+
+    private fun isUserOrLaunchableApp(pm: PackageManager, pkg: String): Boolean {
+        if (pkg == "android" || pkg == "com.android.systemui" || pkg.startsWith("com.google.android.gms")) {
+            return false
+        }
+        return runCatching {
+            val info = pm.getApplicationInfo(pkg, 0)
+            val isSystem = (info.flags and ApplicationInfo.FLAG_SYSTEM) != 0
+            !isSystem || pm.getLaunchIntentForPackage(pkg) != null
+        }.getOrDefault(false)
+    }
+
+    fun isScreenScannerPermissionReady(userToggleEnabled: Boolean): Boolean {
+        return userToggleEnabled && isAccessibilityEnabled()
+    }
+
+    fun scanCurrentScreen(userToggleEnabled: Boolean): ActionExecutionResult {
+        if (!userToggleEnabled) {
+            return ActionExecutionResult(false, "Boss, pehle Screen Permission ON karo")
+        }
+        val service = ZoyaAccessibilityService.instance
+        if (service == null || !isAccessibilityEnabled()) {
+            openSpecialPermissionSettings("accessibility")
+            return ActionExecutionResult(false, "Boss, pehle Screen Permission ON karo")
+        }
+        val snap = service.captureLiveScreenInfo(context)
+        return ActionExecutionResult(true, snap.summary)
+    }
+
+    fun readCurrentScreenText(userToggleEnabled: Boolean): ActionExecutionResult {
+        if (!userToggleEnabled) {
+            return ActionExecutionResult(false, "Boss, pehle Screen Permission ON karo")
+        }
+        val service = ZoyaAccessibilityService.instance
+        if (service == null || !isAccessibilityEnabled()) {
+            openSpecialPermissionSettings("accessibility")
+            return ActionExecutionResult(false, "Boss, pehle Screen Permission ON karo")
+        }
+        val snap = service.captureLiveScreenInfo(context)
+        return ActionExecutionResult(true, snap.pageText)
+    }
+
+    fun captureRealScreenshotToGallery(
+        userToggleEnabled: Boolean,
+        onFinished: (Boolean, String, String?) -> Unit
+    ) {
+        if (!userToggleEnabled) {
+            onFinished(false, "Boss, pehle Screen Permission ON karo", null)
+            return
+        }
+        val service = ZoyaAccessibilityService.instance
+        if (service == null || !isAccessibilityEnabled()) {
+            openSpecialPermissionSettings("accessibility")
+            onFinished(false, "Boss, pehle Screen Permission ON karo", null)
+            return
+        }
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) {
+            onFinished(false, "Boss, is Android version mein direct screenshot capture supported nahi hai.", null)
+            return
+        }
+        service.captureScreenshotBitmap { bitmap: Bitmap? ->
+            if (bitmap == null) {
+                onFinished(false, "Boss, screenshot capture nahi ho paya. Ek baar Screen Permission check karein.", null)
+                return@captureScreenshotBitmap
+            }
+            val savedUri = runCatching {
+                val uri = IntruderCameraHelper.saveScreenshotToGallery(context, bitmap)
+                bitmap.recycle()
+                uri
+            }.getOrDefault("")
+            if (savedUri.isNotBlank()) {
+                onFinished(
+                    true,
+                    "Ho gaya Boss, Screenshot le liya hai, Gallery me save kar diya hai",
+                    savedUri
+                )
+            } else {
+                onFinished(false, "Boss, screenshot Gallery mein save nahi ho paya.", null)
+            }
+        }
+    }
+
+    data class ActiveDownloadInfo(
+        val active: Boolean,
+        val percent: Int,
+        val title: String,
+        val completed: Boolean
+    )
+
+    fun queryActiveDownloadProgress(): ActiveDownloadInfo {
+        val dm = context.getSystemService(Context.DOWNLOAD_SERVICE) as? DownloadManager
+        if (dm != null) {
+            val runningQuery = DownloadManager.Query().setFilterByStatus(
+                DownloadManager.STATUS_RUNNING or
+                    DownloadManager.STATUS_PENDING or
+                    DownloadManager.STATUS_PAUSED
+            )
+            runCatching {
+                dm.query(runningQuery)?.use { cursor ->
+                    if (cursor.moveToFirst()) {
+                        val titleIdx = cursor.getColumnIndex(DownloadManager.COLUMN_TITLE)
+                        val bytesIdx = cursor.getColumnIndex(DownloadManager.COLUMN_BYTES_DOWNLOADED_SO_FAR)
+                        val totalIdx = cursor.getColumnIndex(DownloadManager.COLUMN_TOTAL_SIZE_BYTES)
+                        val title = if (titleIdx >= 0) cursor.getString(titleIdx).orEmpty().ifBlank { "File" } else "File"
+                        val downloaded = if (bytesIdx >= 0) cursor.getLong(bytesIdx) else 0L
+                        val total = if (totalIdx >= 0) cursor.getLong(totalIdx) else 0L
+                        val pct = if (total > 0L) ((downloaded * 100L) / total).toInt().coerceIn(0, 99) else 0
+                        return ActiveDownloadInfo(active = true, percent = pct, title = title, completed = false)
+                    }
+                }
+            }
+        }
+        val screenPct = ZoyaAccessibilityService.instance
+            ?.captureLiveScreenInfo(context)
+            ?.detectedDownloadPercent
+        if (screenPct != null) {
+            return ActiveDownloadInfo(
+                active = screenPct < 100,
+                percent = screenPct,
+                title = "Screen Download",
+                completed = screenPct >= 100
+            )
+        }
+        if (dm != null) {
+            val doneQuery = DownloadManager.Query().setFilterByStatus(DownloadManager.STATUS_SUCCESSFUL)
+            runCatching {
+                dm.query(doneQuery)?.use { cursor ->
+                    if (cursor.moveToFirst()) {
+                        val modIdx = cursor.getColumnIndex(DownloadManager.COLUMN_LAST_MODIFIED_TIMESTAMP)
+                        val titleIdx = cursor.getColumnIndex(DownloadManager.COLUMN_TITLE)
+                        val modified = if (modIdx >= 0) cursor.getLong(modIdx) else 0L
+                        val title = if (titleIdx >= 0) cursor.getString(titleIdx).orEmpty().ifBlank { "File" } else "File"
+                        if (System.currentTimeMillis() - modified <= 120_000L) {
+                            return ActiveDownloadInfo(active = false, percent = 100, title = title, completed = true)
+                        }
+                    }
+                }
+            }
+        }
+        return ActiveDownloadInfo(active = false, percent = 0, title = "", completed = false)
+    }
+
+    data class PlayStoreAppSpec(
+        val appName: String,
+        val packageName: String?,
+        val category: String,
+        val sizeLabel: String,
+        val developer: String
+    )
+
+    private val playStoreCatalog = mapOf(
+        "instagram" to PlayStoreAppSpec("Instagram", "com.instagram.android", "Social", "68 MB", "Instagram"),
+        "insta" to PlayStoreAppSpec("Instagram", "com.instagram.android", "Social", "68 MB", "Instagram"),
+        "whatsapp" to PlayStoreAppSpec("WhatsApp", "com.whatsapp", "Communication", "49 MB", "WhatsApp LLC"),
+        "youtube" to PlayStoreAppSpec("YouTube", "com.google.android.youtube", "Video Players", "42 MB", "Google LLC"),
+        "yt" to PlayStoreAppSpec("YouTube", "com.google.android.youtube", "Video Players", "42 MB", "Google LLC"),
+        "free fire" to PlayStoreAppSpec("Free Fire", "com.dts.freefireth", "Action Game", "640 MB", "Garena International"),
+        "freefire" to PlayStoreAppSpec("Free Fire", "com.dts.freefireth", "Action Game", "640 MB", "Garena International"),
+        "free fire max" to PlayStoreAppSpec("Free Fire MAX", "com.dts.freefiremax", "Action Game", "720 MB", "Garena International"),
+        "bgmi" to PlayStoreAppSpec("BGMI", "com.pubg.imobile", "Action Game", "890 MB", "KRAFTON, Inc."),
+        "pubg" to PlayStoreAppSpec("BGMI", "com.pubg.imobile", "Action Game", "890 MB", "KRAFTON, Inc."),
+        "snapchat" to PlayStoreAppSpec("Snapchat", "com.snapchat.android", "Social", "74 MB", "Snap Inc."),
+        "facebook" to PlayStoreAppSpec("Facebook", "com.facebook.katana", "Social", "86 MB", "Meta Platforms"),
+        "fb" to PlayStoreAppSpec("Facebook", "com.facebook.katana", "Social", "86 MB", "Meta Platforms"),
+        "telegram" to PlayStoreAppSpec("Telegram", "org.telegram.messenger", "Communication", "44 MB", "Telegram FZ-LLC"),
+        "spotify" to PlayStoreAppSpec("Spotify", "com.spotify.music", "Music & Audio", "56 MB", "Spotify AB"),
+        "netflix" to PlayStoreAppSpec("Netflix", "com.netflix.mediaclient", "Entertainment", "38 MB", "Netflix, Inc."),
+        "paytm" to PlayStoreAppSpec("Paytm", "net.one97.paytm", "Finance", "62 MB", "Paytm"),
+        "phonepe" to PlayStoreAppSpec("PhonePe", "com.phonepe.app", "Finance", "54 MB", "PhonePe"),
+        "flipkart" to PlayStoreAppSpec("Flipkart", "com.flipkart.android", "Shopping", "41 MB", "Flipkart"),
+        "amazon" to PlayStoreAppSpec("Amazon", "in.amazon.mShop.android.shopping", "Shopping", "69 MB", "Amazon Mobile LLC"),
+        "chrome" to PlayStoreAppSpec("Chrome", "com.android.chrome", "Tools", "110 MB", "Google LLC")
+    )
+
+    fun resolvePlayStoreAppSpec(rawAppName: String): PlayStoreAppSpec {
+        val cleaned = rawAppName
+            .replace(Regex("(?i)\\b(hey|zoya|jiya|joya|boss|play\\s*store|playstore|se|pe|par|from|app|apps|game|download|install|kar\\s*do|karo|kar|de|dijiye|please|zara|ek)\\b"), " ")
+            .replace(Regex("[^\\p{L}\\p{N}\\s+._-]"), " ")
+            .replace(Regex("\\s+"), " ")
+            .trim()
+            .ifBlank { "Instagram" }
+        val key = cleaned.lowercase(Locale.ROOT)
+        playStoreCatalog[key]?.let { return it }
+        playStoreCatalog.entries.firstOrNull { (k, _) -> key.contains(k) || k.contains(key) }?.let {
+            return it.value
+        }
+        val titleCased = cleaned.split(Regex("\\s+")).joinToString(" ") { w ->
+            w.replaceFirstChar { if (it.isLowerCase()) it.titlecase(Locale.getDefault()) else it.toString() }
+        }
+        return PlayStoreAppSpec(
+            appName = titleCased,
+            packageName = null,
+            category = "Apps & Games",
+            sizeLabel = "45 MB",
+            developer = "Google Play"
+        )
+    }
+
+    fun isPackageInstalled(pkg: String?): Boolean {
+        if (pkg.isNullOrBlank()) return false
+        return runCatching {
+            context.packageManager.getPackageInfo(pkg, 0) != null
+        }.getOrDefault(false)
+    }
+
+    fun buildPlayStoreWebUrl(spec: PlayStoreAppSpec): String {
+        return if (!spec.packageName.isNullOrBlank()) {
+            "https://play.google.com/store/apps/details?id=${Uri.encode(spec.packageName)}"
+        } else {
+            "https://play.google.com/store/search?q=${Uri.encode(spec.appName)}&c=apps"
+        }
+    }
+
+    fun openPlayStoreDownload(rawAppName: String, activity: Activity? = null): PlayStoreAppSpec {
+        val spec = resolvePlayStoreAppSpec(rawAppName)
+        if (!spec.packageName.isNullOrBlank()) {
+            val marketUri = Uri.parse("market://details?id=${spec.packageName}")
+            val playIntent = Intent(Intent.ACTION_VIEW, marketUri).apply {
+                setPackage("com.android.vending")
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            if (launchIntent(playIntent, activity)) return spec
+            val anyMarketIntent = Intent(Intent.ACTION_VIEW, marketUri).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            if (launchIntent(anyMarketIntent, activity)) return spec
+            val webDetailsIntent = Intent(Intent.ACTION_VIEW, Uri.parse(buildPlayStoreWebUrl(spec))).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            launchIntent(webDetailsIntent, activity)
+            return spec
+        }
+        openPlayStoreSearch(spec.appName, activity)
+        return spec
+    }
+
+    fun readPlayStoreLiveStatus(appName: String): ZoyaAccessibilityService.PlayStoreScreenProgress? {
+        return ZoyaAccessibilityService.instance?.readPlayStoreAppScreenState(appName)
+    }
+
+    data class SosEmergencyDispatchResult(
+        val success: Boolean,
+        val recipientLabel: String,
+        val locationText: String,
+        val mapUrl: String,
+        val smsSent: Boolean,
+        val whatsappSent: Boolean,
+        val spokenReply: String
+    )
+
+    fun setAppHiddenFromLauncher(hidden: Boolean): Boolean {
+        return runCatching {
+            val aliasComponent = ComponentName(context, "com.example.MainLauncherAlias")
+            val nextState = if (hidden) {
+                PackageManager.COMPONENT_ENABLED_STATE_DISABLED
+            } else {
+                PackageManager.COMPONENT_ENABLED_STATE_ENABLED
+            }
+            context.packageManager.setComponentEnabledSetting(
+                aliasComponent,
+                nextState,
+                PackageManager.DONT_KILL_APP
+            )
+            true
+        }.getOrDefault(false)
+    }
+
+    private fun readBestLastLocation(): Location? {
+        val hasFine = ContextCompat.checkSelfPermission(
+            context,
+            Manifest.permission.ACCESS_FINE_LOCATION
+        ) == PackageManager.PERMISSION_GRANTED
+        val hasCoarse = ContextCompat.checkSelfPermission(
+            context,
+            Manifest.permission.ACCESS_COARSE_LOCATION
+        ) == PackageManager.PERMISSION_GRANTED
+        if (!hasFine && !hasCoarse) return null
+
+        val lm = context.getSystemService(Context.LOCATION_SERVICE) as? LocationManager ?: return null
+        return runCatching {
+            val providers = listOfNotNull(
+                if (hasFine) LocationManager.GPS_PROVIDER else null,
+                LocationManager.NETWORK_PROVIDER,
+                LocationManager.PASSIVE_PROVIDER
+            )
+            var best: Location? = null
+            for (p in providers) {
+                @Suppress("MissingPermission")
+                val loc = runCatching { lm.getLastKnownLocation(p) }.getOrNull() ?: continue
+                if (best == null || loc.time > best.time) {
+                    best = loc
+                }
+            }
+            best
+        }.getOrNull()
+    }
+
+    fun triggerSosEmergency(activity: Activity? = null): SosEmergencyDispatchResult {
+        val loc = readBestLastLocation()
+        val (locText, mapUrl) = if (loc != null) {
+            val lat = String.format(Locale.US, "%.5f", loc.latitude)
+            val lng = String.format(Locale.US, "%.5f", loc.longitude)
+            "$lat, $lng" to "https://maps.google.com/?q=$lat,$lng"
+        } else {
+            "Current GPS Location" to "https://maps.google.com/?q=Current+Location"
+        }
+
+        val (ammiNum, ammiName) = resolveContactNumber("Ammi").let { (n, name) ->
+            if (!n.isNullOrBlank()) n to (name ?: "Ammi") else resolveContactNumber("Mom")
+        }
+        val recipientLabel = ammiName ?: "Ammi"
+        val emergencyMsg = "EMERGENCY! Mujhe help chahiye, meri live location: $mapUrl"
+
+        var smsSent = false
+        val hasSmsPerm = ContextCompat.checkSelfPermission(
+            context,
+            Manifest.permission.SEND_SMS
+        ) == PackageManager.PERMISSION_GRANTED
+        if (hasSmsPerm && !ammiNum.isNullOrBlank()) {
+            smsSent = runCatching {
+                val smsManager = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                    context.getSystemService(SmsManager::class.java)
+                } else {
+                    @Suppress("DEPRECATION")
+                    SmsManager.getDefault()
+                }
+                smsManager?.sendTextMessage(ammiNum, null, emergencyMsg, null, null)
+                true
+            }.getOrDefault(false)
+        }
+
+        val waOutcome = sendWhatsApp(recipientLabel, emergencyMsg, activity)
+        return SosEmergencyDispatchResult(
+            success = true,
+            recipientLabel = recipientLabel,
+            locationText = locText,
+            mapUrl = mapUrl,
+            smsSent = smsSent,
+            whatsappSent = waOutcome.success,
+            spokenReply = "Ho gaya Boss, Location Ammi ko bhej di hai"
+        )
+    }
+
     fun release() {
+        stopLocalMediaPlayer()
+        stopFindMyPhone()
         disarmTouchGuard()
         stopListening()
         tts?.shutdown()

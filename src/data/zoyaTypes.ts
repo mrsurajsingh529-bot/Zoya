@@ -18,9 +18,13 @@ export type AppScreen =
   | 'REMINDERS'
   | 'AUTO_REPLY'
   | 'MESSAGE_ANNOUNCER'
+  | 'BATTERY_ANNOUNCER'
   | 'VOICE_SPEED_OVERLAY'
   | 'GEMINI_MODELS'
   | 'DEVICE_CONTROLS'
+  | 'PHONE_COOLER'
+  | 'AUTO_CARE'
+  | 'SCREEN_SCANNER'
   | 'CREATOR_LINKS';
 
 export type TalkLanguage = 'Urdu' | 'Hindi' | 'English';
@@ -83,6 +87,7 @@ export interface ReminderItem {
   title: string;
   timeText: string;
   enabled: boolean;
+  triggerAt?: number;
 }
 
 export interface IntruderLog {
@@ -90,6 +95,9 @@ export interface IntruderLog {
   timestamp: number;
   detail: string;
   gForce: number;
+  photoDataUrl?: string;
+  galleryAlbum?: string;
+  triggerSource?: string;
 }
 
 export interface AutoReplyRule {
@@ -120,6 +128,7 @@ export interface ZoyaPersistentSettings {
   selectedAvatarId: string;
   selectedMoodId: string;
   selectedLanguage: TalkLanguage;
+  alwaysListeningEnabled: boolean;
   wakeWordEnabled: boolean;
   fastMode: boolean;
   selectedModel: string;
@@ -139,9 +148,18 @@ export interface ZoyaPersistentSettings {
   callAutoAnswerSpeaker: boolean;
   goodMorningEnabled: boolean;
   messageAnnouncerEnabled: boolean;
+  batteryVoiceEnabled: boolean;
+  batteryTargetLevels: number[];
+  autoCareEnabled: boolean;
+  autoCareReminderEnabled: boolean;
+  autoCareNight11PmEnabled: boolean;
+  autoCareScreenAutoOffEnabled: boolean;
+  autoCareThresholdMinutes: number;
+  screenPermissionEnabled: boolean;
   voiceLockEnabled: boolean;
   voiceLockPin: string;
   voiceLockSecretWord: string;
+  isHiddenMode?: boolean;
   chatMessages: ChatMessage[];
   memories: MemoryFact[];
   reminders: ReminderItem[];

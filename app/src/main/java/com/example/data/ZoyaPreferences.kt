@@ -4,6 +4,7 @@ import android.content.Context
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.floatPreferencesKey
+import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
@@ -24,6 +25,7 @@ class ZoyaPreferences(private val context: Context) {
         val MOOD_ID = stringPreferencesKey("mood_id")
         val LANGUAGE = stringPreferencesKey("language")
         val WAKE_WORD = booleanPreferencesKey("wake_word")
+        val ALWAYS_LISTENING = booleanPreferencesKey("always_listening")
         val FAST_MODE = booleanPreferencesKey("fast_mode")
         val MODEL = stringPreferencesKey("model")
         val GEMINI_API_KEY = stringPreferencesKey("gemini_api_key")
@@ -42,14 +44,24 @@ class ZoyaPreferences(private val context: Context) {
         val CALL_AUTO_ANSWER = booleanPreferencesKey("call_auto_answer")
         val GOOD_MORNING = booleanPreferencesKey("good_morning")
         val MSG_ANNOUNCER = booleanPreferencesKey("msg_announcer")
+        val BATTERY_VOICE_ENABLED = booleanPreferencesKey("battery_voice_enabled")
+        val BATTERY_TARGETS_JSON = stringPreferencesKey("battery_targets_json")
+        val AUTO_CARE_ENABLED = booleanPreferencesKey("auto_care_enabled")
+        val AUTO_CARE_REMINDER = booleanPreferencesKey("auto_care_reminder_enabled")
+        val AUTO_CARE_NIGHT_11PM = booleanPreferencesKey("auto_care_night_11pm_enabled")
+        val AUTO_CARE_SCREEN_AUTO_OFF = booleanPreferencesKey("auto_care_screen_auto_off_enabled")
+        val AUTO_CARE_THRESHOLD_MIN = intPreferencesKey("auto_care_threshold_minutes")
         val VOICE_LOCK = booleanPreferencesKey("voice_lock")
         val VOICE_PIN = stringPreferencesKey("voice_pin")
         val VOICE_SECRET = stringPreferencesKey("voice_secret")
+        val TOUCH_GUARD_ARMED = booleanPreferencesKey("touch_guard_armed")
         val MEMORIES_JSON = stringPreferencesKey("memories_json")
         val REMINDERS_JSON = stringPreferencesKey("reminders_json")
         val CHATS_JSON = stringPreferencesKey("chats_json")
         val INTRUDERS_JSON = stringPreferencesKey("intruders_json")
         val AUTOREPLY_JSON = stringPreferencesKey("autoreply_json")
+        val SCREEN_PERMISSION_ENABLED = booleanPreferencesKey("screen_permission_enabled")
+        val IS_HIDDEN_MODE = booleanPreferencesKey("is_hidden_mode")
     }
 
     val stateFlow: Flow<ZoyaUiState> = context.dataStore.data.map { prefs ->
@@ -62,16 +74,17 @@ class ZoyaPreferences(private val context: Context) {
             selectedLanguage = runCatching {
                 TalkLanguage.valueOf(prefs[Keys.LANGUAGE] ?: TalkLanguage.HINDI.name)
             }.getOrDefault(TalkLanguage.HINDI),
-            wakeWordEnabled = prefs[Keys.WAKE_WORD] ?: false,
+            wakeWordEnabled = prefs[Keys.WAKE_WORD] ?: true,
+            alwaysListeningEnabled = prefs[Keys.ALWAYS_LISTENING] ?: true,
             fastMode = prefs[Keys.FAST_MODE] ?: true,
             selectedModel = prefs[Keys.MODEL] ?: "gemini-4-hydrogen",
             geminiApiKey = prefs[Keys.GEMINI_API_KEY] ?: "",
             cuteVoiceEnabled = prefs[Keys.CUTE_VOICE] ?: true,
             naturalPauseEnabled = prefs[Keys.NATURAL_PAUSE] ?: true,
-            speechRate = prefs[Keys.SPEECH_RATE] ?: 0.88f,
+            speechRate = (prefs[Keys.SPEECH_RATE] ?: 1.15f).let { if (it == 0.88f || it == 0.94f) 1.15f else it },
             speechPitch = prefs[Keys.SPEECH_PITCH] ?: 1.06f,
             orb3DEnabled = prefs[Keys.ORB_3D] ?: true,
-            floatingOrbOverlay = prefs[Keys.FLOATING_ORB] ?: false,
+            floatingOrbOverlay = prefs[Keys.FLOATING_ORB] ?: true,
             edgeLightingEnabled = prefs[Keys.EDGE_ENABLED] ?: true,
             edgeStyle = runCatching {
                 EdgeStyle.valueOf(prefs[Keys.EDGE_STYLE] ?: EdgeStyle.NEON.name)
@@ -79,10 +92,18 @@ class ZoyaPreferences(private val context: Context) {
             edgeColorHex = prefs[Keys.EDGE_COLOR] ?: 0xFFA855F7,
             edgeSpeed = prefs[Keys.EDGE_SPEED] ?: 0.75f,
             edgeThickness = prefs[Keys.EDGE_THICKNESS] ?: 0.65f,
+            touchGuardArmed = prefs[Keys.TOUCH_GUARD_ARMED] ?: false,
             callAssistantEnabled = prefs[Keys.CALL_ASSISTANT] ?: true,
             callAutoAnswerSpeaker = prefs[Keys.CALL_AUTO_ANSWER] ?: false,
             goodMorningEnabled = prefs[Keys.GOOD_MORNING] ?: true,
             messageAnnouncerEnabled = prefs[Keys.MSG_ANNOUNCER] ?: true,
+            batteryVoiceEnabled = prefs[Keys.BATTERY_VOICE_ENABLED] ?: true,
+            batteryTargetLevels = decodeBatteryTargets(prefs[Keys.BATTERY_TARGETS_JSON]),
+            autoCareEnabled = prefs[Keys.AUTO_CARE_ENABLED] ?: true,
+            autoCareReminderEnabled = prefs[Keys.AUTO_CARE_REMINDER] ?: true,
+            autoCareNight11PmEnabled = prefs[Keys.AUTO_CARE_NIGHT_11PM] ?: true,
+            autoCareScreenAutoOffEnabled = prefs[Keys.AUTO_CARE_SCREEN_AUTO_OFF] ?: true,
+            autoCareThresholdMinutes = (prefs[Keys.AUTO_CARE_THRESHOLD_MIN] ?: 45).let { if (it in listOf(30, 45, 60)) it else 45 },
             voiceLockEnabled = prefs[Keys.VOICE_LOCK] ?: false,
             voiceLockPin = prefs[Keys.VOICE_PIN] ?: "4747",
             voiceLockSecretWord = prefs[Keys.VOICE_SECRET] ?: "Khul ja Zoya",
@@ -90,7 +111,9 @@ class ZoyaPreferences(private val context: Context) {
             reminders = decodeReminders(prefs[Keys.REMINDERS_JSON]),
             chatMessages = decodeChats(prefs[Keys.CHATS_JSON]),
             intruderLogs = decodeIntruders(prefs[Keys.INTRUDERS_JSON]),
-            autoReplyRules = decodeAutoReplies(prefs[Keys.AUTOREPLY_JSON])
+            autoReplyRules = decodeAutoReplies(prefs[Keys.AUTOREPLY_JSON]),
+            screenPermissionEnabled = prefs[Keys.SCREEN_PERMISSION_ENABLED] ?: false,
+            isHiddenMode = prefs[Keys.IS_HIDDEN_MODE] ?: false
         )
     }
 
@@ -103,6 +126,7 @@ class ZoyaPreferences(private val context: Context) {
             prefs[Keys.MOOD_ID] = state.selectedMoodId
             prefs[Keys.LANGUAGE] = state.selectedLanguage.name
             prefs[Keys.WAKE_WORD] = state.wakeWordEnabled
+            prefs[Keys.ALWAYS_LISTENING] = state.alwaysListeningEnabled
             prefs[Keys.FAST_MODE] = state.fastMode
             prefs[Keys.MODEL] = state.selectedModel
             prefs[Keys.GEMINI_API_KEY] = state.geminiApiKey
@@ -117,10 +141,18 @@ class ZoyaPreferences(private val context: Context) {
             prefs[Keys.EDGE_COLOR] = state.edgeColorHex
             prefs[Keys.EDGE_SPEED] = state.edgeSpeed
             prefs[Keys.EDGE_THICKNESS] = state.edgeThickness
+            prefs[Keys.TOUCH_GUARD_ARMED] = state.touchGuardArmed
             prefs[Keys.CALL_ASSISTANT] = state.callAssistantEnabled
             prefs[Keys.CALL_AUTO_ANSWER] = state.callAutoAnswerSpeaker
             prefs[Keys.GOOD_MORNING] = state.goodMorningEnabled
             prefs[Keys.MSG_ANNOUNCER] = state.messageAnnouncerEnabled
+            prefs[Keys.BATTERY_VOICE_ENABLED] = state.batteryVoiceEnabled
+            prefs[Keys.BATTERY_TARGETS_JSON] = encodeBatteryTargets(state.batteryTargetLevels)
+            prefs[Keys.AUTO_CARE_ENABLED] = state.autoCareEnabled
+            prefs[Keys.AUTO_CARE_REMINDER] = state.autoCareReminderEnabled
+            prefs[Keys.AUTO_CARE_NIGHT_11PM] = state.autoCareNight11PmEnabled
+            prefs[Keys.AUTO_CARE_SCREEN_AUTO_OFF] = state.autoCareScreenAutoOffEnabled
+            prefs[Keys.AUTO_CARE_THRESHOLD_MIN] = state.autoCareThresholdMinutes
             prefs[Keys.VOICE_LOCK] = state.voiceLockEnabled
             prefs[Keys.VOICE_PIN] = state.voiceLockPin
             prefs[Keys.VOICE_SECRET] = state.voiceLockSecretWord
@@ -129,6 +161,8 @@ class ZoyaPreferences(private val context: Context) {
             prefs[Keys.CHATS_JSON] = encodeChats(state.chatMessages.takeLast(60))
             prefs[Keys.INTRUDERS_JSON] = encodeIntruders(state.intruderLogs.takeLast(30))
             prefs[Keys.AUTOREPLY_JSON] = encodeAutoReplies(state.autoReplyRules)
+            prefs[Keys.SCREEN_PERMISSION_ENABLED] = state.screenPermissionEnabled
+            prefs[Keys.IS_HIDDEN_MODE] = state.isHiddenMode
         }
     }
 
@@ -160,6 +194,7 @@ class ZoyaPreferences(private val context: Context) {
                 put("title", it.title)
                 put("timeText", it.timeText)
                 put("enabled", it.enabled)
+                put("triggerAtMillis", it.triggerAtMillis)
             })
         }
     }.toString()
@@ -170,7 +205,13 @@ class ZoyaPreferences(private val context: Context) {
             val arr = JSONArray(raw)
             (0 until arr.length()).map { i ->
                 val o = arr.getJSONObject(i)
-                ReminderItem(o.getString("id"), o.getString("title"), o.getString("timeText"), o.getBoolean("enabled"))
+                ReminderItem(
+                    id = o.getString("id"),
+                    title = o.getString("title"),
+                    timeText = o.getString("timeText"),
+                    enabled = o.getBoolean("enabled"),
+                    triggerAtMillis = o.optLong("triggerAtMillis", 0L)
+                )
             }
         }.getOrDefault(ZoyaCatalogs.defaultReminders)
     }
@@ -214,6 +255,9 @@ class ZoyaPreferences(private val context: Context) {
                 put("timestamp", it.timestamp)
                 put("detail", it.detail)
                 put("gForce", it.gForce.toDouble())
+                put("photoPath", it.photoPath)
+                put("galleryUri", it.galleryUri)
+                put("triggerSource", it.triggerSource)
             })
         }
     }.toString()
@@ -224,7 +268,15 @@ class ZoyaPreferences(private val context: Context) {
             val arr = JSONArray(raw)
             (0 until arr.length()).map { i ->
                 val o = arr.getJSONObject(i)
-                IntruderLog(o.getString("id"), o.getLong("timestamp"), o.getString("detail"), o.getDouble("gForce").toFloat())
+                IntruderLog(
+                    id = o.getString("id"),
+                    timestamp = o.getLong("timestamp"),
+                    detail = o.getString("detail"),
+                    gForce = o.getDouble("gForce").toFloat(),
+                    photoPath = o.optString("photoPath", ""),
+                    galleryUri = o.optString("galleryUri", ""),
+                    triggerSource = o.optString("triggerSource", "Motion")
+                )
             }
         }.getOrDefault(emptyList())
     }
@@ -248,5 +300,19 @@ class ZoyaPreferences(private val context: Context) {
                 AutoReplyRule(o.getString("appName"), o.getBoolean("enabled"), o.getString("template"))
             }
         }.getOrDefault(ZoyaCatalogs.defaultAutoReplies)
+    }
+
+    private fun encodeBatteryTargets(list: List<Int>): String = JSONArray().apply {
+        list.distinct().sorted().forEach { put(it) }
+    }.toString()
+
+    private fun decodeBatteryTargets(raw: String?): List<Int> {
+        if (raw.isNullOrBlank()) return emptyList()
+        return runCatching {
+            val arr = JSONArray(raw)
+            (0 until arr.length()).mapNotNull { i ->
+                arr.optInt(i, -1).takeIf { it in 1..100 }
+            }.distinct().sorted()
+        }.getOrDefault(emptyList())
     }
 }

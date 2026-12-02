@@ -4,15 +4,18 @@ import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -33,6 +36,8 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.Surface
@@ -42,6 +47,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -57,6 +63,8 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -501,6 +509,7 @@ fun ZoyaVoiceOverlayBanner(
     banner: VoiceOverlayBanner,
     avatar: ZoyaAvatar,
     theme: ZoyaTheme,
+    isSpeaking: Boolean = true,
     onDismiss: () -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -511,6 +520,7 @@ fun ZoyaVoiceOverlayBanner(
         modifier = modifier
             .fillMaxWidth()
             .padding(horizontal = 16.dp, vertical = 12.dp)
+            .clickable(onClick = onDismiss)
     ) {
         Column(modifier = Modifier.padding(14.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -528,7 +538,7 @@ fun ZoyaVoiceOverlayBanner(
                 Spacer(modifier = Modifier.width(10.dp))
                 ZoyaWaveformStrip(
                     color = theme.accent,
-                    isAnimating = true,
+                    isAnimating = isSpeaking,
                     modifier = Modifier.weight(1f)
                 )
                 IconButton(onClick = onDismiss, modifier = Modifier.size(28.dp)) {
@@ -552,36 +562,154 @@ fun ZoyaVoiceOverlayBanner(
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun FloatingOrbBubble(
     avatar: ZoyaAvatar,
     theme: ZoyaTheme,
-    onTap: () -> Unit
+    isMicOn: Boolean = true,
+    orb3DEnabled: Boolean = true,
+    onTap: () -> Unit,
+    onToggleMic: () -> Unit = {},
+    onCloseOrb: () -> Unit = {}
 ) {
-    var offsetX by remember { mutableFloatStateOf(24f) }
-    var offsetY by remember { mutableFloatStateOf(360f) }
+    val configuration = LocalConfiguration.current
+    val density = LocalDensity.current
+    val containerSizeDp = 76.dp
+    val orbSizeDp = 65.dp
+    val containerPx = with(density) { containerSizeDp.toPx() }
+    val padPx = with(density) { 8.dp.toPx() }
+    val maxX = with(density) { configuration.screenWidthDp.dp.toPx() - containerPx - padPx }.coerceAtLeast(padPx)
+    val maxY = with(density) { configuration.screenHeightDp.dp.toPx() - containerPx - 80.dp.toPx() }.coerceAtLeast(padPx)
+
+    var offsetX by remember { mutableFloatStateOf(maxX) }
+    var offsetY by remember { mutableFloatStateOf((maxY * 0.65f).coerceAtLeast(padPx)) }
+    var showMenu by remember { mutableStateOf(false) }
+
+    val animatedX by animateFloatAsState(
+        targetValue = offsetX,
+        animationSpec = tween(durationMillis = 180, easing = FastOutSlowInEasing),
+        label = "orbSnapX"
+    )
+
+    val infinite = rememberInfiniteTransition(label = "floatingOrbAnim")
+    val pulseScale by infinite.animateFloat(
+        initialValue = 1.0f,
+        targetValue = 1.07f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(1600, easing = FastOutSlowInEasing),
+            repeatMode = RepeatMode.Reverse
+        ),
+        label = "floatingPulse"
+    )
+    val tiltY by infinite.animateFloat(
+        initialValue = -8f,
+        targetValue = 8f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(2800, easing = FastOutSlowInEasing),
+            repeatMode = RepeatMode.Reverse
+        ),
+        label = "floatingTilt3D"
+    )
+
+    val pinkBorder = Color(0xFFFF4DA6)
+    val dimGrey = Color(0xFF6B7280)
 
     Box(
+        contentAlignment = Alignment.Center,
         modifier = Modifier
-            .offset { IntOffset(offsetX.roundToInt(), offsetY.roundToInt()) }
-            .size(60.dp)
-            .pointerInput(Unit) {
-                detectDragGestures { change, dragAmount ->
+            .offset { IntOffset(animatedX.roundToInt(), offsetY.roundToInt()) }
+            .size(containerSizeDp)
+            .pointerInput(maxX, maxY) {
+                detectDragGestures(
+                    onDragEnd = {
+                        offsetX = if (offsetX < (padPx + maxX) / 2f) padPx else maxX
+                    },
+                    onDragCancel = {
+                        offsetX = if (offsetX < (padPx + maxX) / 2f) padPx else maxX
+                    }
+                ) { change, dragAmount ->
                     change.consume()
-                    offsetX += dragAmount.x
-                    offsetY += dragAmount.y
+                    offsetX = (offsetX + dragAmount.x).coerceIn(padPx, maxX)
+                    offsetY = (offsetY + dragAmount.y).coerceIn(padPx, maxY)
                 }
             }
-            .clip(CircleShape)
-            .background(theme.surface)
-            .border(2.5.dp, theme.accent, CircleShape)
-            .clickable(onClick = onTap)
     ) {
-        Image(
-            painter = painterResource(id = avatar.drawableRes),
-            contentDescription = "Floating Zoya Orb",
-            contentScale = ContentScale.Crop,
-            modifier = Modifier.fillMaxSize()
+        if (isMicOn) {
+            Box(
+                modifier = Modifier
+                    .size(containerSizeDp)
+                    .graphicsLayer {
+                        scaleX = pulseScale
+                        scaleY = pulseScale
+                    }
+                    .clip(CircleShape)
+                    .background(
+                        Brush.radialGradient(
+                            colors = listOf(pinkBorder.copy(alpha = 0.55f), Color.Transparent)
+                        )
+                    )
+            )
+        }
+
+        Box(
+            modifier = Modifier
+                .size(orbSizeDp)
+                .graphicsLayer {
+                    alpha = if (isMicOn) 1f else 0.62f
+                    if (isMicOn) {
+                        scaleX = pulseScale
+                        scaleY = pulseScale
+                    }
+                    if (orb3DEnabled && isMicOn) {
+                        rotationY = tiltY
+                        cameraDistance = 12f * density.density
+                    }
+                }
+                .clip(CircleShape)
+                .background(theme.surface)
+                .border(3.dp, if (isMicOn) pinkBorder else dimGrey, CircleShape)
+                .combinedClickable(
+                    onClick = onTap,
+                    onLongClick = { showMenu = true }
+                )
+        ) {
+            Image(
+                painter = painterResource(id = avatar.drawableRes),
+                contentDescription = "Floating Zoya Orb",
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxSize()
+            )
+        }
+
+        Box(
+            modifier = Modifier
+                .align(Alignment.TopEnd)
+                .padding(top = 6.dp, end = 6.dp)
+                .size(13.dp)
+                .clip(CircleShape)
+                .background(if (isMicOn) Color(0xFF10B981) else dimGrey)
+                .border(2.dp, Color.White, CircleShape)
         )
+
+        DropdownMenu(
+            expanded = showMenu,
+            onDismissRequest = { showMenu = false }
+        ) {
+            DropdownMenuItem(
+                text = { Text(if (isMicOn) "Mic OFF" else "Mic ON") },
+                onClick = {
+                    showMenu = false
+                    onToggleMic()
+                }
+            )
+            DropdownMenuItem(
+                text = { Text("Close Orb", color = Color(0xFFEF4444)) },
+                onClick = {
+                    showMenu = false
+                    onCloseOrb()
+                }
+            )
+        }
     }
 }
