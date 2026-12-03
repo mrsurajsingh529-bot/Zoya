@@ -59,6 +59,7 @@ import androidx.compose.material.icons.rounded.CameraAlt
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Contacts
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.DarkMode
 import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.Face
 import androidx.compose.material.icons.rounded.Favorite
@@ -66,6 +67,7 @@ import androidx.compose.material.icons.rounded.FlipCameraAndroid
 import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.HealthAndSafety
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
+import androidx.compose.material.icons.rounded.Language
 import androidx.compose.material.icons.rounded.Layers
 import androidx.compose.material.icons.rounded.LibraryMusic
 import androidx.compose.material.icons.rounded.Lock
@@ -95,6 +97,8 @@ import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.material.icons.rounded.Warning
 import androidx.compose.material.icons.rounded.WbSunny
+import androidx.compose.material.icons.rounded.WifiOff
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Checkbox
@@ -173,7 +177,9 @@ import com.example.data.AppScreen
 import com.example.data.EdgeStyle
 import com.example.data.IntruderLog
 import com.example.data.LocalMediaTrack
+import com.example.data.PermissionSpec
 import com.example.data.ReminderItem
+import com.example.data.TalkLanguage
 import com.example.data.ZoyaCatalogs
 import com.example.data.ZoyaTheme
 import com.example.data.ZoyaUiState
@@ -211,6 +217,7 @@ fun SettingsScreen(
     val allowedCount = state.permissionGrantedMap.values.count { it }
     val activeMood = ZoyaCatalogs.getMood(state.selectedMoodId)
     val memKb = (state.memories.sumOf { it.fact.length } + 400) / 30 + 10
+    var historyClearedDone by remember { mutableStateOf(false) }
 
     val items = listOf(
         SettingsMenuEntry("Voice se Unlock / Lock", "PIN/pattern, secret word", Icons.Rounded.Lock, AppScreen.VOICE_LOCK),
@@ -268,7 +275,7 @@ fun SettingsScreen(
     ) {
         ZoyaSubScreenTopBar(
             title = "Settings",
-            subtitle = "v4.7 • by Suraj Boss",
+            subtitle = "Zoya - Banayi Suraj Ne",
             theme = theme,
             onBack = { viewModel.navigateBack() }
         )
@@ -278,6 +285,217 @@ fun SettingsScreen(
             verticalArrangement = Arrangement.spacedBy(10.dp),
             modifier = Modifier.fillMaxSize()
         ) {
+            item {
+                val isDark = state.hardwareState.darkMode
+                val isOfflineOn = state.offlineModeDemo || !state.isDeviceOnline
+                ZoyaCardSurface(theme = theme, highlighted = true) {
+                    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                        Text(
+                            text = "Zoya Settings",
+                            color = Color.White,
+                            fontSize = 15.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+
+                        // 1. Voice: Ladki ki Awaaz ON
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            ZoyaIconBadge(icon = Icons.Rounded.RecordVoiceOver, theme = theme)
+                            Spacer(modifier = Modifier.width(10.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "Voice: Ladki ki Awaaz ${if (state.cuteVoiceEnabled) "ON" else "OFF"}",
+                                    color = Color.White,
+                                    fontSize = 14.sp,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                                Text(
+                                    text = "Hamesha Ladki ki tarah bolegi",
+                                    color = Color.White.copy(alpha = 0.6f),
+                                    fontSize = 11.sp
+                                )
+                            }
+                            Switch(
+                                checked = state.cuteVoiceEnabled,
+                                onCheckedChange = { viewModel.setCuteVoiceEnabled(it) },
+                                colors = SwitchDefaults.colors(
+                                    checkedThumbColor = Color.White,
+                                    checkedTrackColor = Color(0xFF10B981)
+                                )
+                            )
+                        }
+
+                        // 2. Language: Hindi / English
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            ZoyaIconBadge(icon = Icons.Rounded.Language, theme = theme)
+                            Spacer(modifier = Modifier.width(10.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text("Language", color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                                Text("Hindi / English", color = Color.White.copy(alpha = 0.6f), fontSize = 11.sp)
+                            }
+                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                listOf(
+                                    TalkLanguage.HINDI to "Hindi",
+                                    TalkLanguage.ENGLISH to "English"
+                                ).forEach { (langVal, langLabel) ->
+                                    val selected = state.selectedLanguage == langVal
+                                    Surface(
+                                        color = if (selected) theme.accent else Color.White.copy(alpha = 0.1f),
+                                        shape = RoundedCornerShape(10.dp),
+                                        modifier = Modifier.clickable { viewModel.selectLanguage(langVal) }
+                                    ) {
+                                        Text(
+                                            text = langLabel,
+                                            color = Color.White,
+                                            fontSize = 12.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+                                        )
+                                    }
+                                }
+                            }
+                        }
+
+                        // 3. Always Listening: ON / OFF
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            ZoyaIconBadge(icon = Icons.Rounded.Mic, theme = theme)
+                            Spacer(modifier = Modifier.width(10.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "Always Listening: ${if (state.alwaysListeningEnabled) "ON" else "OFF"}",
+                                    color = Color.White,
+                                    fontSize = 14.sp,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                                Text(
+                                    text = "Hands-free voice capture",
+                                    color = Color.White.copy(alpha = 0.6f),
+                                    fontSize = 11.sp
+                                )
+                            }
+                            Switch(
+                                checked = state.alwaysListeningEnabled,
+                                onCheckedChange = { viewModel.toggleAlwaysListening(it) },
+                                colors = SwitchDefaults.colors(
+                                    checkedThumbColor = Color.White,
+                                    checkedTrackColor = Color(0xFF10B981)
+                                )
+                            )
+                        }
+
+                        // 4. Theme: Dark / Light
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            ZoyaIconBadge(icon = Icons.Rounded.DarkMode, theme = theme)
+                            Spacer(modifier = Modifier.width(10.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text("Theme", color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                                Text("Dark / Light", color = Color.White.copy(alpha = 0.6f), fontSize = 11.sp)
+                            }
+                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                listOf(true to "Dark", false to "Light").forEach { (darkVal, label) ->
+                                    val selected = isDark == darkVal
+                                    Surface(
+                                        color = if (selected) theme.accent else Color.White.copy(alpha = 0.1f),
+                                        shape = RoundedCornerShape(10.dp),
+                                        modifier = Modifier.clickable { viewModel.setDarkMode(darkVal, speakFeedback = false) }
+                                    ) {
+                                        Text(
+                                            text = label,
+                                            color = Color.White,
+                                            fontSize = 12.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+                                        )
+                                    }
+                                }
+                            }
+                        }
+
+                        // 5. Offline Mode: ON / OFF
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            ZoyaIconBadge(icon = Icons.Rounded.WifiOff, theme = theme)
+                            Spacer(modifier = Modifier.width(10.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "Offline Mode: ${if (isOfflineOn) "ON" else "OFF"}",
+                                    color = Color.White,
+                                    fontSize = 14.sp,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                                Text(
+                                    text = "Net na ho tab bhi Zoya full kaam kare",
+                                    color = Color.White.copy(alpha = 0.6f),
+                                    fontSize = 11.sp
+                                )
+                            }
+                            Switch(
+                                checked = state.offlineModeDemo,
+                                onCheckedChange = { viewModel.setOfflineModeDemo(it) },
+                                colors = SwitchDefaults.colors(
+                                    checkedThumbColor = Color.White,
+                                    checkedTrackColor = Color(0xFFFF9800)
+                                )
+                            )
+                        }
+
+                        // 6. History Clear: Saari History Mitao
+                        Button(
+                            onClick = {
+                                viewModel.clearChatHistory(speakFeedback = true)
+                                historyClearedDone = true
+                            },
+                            colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFDC2626)),
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Icon(Icons.Rounded.Delete, contentDescription = null, tint = Color.White, modifier = Modifier.size(18.dp))
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text(
+                                text = if (historyClearedDone) "Saari History Mitao ✓" else "Saari History Mitao",
+                                color = Color.White,
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+
+                        // 7. About: Zoya - Banayi Suraj Ne
+                        Surface(
+                            color = Color.White.copy(alpha = 0.06f),
+                            shape = RoundedCornerShape(12.dp),
+                            border = BorderStroke(1.dp, Color.White.copy(alpha = 0.1f)),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)
+                            ) {
+                                Text("About", color = Color.White.copy(alpha = 0.7f), fontSize = 12.sp)
+                                Text(
+                                    text = "Zoya - Banayi Suraj Ne",
+                                    color = Color.White,
+                                    fontSize = 13.sp,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
+                        }
+                    }
+                }
+            }
             item {
                 val a11yGranted = state.permissionGrantedMap["accessibility"] == true
                 val ready = state.screenPermissionEnabled && a11yGranted
@@ -407,6 +625,7 @@ fun PermissionsScreen(
     }
 
     var lastTappedPermId by remember { mutableStateOf<String?>(null) }
+    var pendingConfirmSpec by remember { mutableStateOf<PermissionSpec?>(null) }
 
     val launcher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions()
@@ -419,6 +638,24 @@ fun PermissionsScreen(
             } else {
                 viewModel.hardware.openSpecialPermissionSettings("app_info")
             }
+        }
+    }
+
+    fun executePermissionGrant(spec: PermissionSpec) {
+        lastTappedPermId = spec.id
+        if (spec.id == "screen_scanner") {
+            viewModel.setScreenPermissionEnabled(
+                enabled = !state.screenPermissionEnabled,
+                openAccessibilityIfNeeded = true
+            )
+        } else if (spec.id == "notifications" && state.permissionGrantedMap[spec.id] == true) {
+            viewModel.hardware.openSpecialPermissionSettings("notifications_settings")
+        } else if (spec.manifestPermissions.isNotEmpty()) {
+            launcher.launch(spec.manifestPermissions.toTypedArray())
+        } else if (spec.id == "notifications") {
+            viewModel.hardware.openSpecialPermissionSettings("notifications_settings")
+        } else if (spec.specialKind != null) {
+            viewModel.hardware.openSpecialPermissionSettings(spec.specialKind)
         }
     }
 
@@ -475,7 +712,7 @@ fun PermissionsScreen(
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Text(
-                        text = if (allOk) "$totalPerms/$totalPerms allowed • sab theek" else "$allowedCount/$totalPerms allowed • tap to fix",
+                        text = if (allOk) "$totalPerms/$totalPerms allowed • sab theek" else "Boss, Permission de do? ($allowedCount/$totalPerms allowed)",
                         color = if (allOk) Color(0xFF4ADE80) else Color(0xFFFBBF24),
                         fontSize = 13.sp,
                         fontWeight = FontWeight.SemiBold,
@@ -514,20 +751,11 @@ fun PermissionsScreen(
                     theme = theme,
                     highlighted = !granted,
                     onClick = {
-                        lastTappedPermId = spec.id
-                        if (spec.id == "screen_scanner") {
-                            viewModel.setScreenPermissionEnabled(
-                                enabled = !state.screenPermissionEnabled,
-                                openAccessibilityIfNeeded = true
-                            )
-                        } else if (spec.id == "notifications" && granted) {
-                            viewModel.hardware.openSpecialPermissionSettings("notifications_settings")
-                        } else if (spec.manifestPermissions.isNotEmpty()) {
-                            launcher.launch(spec.manifestPermissions.toTypedArray())
-                        } else if (spec.id == "notifications") {
-                            viewModel.hardware.openSpecialPermissionSettings("notifications_settings")
-                        } else if (spec.specialKind != null) {
-                            viewModel.hardware.openSpecialPermissionSettings(spec.specialKind)
+                        if (!granted) {
+                            pendingConfirmSpec = spec
+                            viewModel.speakText("Boss, Permission de do?")
+                        } else {
+                            executePermissionGrant(spec)
                         }
                     }
                 ) {
@@ -566,6 +794,44 @@ fun PermissionsScreen(
                 }
             }
         }
+    }
+
+    pendingConfirmSpec?.let { spec ->
+        AlertDialog(
+            onDismissRequest = { pendingConfirmSpec = null },
+            containerColor = theme.surface,
+            title = {
+                Text(
+                    text = "Boss, Permission de do?",
+                    color = Color.White,
+                    fontWeight = FontWeight.Bold
+                )
+            },
+            text = {
+                Text(
+                    text = "${spec.title}: ${spec.subtitle}",
+                    color = Color.White.copy(alpha = 0.85f),
+                    fontSize = 13.sp
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        val target = spec
+                        pendingConfirmSpec = null
+                        executePermissionGrant(target)
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = theme.accent)
+                ) {
+                    Text("Haan, Allow Karo", color = Color.White, fontWeight = FontWeight.Bold)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingConfirmSpec = null }) {
+                    Text("Abhi Nahi", color = Color.White.copy(alpha = 0.7f))
+                }
+            }
+        )
     }
 }
 
@@ -1041,7 +1307,7 @@ fun TouchGuardScreen(
                                     fontWeight = FontWeight.Bold
                                 )
                                 Text(
-                                    text = "Boss camera ki permission de do, tabhi photo khinch paunga",
+                                    text = "Boss camera ki permission de do, tabhi photo khinch paungi",
                                     color = Color.White.copy(alpha = 0.72f),
                                     fontSize = 11.sp
                                 )
@@ -1672,8 +1938,8 @@ fun CallAssistantScreen(
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Text("Live Incoming Call Simulator", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 15.sp)
                     Text(
-                        text = "Preview me test karne ke liye hai, asli APK me real call pe kaam karega",
-                        color = Color(0xFFFBBF24),
+                        text = "Incoming call test karein — real call par bhi Zoya naam 2x bolegi",
+                        color = Color(0xFF34D399),
                         fontSize = 11.sp,
                         fontWeight = FontWeight.SemiBold
                     )

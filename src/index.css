@@ -51,3 +51,65 @@
   0%, 100% { transform: scaleY(0.3); }
   50% { transform: scaleY(1); }
 }
+
+[data-zoya-mode="light"] .zoya-topbar {
+  background: rgba(255, 255, 255, 0.85);
+  border-color: rgba(15, 23, 42, 0.10);
+  backdrop-filter: blur(12px);
+}
+
+[data-zoya-mode="light"] .zoya-topbar h1 {
+  color: #0f172a;
+}
+
+[data-zoya-mode="light"] .zoya-topbar p {
+  color: #475569;
+}
+
+[data-zoya-mode="light"] .zoya-topbar-back {
+  background-color: rgba(15, 23, 42, 0.08);
+  color: #0f172a;
+}
+
+[data-zoya-mode="light"] .zoya-drawer {
+  background: linear-gradient(180deg, #ffffff, #f1f5f9, #e2e8f0) !important;
+  border-color: rgba(15, 23, 42, 0.12) !important;
+  color: #0f172a;
+}
+
+[data-zoya-mode="light"] .zoya-drawer-title {
+  color: #0f172a !important;
+}
+
+[data-zoya-mode="light"] .zoya-drawer-nav-idle {
+  color: #334155 !important;
+}
+
+[data-zoya-mode="light"] .zoya-drawer-footer {
+  color: #64748b !important;
+  border-color: rgba(15, 23, 42, 0.12) !important;
+}
+
+[data-zoya-mode="light"] .zoya-home-title {
+  color: #0f172a !important;
+}
+
+[data-zoya-mode="light"] .zoya-home-subtitle {
+  color: #475569 !important;
+}
+
+[data-zoya-mode="light"] .zoya-home-icon-btn {
+  background-color: rgba(255, 255, 255, 0.9) !important;
+  border-color: rgba(15, 23, 42, 0.15) !important;
+  color: #0f172a !important;
+}
+
+[data-zoya-mode="light"] .zoya-home-always-pill {
+  background-color: rgba(255, 255, 255, 0.9) !important;
+  border-color: rgba(15, 23, 42, 0.15) !important;
+}
+
+[data-zoya-mode="light"] .zoya-home-always-label {
+  color: #0f172a !important;
+}
+

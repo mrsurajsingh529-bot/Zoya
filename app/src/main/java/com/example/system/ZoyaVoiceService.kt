@@ -78,6 +78,11 @@ class ZoyaVoiceService : Service() {
     private var bgDownloadWatchJob: Job? = null
     private var bgPlayStoreWatchJob: Job? = null
     private var activeBgPlayStoreApp: String? = null
+    private var bgSpeechSessionToken: Long = 0L
+    private val bgBufferedChunks = mutableListOf<String>()
+    private var bgLastPartial: String = ""
+    private var bgLastSpeechActivityMs: Long = 0L
+    private var bgSilenceCommitRunnable: Runnable? = null
 
     private val restartRunnable = Runnable {
         startContinuousListeningIfAllowed()
@@ -134,6 +139,7 @@ class ZoyaVoiceService : Service() {
                 val avatarChanged = state.selectedAvatarId != currentState.selectedAvatarId
                 val orb3DChanged = state.orb3DEnabled != currentState.orb3DEnabled
                 currentState = state
+                ZoyaAccessibilityService.lockedAppNames = state.lockedApps.map { it.lowercase(Locale.ROOT) }.toSet()
 
                 syncFloatingOrbVisibility()
                 if ((avatarChanged || orb3DChanged) && state.floatingOrbOverlay) {
@@ -418,6 +424,34 @@ class ZoyaVoiceService : Service() {
         mainHandler.postDelayed(restartRunnable, delayMs)
     }
 
+    private fun destroyBgRecognizerPassOnly() {
+        isRecognizing = false
+        runCatching {
+            speechRecognizer?.cancel()
+            speechRecognizer?.destroy()
+        }
+        speechRecognizer = null
+    }
+
+    private fun mergeBgChunk(parts: MutableList<String>, candidate: String) {
+        val trimmed = candidate.trim()
+        if (trimmed.isBlank()) return
+        val last = parts.lastOrNull()
+        when {
+            last == null -> parts.add(trimmed)
+            trimmed.equals(last, ignoreCase = true) -> Unit
+            trimmed.startsWith(last, ignoreCase = true) -> parts[parts.lastIndex] = trimmed
+            last.endsWith(trimmed, ignoreCase = true) -> Unit
+            else -> parts.add(trimmed)
+        }
+    }
+
+    private fun buildBgStitchedText(extraPartial: String = ""): String {
+        val combined = bgBufferedChunks.toMutableList()
+        mergeBgChunk(combined, extraPartial)
+        return combined.joinToString(" ").replace(Regex("\\s+"), " ").trim()
+    }
+
     private fun startContinuousListeningIfAllowed() {
         val shouldListen = currentState.wakeWordEnabled ||
             currentState.alwaysListeningEnabled ||
@@ -435,64 +469,168 @@ class ZoyaVoiceService : Service() {
         }
 
         stopRecognizerInternal()
-        runCatching {
-            val recognizer = SpeechRecognizer.createSpeechRecognizer(applicationContext)
-            speechRecognizer = recognizer
-            isRecognizing = true
-            recognizer.setRecognitionListener(object : RecognitionListener {
-                override fun onReadyForSpeech(params: Bundle?) {}
+        val sessionToken = ++bgSpeechSessionToken
+        bgBufferedChunks.clear()
+        bgLastPartial = ""
+        bgLastSpeechActivityMs = System.currentTimeMillis()
 
-                override fun onBeginningOfSpeech() {}
-                override fun onRmsChanged(rmsdB: Float) {}
-                override fun onBufferReceived(buffer: ByteArray?) {}
-                override fun onEndOfSpeech() {
-                    isRecognizing = false
-                }
-
-                override fun onError(error: Int) {
-                    isRecognizing = false
-                    stopRecognizerInternal()
-                    if (!isTtsSpeaking && !isForegroundUiCapturing && !isProcessingCommand) {
-                        // Auto restart in 500ms on any error or no-speech; never stop
-                        scheduleRestart(RESTART_AFTER_ERROR_MS)
-                    }
-                }
-
-                override fun onResults(results: Bundle?) {
-                    isRecognizing = false
-                    stopRecognizerInternal()
-                    val matches = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION).orEmpty()
-                    val spoken = matches.firstOrNull()?.trim().orEmpty()
-                    handleSpokenText(spoken, matches)
-                }
-
-                override fun onPartialResults(partialResults: Bundle?) {}
-
-                override fun onEvent(eventType: Int, params: Bundle?) {}
-            })
-
-            val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
-                putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
-                putExtra(RecognizerIntent.EXTRA_LANGUAGE, currentState.selectedLanguage.localeTag)
-                putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
-                putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 3)
-                putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 1500L)
+        fun commitBgUtteranceNow() {
+            if (sessionToken != bgSpeechSessionToken) return
+            bgSilenceCommitRunnable?.let { mainHandler.removeCallbacks(it) }
+            bgSilenceCommitRunnable = null
+            val fullSpoken = buildBgStitchedText(bgLastPartial)
+            bgBufferedChunks.clear()
+            bgLastPartial = ""
+            bgSpeechSessionToken++
+            destroyBgRecognizerPassOnly()
+            if (fullSpoken.isNotBlank()) {
+                handleSpokenText(fullSpoken, listOf(fullSpoken))
+            } else if (!isTtsSpeaking && !isForegroundUiCapturing && !isProcessingCommand) {
+                scheduleRestart(RESTART_AFTER_ERROR_MS)
             }
-            recognizer.startListening(intent)
-        }.onFailure {
-            isRecognizing = false
-            stopRecognizerInternal()
-            scheduleRestart(1500L)
         }
+
+        fun scheduleBgSilenceCommit(delayMs: Long) {
+            if (sessionToken != bgSpeechSessionToken) return
+            bgSilenceCommitRunnable?.let { mainHandler.removeCallbacks(it) }
+            val runnable = Runnable { commitBgUtteranceNow() }
+            bgSilenceCommitRunnable = runnable
+            mainHandler.postDelayed(runnable, delayMs.coerceIn(250L, 2000L))
+        }
+
+        fun launchBgPass() {
+            if (sessionToken != bgSpeechSessionToken) return
+            if (isTtsSpeaking || isForegroundUiCapturing || isProcessingCommand) return
+            destroyBgRecognizerPassOnly()
+            var hasPartialInPass = false
+            runCatching {
+                val recognizer = SpeechRecognizer.createSpeechRecognizer(applicationContext)
+                speechRecognizer = recognizer
+                isRecognizing = true
+                recognizer.setRecognitionListener(object : RecognitionListener {
+                    override fun onReadyForSpeech(params: Bundle?) {}
+
+                    override fun onBeginningOfSpeech() {
+                        if (sessionToken != bgSpeechSessionToken) return
+                        bgSilenceCommitRunnable?.let { mainHandler.removeCallbacks(it) }
+                        bgSilenceCommitRunnable = null
+                        bgLastSpeechActivityMs = System.currentTimeMillis()
+                    }
+
+                    override fun onRmsChanged(rmsdB: Float) {}
+                    override fun onBufferReceived(buffer: ByteArray?) {}
+
+                    override fun onEndOfSpeech() {
+                        isRecognizing = false
+                        if (sessionToken == bgSpeechSessionToken && !hasPartialInPass) {
+                            bgLastSpeechActivityMs = System.currentTimeMillis()
+                        }
+                    }
+
+                    override fun onError(error: Int) {
+                        if (sessionToken != bgSpeechSessionToken) return
+                        destroyBgRecognizerPassOnly()
+                        val hasBuffered = bgBufferedChunks.isNotEmpty() || bgLastPartial.isNotBlank()
+                        if (hasBuffered &&
+                            (error == SpeechRecognizer.ERROR_NO_MATCH || error == SpeechRecognizer.ERROR_SPEECH_TIMEOUT)
+                        ) {
+                            val silentElapsed = System.currentTimeMillis() - bgLastSpeechActivityMs
+                            if (silentElapsed >= 1900L) {
+                                commitBgUtteranceNow()
+                            } else {
+                                val remaining = (2000L - silentElapsed).coerceAtLeast(350L)
+                                scheduleBgSilenceCommit(remaining)
+                                if (remaining >= 550L && !isTtsSpeaking && !isForegroundUiCapturing && !isProcessingCommand) {
+                                    mainHandler.postDelayed({ launchBgPass() }, 120L)
+                                }
+                            }
+                            return
+                        }
+                        if (hasBuffered) {
+                            commitBgUtteranceNow()
+                        } else if (!isTtsSpeaking && !isForegroundUiCapturing && !isProcessingCommand) {
+                            scheduleRestart(RESTART_AFTER_ERROR_MS)
+                        }
+                    }
+
+                    override fun onResults(results: Bundle?) {
+                        if (sessionToken != bgSpeechSessionToken) return
+                        destroyBgRecognizerPassOnly()
+                        val matches = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION).orEmpty()
+                        val spoken = matches.firstOrNull()?.trim().orEmpty()
+                        if (spoken.isNotBlank()) {
+                            mergeBgChunk(bgBufferedChunks, spoken)
+                            bgLastPartial = ""
+                            val silentElapsed = System.currentTimeMillis() - bgLastSpeechActivityMs
+                            if (silentElapsed >= 1900L) {
+                                commitBgUtteranceNow()
+                            } else {
+                                val remaining = (2000L - silentElapsed).coerceAtLeast(650L)
+                                scheduleBgSilenceCommit(remaining)
+                                if (!isTtsSpeaking && !isForegroundUiCapturing && !isProcessingCommand) {
+                                    mainHandler.postDelayed({ launchBgPass() }, 100L)
+                                }
+                            }
+                        } else if (bgBufferedChunks.isNotEmpty() || bgLastPartial.isNotBlank()) {
+                            val silentElapsed = System.currentTimeMillis() - bgLastSpeechActivityMs
+                            if (silentElapsed >= 1900L) {
+                                commitBgUtteranceNow()
+                            } else {
+                                scheduleBgSilenceCommit((2000L - silentElapsed).coerceAtLeast(450L))
+                                if (!isTtsSpeaking && !isForegroundUiCapturing && !isProcessingCommand) {
+                                    mainHandler.postDelayed({ launchBgPass() }, 100L)
+                                }
+                            }
+                        } else if (!isTtsSpeaking && !isForegroundUiCapturing && !isProcessingCommand) {
+                            scheduleRestart(RESTART_AFTER_ERROR_MS)
+                        }
+                    }
+
+                    override fun onPartialResults(partialResults: Bundle?) {
+                        if (sessionToken != bgSpeechSessionToken) return
+                        val partial = partialResults?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
+                            ?.firstOrNull()
+                            ?.trim()
+                            .orEmpty()
+                        if (partial.isNotBlank()) {
+                            hasPartialInPass = true
+                            if (!partial.equals(bgLastPartial, ignoreCase = true)) {
+                                bgLastPartial = partial
+                                bgLastSpeechActivityMs = System.currentTimeMillis()
+                            }
+                            scheduleBgSilenceCommit(2000L)
+                        }
+                    }
+
+                    override fun onEvent(eventType: Int, params: Bundle?) {}
+                })
+
+                val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+                    putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+                    putExtra(RecognizerIntent.EXTRA_LANGUAGE, currentState.selectedLanguage.localeTag)
+                    putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
+                    putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 3)
+                    putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 2000L)
+                    putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 2000L)
+                    putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_MINIMUM_LENGTH_MILLIS, 2000L)
+                }
+                recognizer.startListening(intent)
+            }.onFailure {
+                destroyBgRecognizerPassOnly()
+                scheduleRestart(1500L)
+            }
+        }
+
+        launchBgPass()
     }
 
     private fun stopRecognizerInternal() {
-        isRecognizing = false
-        runCatching {
-            speechRecognizer?.cancel()
-            speechRecognizer?.destroy()
-        }
-        speechRecognizer = null
+        bgSpeechSessionToken++
+        bgSilenceCommitRunnable?.let { mainHandler.removeCallbacks(it) }
+        bgSilenceCommitRunnable = null
+        bgBufferedChunks.clear()
+        bgLastPartial = ""
+        destroyBgRecognizerPassOnly()
     }
 
     private fun wakeAliases(): List<String> {
@@ -635,7 +773,20 @@ class ZoyaVoiceService : Service() {
         } else {
             rawDetected
         }
+        val offlineEffective = !hardware.isNetworkAvailable() || currentState.offlineModeDemo
         if (immediateAction != null) {
+            if (offlineEffective && ZoyaCommandEngine.isNetRequiredAction(immediateAction)) {
+                val offlineReply = ZoyaCommandEngine.OFFLINE_NET_REQUIRED_SPEECH
+                saveChatTurn(clean, offlineReply, "offline_net_required")
+                isProcessingCommand = false
+                val charName = currentState.assistantName.ifBlank { "Zoya" }
+                updateNotification(
+                    "$charName is listening",
+                    "$offlineReply • Tap to return to conversation"
+                )
+                speakBg(offlineReply)
+                return
+            }
             if (immediateAction.startsWith("weather_query:")) {
                 val city = immediateAction.removePrefix("weather_query:").trim().ifBlank { "Bhopal" }
                 serviceScope.launch {
@@ -654,19 +805,37 @@ class ZoyaVoiceService : Service() {
                 return
             }
             val outcome = executeServiceOrEngineAction(immediateAction)
-            saveChatTurn(clean, outcome.reply, immediateAction)
+            val replyText = if (offlineEffective) {
+                ZoyaCommandEngine.formatOfflineReply(immediateAction, outcome.reply)
+            } else {
+                outcome.reply
+            }
+            saveChatTurn(clean, replyText, immediateAction)
             isProcessingCommand = false
             val charName = currentState.assistantName.ifBlank { "Zoya" }
             updateNotification(
                 "$charName is listening",
-                "${outcome.reply} • Tap to return to conversation"
+                "$replyText • Tap to return to conversation"
             )
             if (immediateAction != "find_my_phone") {
-                speakBg(outcome.reply)
+                speakBg(replyText)
             } else {
                 isTtsSpeaking = false
                 scheduleRestart(10_500L)
             }
+            return
+        }
+
+        if (offlineEffective) {
+            val offlineReply = ZoyaCommandEngine.OFFLINE_NET_REQUIRED_SPEECH
+            saveChatTurn(clean, offlineReply, "offline_net_required")
+            isProcessingCommand = false
+            val charName = currentState.assistantName.ifBlank { "Zoya" }
+            updateNotification(
+                "$charName is listening",
+                "$offlineReply • Tap to return to conversation"
+            )
+            speakBg(offlineReply)
             return
         }
 
@@ -727,7 +896,7 @@ class ZoyaVoiceService : Service() {
                         putExtra(TouchGuardService.EXTRA_REQUEST_CAMERA, true)
                     }
                     runCatching { startActivity(launchIntent) }
-                    return ActionExecutionResult(false, "Boss camera ki permission de do, tabhi photo khinch paunga")
+                    return ActionExecutionResult(false, "Boss camera ki permission de do, tabhi photo khinch paungi")
                 }
                 val updated = currentState.copy(touchGuardArmed = true)
                 currentState = updated
@@ -735,7 +904,7 @@ class ZoyaVoiceService : Service() {
                 TouchGuardService.startGuard(this)
                 return ActionExecutionResult(
                     true,
-                    "Ha Boss, khayal rakhunga, aap jaiye. Koi chuyega to uski photo khinch lunga."
+                    "Ha Boss, khayal rakhungi, aap jaiye. Koi chuyega to uski photo khinch lungi."
                 )
             }
             "touch_guard_off" -> {
@@ -855,7 +1024,7 @@ class ZoyaVoiceService : Service() {
                         putExtra(TouchGuardService.EXTRA_REQUEST_CAMERA, true)
                     }
                     runCatching { startActivity(launchIntent) }
-                    return ActionExecutionResult(false, "Boss camera ki permission de do, tabhi photo khinch paunga")
+                    return ActionExecutionResult(false, "Boss camera ki permission de do, tabhi photo khinch paungi")
                 }
                 val launchIntent = Intent(this, MainActivity::class.java).apply {
                     flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP
@@ -959,10 +1128,61 @@ class ZoyaVoiceService : Service() {
                 "Yes Boss, abhi kar deti hu, ${spec.appName} download kar rahi hu"
             )
         }
+        if (action.startsWith("app_lock:")) {
+            val targetRaw = action.removePrefix("app_lock:").trim()
+            val target = ZoyaCommandEngine.normalizeAppLockTarget(targetRaw)
+            if (target.isNotBlank()) {
+                val exists = currentState.lockedApps.any { it.equals(target, ignoreCase = true) }
+                val updatedList = if (exists) currentState.lockedApps else currentState.lockedApps + target
+                val updated = currentState.copy(lockedApps = updatedList)
+                currentState = updated
+                ZoyaAccessibilityService.lockedAppNames = updatedList.map { it.lowercase(Locale.ROOT) }.toSet()
+                serviceScope.launch(Dispatchers.IO) { runCatching { prefs.saveSettings(updated) } }
+                return ActionExecutionResult(true, "Kar di hu Boss")
+            }
+        }
+        if (action.startsWith("app_unlock:")) {
+            val targetRaw = action.removePrefix("app_unlock:").trim()
+            val targetLower = targetRaw.lowercase(Locale.ROOT)
+            val updatedList = currentState.lockedApps.filterNot {
+                it.lowercase(Locale.ROOT) == targetLower ||
+                    it.lowercase(Locale.ROOT).contains(targetLower) ||
+                    targetLower.contains(it.lowercase(Locale.ROOT))
+            }
+            val updated = currentState.copy(lockedApps = updatedList)
+            currentState = updated
+            ZoyaAccessibilityService.lockedAppNames = updatedList.map { it.lowercase(Locale.ROOT) }.toSet()
+            serviceScope.launch(Dispatchers.IO) { runCatching { prefs.saveSettings(updated) } }
+            return ActionExecutionResult(true, "Kar di hu Boss")
+        }
         if (action.startsWith("open_downloaded_app:")) {
             val appName = action.removePrefix("open_downloaded_app:").trim()
+            val lockedMatch = currentState.lockedApps.firstOrNull {
+                it.equals(appName, ignoreCase = true) ||
+                    appName.lowercase(Locale.ROOT).contains(it.lowercase(Locale.ROOT)) ||
+                    it.lowercase(Locale.ROOT).contains(appName.lowercase(Locale.ROOT))
+            }
+            if (lockedMatch != null) {
+                return ActionExecutionResult(false, "Boss, $lockedMatch lock hai! Kholne ke liye bolo: $lockedMatch unlock kar do")
+            }
             pendingVoiceOpenDownloadedApp = null
             return hardware.appOpener(appName, null)
+        }
+        if (action.startsWith("open_app:")) {
+            val appName = action.removePrefix("open_app:").trim()
+            val lockedMatch = currentState.lockedApps.firstOrNull {
+                it.equals(appName, ignoreCase = true) ||
+                    appName.lowercase(Locale.ROOT).contains(it.lowercase(Locale.ROOT)) ||
+                    it.lowercase(Locale.ROOT).contains(appName.lowercase(Locale.ROOT))
+            }
+            if (lockedMatch != null) {
+                return ActionExecutionResult(false, "Boss, $lockedMatch lock hai! Kholne ke liye bolo: $lockedMatch unlock kar do")
+            }
+            return hardware.appOpener(appName, null)
+        }
+        if (action.startsWith("play_music:") && (!hardware.isNetworkAvailable() || currentState.offlineModeDemo)) {
+            val query = action.removePrefix("play_music:").trim()
+            return hardware.playOfflineMusic(query, null)
         }
         if (action.startsWith("youtube_search:")) {
             val query = action.removePrefix("youtube_search:").trim()
@@ -1001,7 +1221,7 @@ class ZoyaVoiceService : Service() {
             val first = tracks.firstOrNull()
             return if (first != null && hardware.playLocalTrack(first)) {
                 pendingVoiceVidmateQuery = null
-                ActionExecutionResult(true, "Mil gaya Boss, aapka downloaded gaana baja raha hu")
+                ActionExecutionResult(true, "Mil gaya Boss, aapka downloaded gaana baja rahi hu")
             } else {
                 pendingVoiceVidmateQuery = query
                 ActionExecutionResult(false, "Boss, ye gaana download me nahi mila, online baja du kya?")

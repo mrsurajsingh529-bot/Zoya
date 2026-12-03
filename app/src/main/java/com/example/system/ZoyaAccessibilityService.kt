@@ -36,6 +36,40 @@ class ZoyaAccessibilityService : AccessibilityService() {
         ) {
             tryAutoTapWhatsAppSend(pkg)
         }
+        val lockedSet = lockedAppNames
+        if (pkg.isNotBlank() &&
+            pkg != packageName &&
+            pkg != "com.android.systemui" &&
+            !pkg.contains("launcher", ignoreCase = true) &&
+            lockedSet.isNotEmpty()
+        ) {
+            val appLabel = runCatching {
+                val info = packageManager.getApplicationInfo(pkg, 0)
+                packageManager.getApplicationLabel(info).toString()
+            }.getOrDefault("")
+            val isLocked = lockedSet.any { target ->
+                val t = target.lowercase()
+                (appLabel.isNotBlank() && appLabel.lowercase().contains(t)) ||
+                    pkg.lowercase().contains(t.replace(" ", ""))
+            }
+            if (isLocked) {
+                val display = appLabel.ifBlank { pkg }
+                val now = System.currentTimeMillis()
+                if (now - lastLockToastMs > 2500L) {
+                    lastLockToastMs = now
+                    android.os.Handler(android.os.Looper.getMainLooper()).post {
+                        runCatching {
+                            android.widget.Toast.makeText(
+                                applicationContext,
+                                "Boss, $display lock hai! Kholne ke liye bolo: $display unlock kar do",
+                                android.widget.Toast.LENGTH_SHORT
+                            ).show()
+                        }
+                    }
+                }
+                goHome()
+            }
+        }
     }
 
     fun scheduleWhatsAppAutoSend() {
@@ -303,5 +337,11 @@ class ZoyaAccessibilityService : AccessibilityService() {
         @Volatile
         var isServiceConnected: Boolean = false
             private set
+
+        @Volatile
+        var lockedAppNames: Set<String> = emptySet()
+
+        @Volatile
+        private var lastLockToastMs: Long = 0L
     }
 }

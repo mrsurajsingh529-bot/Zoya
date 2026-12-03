@@ -134,7 +134,7 @@ export const ZOYA_PERMISSIONS: PermissionSpec[] = [
   { id: 'write_settings', title: 'Modify system settings', subtitle: 'Voice se brightness' },
   { id: 'media_storage', title: 'Storage / Downloaded Music', subtitle: 'Vidmate downloaded gaane search & play' },
   { id: 'screen_scanner', title: 'Screen Dekhne Ki Permission', subtitle: 'Accessibility + Screen Capture (Zoya screen dekhegi)' },
-  { id: 'device_admin', title: 'Device Admin (Phone Lock)', subtitle: 'Asli APK me Device Admin se sach me Phone Lock karne ke liye' },
+  { id: 'device_admin', title: 'Device Admin (Phone Lock)', subtitle: 'Device Admin se Phone Lock karne ke liye' },
 ];
 
 export const EDGE_COLOR_PRESETS = ['#FF2A6D', '#FF8A00', '#00E5FF', '#A855F7', '#22C55E', '#FFFFFF'];
@@ -218,6 +218,8 @@ export const DEFAULT_PERSISTENT_STATE: ZoyaPersistentSettings = {
   voiceLockPin: '4747',
   voiceLockSecretWord: 'Khul ja Zoya',
   isHiddenMode: false,
+  offlineModeDemo: false,
+  lockedApps: [],
   chatMessages: DEFAULT_INITIAL_CHAT_MESSAGES,
   memories: DEFAULT_MEMORIES,
   reminders: DEFAULT_REMINDERS,

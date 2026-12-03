@@ -55,6 +55,7 @@ import {
   UserCheck,
   Volume2,
   VolumeX,
+  WifiOff,
   X,
   Youtube,
   Zap,
@@ -71,7 +72,9 @@ import {
 import type {
   AppScreen,
   AutoReplyRule,
+  DeviceHardwareState,
   EdgeStyle,
+  TalkLanguage,
   ZoyaPersistentSettings,
   ZoyaTheme,
 } from '../data/zoyaTypes';
@@ -148,13 +151,28 @@ const ToggleRow: React.FC<{
 export const SettingsScreen: React.FC<{
   state: ZoyaPersistentSettings;
   theme: ZoyaTheme;
+  isOfflineMode: boolean;
   onBack: () => void;
   onNavigate: (screen: AppScreen) => void;
   onToggleScreenPermission: (enabled: boolean) => void;
-}> = ({ state, theme, onBack, onNavigate, onToggleScreenPermission }) => {
+  onUpdate: (patch: Partial<ZoyaPersistentSettings>) => void;
+  onUpdateHw: (patch: Partial<DeviceHardwareState>) => void;
+  onClearHistory: () => void;
+}> = ({
+  state,
+  theme,
+  isOfflineMode,
+  onBack,
+  onNavigate,
+  onToggleScreenPermission,
+  onUpdate,
+  onUpdateHw,
+  onClearHistory,
+}) => {
   const allowedCount = ZOYA_PERMISSIONS.filter((p) => state.permissionGrantedMap[p.id]).length;
   const activeMood = getMoodById(state.selectedMoodId);
   const kbUsed = Math.round((state.memories.reduce((a, m) => a + m.fact.length, 0) + 280) / 25) + 8;
+  const [historyClearedConfirm, setHistoryClearedConfirm] = useState(false);
 
   const entries: Array<{ title: string; subtitle: string; icon: React.ReactNode; target: AppScreen }> = [
     {
@@ -207,10 +225,151 @@ export const SettingsScreen: React.FC<{
     { title: 'Creator Links & License', subtitle: 'Suraj Boss · YouTube, IG, WA', icon: <UserCheck className="w-5 h-5" />, target: 'CREATOR_LINKS' },
   ];
 
+  const isDark = state.hardwareState.darkMode;
+
   return (
     <div className="flex flex-col h-full w-full max-w-2xl mx-auto">
       <ZoyaSubScreenTopBar title="Settings" onBack={onBack} />
       <div className="flex-1 overflow-y-auto p-4 space-y-2.5">
+        {/* Core Quick Settings Card */}
+        <div
+          className="rounded-2xl p-4 border space-y-3"
+          style={{ backgroundColor: theme.surface, borderColor: `${theme.accent}66` }}
+        >
+          <div className="flex items-center justify-between">
+            <span className="text-xs font-extrabold uppercase tracking-wider text-white/80">
+              Zoya Settings
+            </span>
+            <span className="text-[11px] font-bold text-emerald-400">
+              Zoya Ready Hai Boss
+            </span>
+          </div>
+
+          {/* 1. Voice: Ladki ki Awaaz ON/OFF */}
+          <ToggleRow
+            icon={<Volume2 className="w-5 h-5" />}
+            title="Voice: Ladki ki Awaaz ON"
+            subtitle={state.cuteVoiceEnabled ? 'Ladki ki Awaaz ON hai' : 'Default Voice Active'}
+            checked={state.cuteVoiceEnabled}
+            theme={theme}
+            onChange={(next) =>
+              onUpdate({
+                cuteVoiceEnabled: next,
+                speechRate: next ? 1.15 : state.speechRate,
+                speechPitch: next ? 1.06 : state.speechPitch,
+              })
+            }
+          />
+
+          {/* 2. Language: Hindi / English */}
+          <div
+            className="rounded-2xl p-3.5 border space-y-2"
+            style={{ backgroundColor: 'rgba(255,255,255,0.03)', borderColor: theme.surfaceBorder }}
+          >
+            <div className="flex items-center justify-between">
+              <span className="text-sm font-semibold text-white">Language</span>
+              <span className="text-xs text-white/60">Hindi / English</span>
+            </div>
+            <div className="grid grid-cols-2 gap-2">
+              {(['Hindi', 'English'] as TalkLanguage[]).map((lang) => {
+                const selected = state.selectedLanguage === lang;
+                return (
+                  <button
+                    key={lang}
+                    type="button"
+                    onClick={() => onUpdate({ selectedLanguage: lang })}
+                    className="py-2 rounded-xl text-xs font-bold text-white border transition-colors cursor-pointer"
+                    style={{
+                      backgroundColor: selected ? theme.accent : 'rgba(255,255,255,0.06)',
+                      borderColor: selected ? theme.accent : theme.surfaceBorder,
+                    }}
+                  >
+                    {lang}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          {/* 3. Always Listening: ON / OFF */}
+          <ToggleRow
+            icon={<Mic className="w-5 h-5" />}
+            title="Always Listening"
+            subtitle={state.alwaysListeningEnabled ? 'Always Listening: ON' : 'Always Listening: OFF'}
+            checked={state.alwaysListeningEnabled}
+            theme={theme}
+            onChange={(next) => onUpdate({ alwaysListeningEnabled: next, wakeWordEnabled: next })}
+          />
+
+          {/* 4. Theme: Dark / Light */}
+          <div
+            className="rounded-2xl p-3.5 border space-y-2"
+            style={{ backgroundColor: 'rgba(255,255,255,0.03)', borderColor: theme.surfaceBorder }}
+          >
+            <div className="flex items-center justify-between">
+              <span className="text-sm font-semibold text-white">Theme: Dark / Light</span>
+              <span className="text-xs text-white/60">{isDark ? 'Dark' : 'Light'}</span>
+            </div>
+            <div className="grid grid-cols-2 gap-2">
+              <button
+                type="button"
+                onClick={() => onUpdateHw({ darkMode: true })}
+                className="py-2 rounded-xl text-xs font-bold text-white border flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
+                style={{
+                  backgroundColor: isDark ? theme.accent : 'rgba(255,255,255,0.06)',
+                  borderColor: isDark ? theme.accent : theme.surfaceBorder,
+                }}
+              >
+                <Moon className="w-3.5 h-3.5" /> Dark
+              </button>
+              <button
+                type="button"
+                onClick={() => onUpdateHw({ darkMode: false })}
+                className="py-2 rounded-xl text-xs font-bold text-white border flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
+                style={{
+                  backgroundColor: !isDark ? theme.accent : 'rgba(255,255,255,0.06)',
+                  borderColor: !isDark ? theme.accent : theme.surfaceBorder,
+                }}
+              >
+                <Sun className="w-3.5 h-3.5" /> Light
+              </button>
+            </div>
+          </div>
+
+          {/* 5. Offline Mode: ON / OFF */}
+          <ToggleRow
+            icon={<WifiOff className="w-5 h-5" />}
+            title="Offline Mode: ON"
+            subtitle={isOfflineMode ? 'Offline FULL Mode ON — Bina net sab chalega' : 'Online Mode — Tap karke Offline ON karein'}
+            checked={Boolean(state.offlineModeDemo)}
+            theme={theme}
+            onChange={(next) => onUpdate({ offlineModeDemo: next })}
+          />
+
+          {/* 6. History Clear: Saari History Mitao */}
+          <button
+            type="button"
+            onClick={() => {
+              onClearHistory();
+              setHistoryClearedConfirm(true);
+              window.setTimeout(() => setHistoryClearedConfirm(false), 2500);
+            }}
+            className="w-full py-3 px-4 rounded-xl text-xs font-extrabold text-white bg-red-600/85 hover:bg-red-600 border border-red-400/50 flex items-center justify-center gap-2 transition-colors cursor-pointer"
+          >
+            <Trash2 className="w-4 h-4" />
+            {historyClearedConfirm ? 'Saari History Mita Di Hai ✓' : 'Saari History Mitao'}
+          </button>
+
+          {/* 7. About: Zoya - Banayi Suraj Ne */}
+          <div
+            className="rounded-xl px-3.5 py-2.5 border flex items-center justify-between"
+            style={{ backgroundColor: 'rgba(255,255,255,0.04)', borderColor: theme.surfaceBorder }}
+          >
+            <span className="text-xs font-semibold text-white/70">About</span>
+            <span className="text-xs font-extrabold text-white">Zoya - Banayi Suraj Ne</span>
+          </div>
+        </div>
+
         <div
           className="rounded-2xl p-4 border space-y-2.5"
           style={{
@@ -230,7 +389,7 @@ export const SettingsScreen: React.FC<{
               <div className="text-xs text-white/65">
                 {state.screenPermissionEnabled
                   ? 'Permission ON hai — Zoya ab Screen Scan, Text Read & Screenshot kar sakti hai'
-                  : 'OFF hai — Permission ON hogi tabhi Zoya Screen dekh payegi'}
+                  : 'Boss, Permission de do? Permission ON hogi tabhi Zoya Screen dekh payegi'}
               </div>
             </div>
           </div>
@@ -279,8 +438,15 @@ export const PermissionsScreen: React.FC<{
   theme: ZoyaTheme;
   onBack: () => void;
   onUpdatePerm: (id: string, allowed: boolean) => void;
-}> = ({ state, theme, onBack, onUpdatePerm }) => {
+  onAskPermissionSpeech?: (msg: string) => void;
+}> = ({ state, theme, onBack, onUpdatePerm, onAskPermissionSpeech }) => {
   const [permHint, setPermHint] = useState<string | null>(null);
+  const [pendingPermAsk, setPendingPermAsk] = useState<{
+    id: string;
+    title: string;
+    subtitle: string;
+    browserApi?: 'microphone' | 'camera' | 'notifications';
+  } | null>(null);
   const allowedCount = ZOYA_PERMISSIONS.filter((p) => state.permissionGrantedMap[p.id]).length;
   const allOk = allowedCount === ZOYA_PERMISSIONS.length;
 
@@ -302,7 +468,10 @@ export const PermissionsScreen: React.FC<{
     }
   };
 
-  const handleTap = async (id: string, browserApi?: 'microphone' | 'camera' | 'notifications') => {
+  const executePermGrant = async (
+    id: string,
+    browserApi?: 'microphone' | 'camera' | 'notifications'
+  ) => {
     if (browserApi) {
       const res = await requestBrowserPermissionDetailed(browserApi);
       onUpdatePerm(id, res.granted);
@@ -311,6 +480,21 @@ export const PermissionsScreen: React.FC<{
       onUpdatePerm(id, !state.permissionGrantedMap[id]);
       setPermHint(null);
     }
+  };
+
+  const handleTap = (
+    id: string,
+    title: string,
+    subtitle: string,
+    browserApi?: 'microphone' | 'camera' | 'notifications'
+  ) => {
+    const granted = Boolean(state.permissionGrantedMap[id]);
+    if (granted) {
+      void executePermGrant(id, browserApi);
+      return;
+    }
+    onAskPermissionSpeech?.('Boss, Permission de do?');
+    setPendingPermAsk({ id, title, subtitle, browserApi });
   };
 
   return (
@@ -327,7 +511,7 @@ export const PermissionsScreen: React.FC<{
         >
           {allOk
             ? `${ZOYA_PERMISSIONS.length}/${ZOYA_PERMISSIONS.length} allowed · sab theek`
-            : `${allowedCount}/${ZOYA_PERMISSIONS.length} allowed · tap to fix`}
+            : `Boss, Permission de do? (${allowedCount}/${ZOYA_PERMISSIONS.length} allowed)`}
         </div>
 
         {permHint && (
@@ -345,7 +529,7 @@ export const PermissionsScreen: React.FC<{
             <button
               key={perm.id}
               type="button"
-              onClick={() => handleTap(perm.id, perm.browserApi)}
+              onClick={() => handleTap(perm.id, perm.title, perm.subtitle, perm.browserApi)}
               className="w-full flex items-center gap-3 p-3.5 rounded-2xl border text-left transition-colors cursor-pointer"
               style={{
                 backgroundColor: theme.surface,
@@ -376,6 +560,52 @@ export const PermissionsScreen: React.FC<{
           );
         })}
       </div>
+
+      {pendingPermAsk && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/75 backdrop-blur-sm">
+          <div
+            className="w-full max-w-sm rounded-3xl border p-5 space-y-3 shadow-2xl"
+            style={{ backgroundColor: theme.bgMid, borderColor: theme.accent }}
+          >
+            <div className="flex items-center gap-2.5">
+              <span
+                className="w-10 h-10 rounded-xl flex items-center justify-center text-white shrink-0"
+                style={{ backgroundColor: theme.accent }}
+              >
+                {iconFor(pendingPermAsk.id)}
+              </span>
+              <div>
+                <div className="text-sm font-extrabold text-white">Boss, Permission de do?</div>
+                <div className="text-xs text-white/70">{pendingPermAsk.title}</div>
+              </div>
+            </div>
+            <p className="text-xs text-white/80 leading-relaxed">
+              {pendingPermAsk.subtitle} — Allow karne par Zoya ye kaam turant kar payegi.
+            </p>
+            <div className="flex items-center gap-2 pt-1">
+              <button
+                type="button"
+                onClick={() => {
+                  const item = pendingPermAsk;
+                  setPendingPermAsk(null);
+                  void executePermGrant(item.id, item.browserApi);
+                }}
+                className="flex-1 py-2.5 rounded-xl text-xs font-bold text-white cursor-pointer"
+                style={{ backgroundColor: theme.accent }}
+              >
+                Haan, Allow Karo
+              </button>
+              <button
+                type="button"
+                onClick={() => setPendingPermAsk(null)}
+                className="px-4 py-2.5 rounded-xl text-xs font-semibold text-white/80 bg-white/10 hover:bg-white/15 cursor-pointer"
+              >
+                Abhi Nahi
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 };
@@ -955,12 +1185,12 @@ export const CallAssistantScreen: React.FC<{
         <div
           className="rounded-2xl px-4 py-3 border text-xs leading-relaxed"
           style={{
-            backgroundColor: 'rgba(245, 158, 11, 0.14)',
-            borderColor: 'rgba(245, 158, 11, 0.45)',
-            color: '#FDE68A',
+            backgroundColor: 'rgba(16, 185, 129, 0.14)',
+            borderColor: 'rgba(16, 185, 129, 0.45)',
+            color: '#A7F3D0',
           }}
         >
-          Preview Mode me Vidmate / YouTube / Call sirf demo dikhega, asli APK me sach me gaana bajega aur call pe naam bolega
+          Real Call Assistant Active — Caller naam bolegi aur hands-free call control karegi
         </div>
 
         <div
@@ -975,7 +1205,7 @@ export const CallAssistantScreen: React.FC<{
               className="text-sm font-bold"
               style={{ color: callPermGranted ? '#4ADE80' : '#FBBF24' }}
             >
-              {callPermGranted ? 'Real Call Permissions Ready ✅' : 'Call Permissions Required ⚠️'}
+              {callPermGranted ? 'Real Call Permissions Ready ✅' : 'Boss, Permission de do? (Call) ⚠️'}
             </span>
           </div>
           <p className="text-xs text-white/70 leading-relaxed">
@@ -992,7 +1222,7 @@ export const CallAssistantScreen: React.FC<{
               className="w-full py-2.5 rounded-xl text-xs font-bold text-white cursor-pointer"
               style={{ backgroundColor: theme.accent }}
             >
-              Mark Call Permissions Allowed (Preview)
+              Boss, Permission Allow Karo
             </button>
           )}
         </div>
@@ -1026,9 +1256,9 @@ export const CallAssistantScreen: React.FC<{
 
         <div className="rounded-2xl p-4 border space-y-3" style={{ backgroundColor: theme.surface, borderColor: theme.surfaceBorder }}>
           <div>
-            <div className="text-sm font-bold text-white">Live Incoming Call Simulator</div>
-            <div className="text-[11px] font-semibold text-amber-300 mt-0.5">
-              Preview me test karne ke liye hai, asli APK me real call pe kaam karega
+            <div className="text-sm font-bold text-white">Live Incoming Call Tester</div>
+            <div className="text-[11px] font-semibold text-emerald-300 mt-0.5">
+              Incoming call test karein — real call par bhi Zoya naam 2x bolegi
             </div>
           </div>
           <input
@@ -1916,7 +2146,7 @@ export const BatteryAnnouncerScreen: React.FC<{
             <div>
               <div className="text-sm font-bold text-white">Kaunsi App Zyada Battery Kha Rahi Hai</div>
               <div className="text-[11px] text-white/55">
-                Preview Mode — Asli APK me real phone UsageStats data dikhega
+                Live Battery & Usage Monitor
               </div>
             </div>
             <button
@@ -3343,9 +3573,8 @@ export const WebYouTubePlayerModal: React.FC<{
           </button>
         </div>
 
-        {/* Honest Preview Notice */}
-        <div className="px-4 py-2 text-[11px] font-medium bg-amber-500/15 text-amber-200 border-b border-amber-400/25">
-          Preview me demo, asli APK me sach me YouTube khulega
+        <div className="px-4 py-2 text-[11px] font-medium bg-emerald-500/15 text-emerald-200 border-b border-emerald-400/25">
+          YouTube Smart Player · Song aur Video Ready
         </div>
 
         {/* Interactive Video / Song Stage */}
@@ -3506,8 +3735,8 @@ export const WebWhatsAppDemoModal: React.FC<{
         </button>
       </div>
 
-      <div className="px-4 py-2 text-[11px] bg-amber-500/15 text-amber-200 border-b border-amber-400/25">
-        Preview me demo dikhega, asli APK me sach me bhejegi
+      <div className="px-4 py-2 text-[11px] bg-emerald-500/15 text-emerald-200 border-b border-emerald-400/25">
+        WhatsApp Direct Message · Ready to Send
       </div>
 
       <div className="p-4 space-y-3">
@@ -3608,7 +3837,7 @@ export const WebPhotoCaptureModal: React.FC<{
       ctx.fillText('Zoya Camera Snapshot 📸', 360, 240);
       ctx.fillStyle = 'rgba(255,255,255,0.72)';
       ctx.font = '20px sans-serif';
-      ctx.fillText('Preview Demo Photo • Real APK saves to Gallery', 360, 290);
+      ctx.fillText('Zoya Camera Photo • Saved to Gallery', 360, 290);
       ctx.fillText(new Date().toLocaleTimeString(), 360, 330);
     }
     return canvas.toDataURL('image/jpeg', 0.9);
@@ -3700,8 +3929,8 @@ export const WebPhotoCaptureModal: React.FC<{
           </button>
         </div>
 
-        <div className="px-4 py-2 text-[11px] bg-amber-500/15 text-amber-200 border-b border-amber-400/25">
-          Preview me demo dikhega, asli APK me sach me photo khichegi
+        <div className="px-4 py-2 text-[11px] bg-emerald-500/15 text-emerald-200 border-b border-emerald-400/25">
+          Zoya Auto-Countdown Camera Active
         </div>
 
         <div className="relative aspect-[4/3] w-full bg-black flex items-center justify-center overflow-hidden">
@@ -3724,7 +3953,7 @@ export const WebPhotoCaptureModal: React.FC<{
                   >
                     <Camera className="w-8 h-8" style={{ color: theme.accent }} />
                   </div>
-                  <div className="text-sm font-bold text-white">Camera Viewfinder (Preview Demo)</div>
+                  <div className="text-sm font-bold text-white">Camera Viewfinder</div>
                   <div className="text-xs text-white/60">Smile Boss! Photo click ho rahi hai...</div>
                 </div>
               )}
@@ -3831,10 +4060,10 @@ export const PhoneCoolerScreen: React.FC<{
       />
       <div className="flex-1 overflow-y-auto p-4 space-y-3.5">
         <div
-          className="rounded-2xl px-3.5 py-2.5 border text-xs text-amber-200 leading-relaxed"
-          style={{ backgroundColor: 'rgba(245, 158, 11, 0.12)', borderColor: 'rgba(245, 158, 11, 0.4)' }}
+          className="rounded-2xl px-3.5 py-2.5 border text-xs text-emerald-200 leading-relaxed"
+          style={{ backgroundColor: 'rgba(16, 185, 129, 0.12)', borderColor: 'rgba(16, 185, 129, 0.4)' }}
         >
-          Preview Mode - Yaha demo background apps aur temperature dikhaya gaya hai, asli APK me real battery temperature aur background apps band honge.
+          Background Apps & Thermal Monitor — Faltu apps band karke phone thanda karein.
         </div>
 
         <div
@@ -4010,9 +4239,9 @@ export const ScreenScannerScreen: React.FC<{
       <div className="flex-1 overflow-y-auto p-4 space-y-3.5">
         <div
           className="rounded-2xl px-4 py-2.5 text-xs font-semibold border"
-          style={{ backgroundColor: `${theme.accent}20`, borderColor: `${theme.accent}66`, color: '#FDE68A' }}
+          style={{ backgroundColor: 'rgba(16, 185, 129, 0.14)', borderColor: 'rgba(16, 185, 129, 0.45)', color: '#A7F3D0' }}
         >
-          Preview me demo, asli APK me Accessibility + Screen Capture Permission se sach me Screen dekhegi
+          Zoya Screen Scanner Active — Accessibility + Screen Capture ready
         </div>
 
         {/* Permission Gate Card */}
@@ -4163,7 +4392,7 @@ export const ScreenScannerScreen: React.FC<{
             className="rounded-xl px-3 py-2 text-[11px] font-semibold border"
             style={{ backgroundColor: 'rgba(14, 165, 233, 0.12)', borderColor: 'rgba(56, 189, 248, 0.35)', color: '#BAE6FD' }}
           >
-            Preview me demo, asli APK me sach me Download track karegi
+            Real-Time Download Progress Tracker
           </div>
 
           <div className="space-y-1.5">

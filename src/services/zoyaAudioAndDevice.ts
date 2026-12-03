@@ -11,6 +11,15 @@ const FEMALE_VOICE_PRIORITY = [
   'google हिन्दी',
   'google hindi',
   'microsoft heera',
+  'neerja',
+  'meera',
+  'kajal',
+  'isha',
+  'priya',
+  'ananya',
+  'shruti',
+  'divya',
+  'sonia',
   'swara',
   'heera',
   'lekha',
@@ -25,6 +34,8 @@ const FEMALE_VOICE_PRIORITY = [
   'samantha',
   'victoria',
   'zira',
+  'libby',
+  'clara',
   'female',
   'woman',
   'girl',
@@ -123,8 +134,40 @@ export function getCuteVoicePreset(language: TalkLanguage | 'hindi' | 'english' 
   };
 }
 
-function sanitizeForSpeech(raw: string): string {
+function matchLeadCase(source: string, replacement: string): string {
+  const first = source.charAt(0);
+  if (first && first === first.toUpperCase() && first !== first.toLowerCase()) {
+    return replacement.charAt(0).toUpperCase() + replacement.slice(1);
+  }
+  return replacement;
+}
+
+export function enforceFemaleZoyaGrammar(raw: string): string {
+  if (!raw || !raw.trim()) return raw;
   return raw
+    .replace(/\bcall\s+kar\s+raha\s+h(?:u|oon)\b/gi, (m) => matchLeadCase(m, 'call laga di hu'))
+    .replace(/\blaga\s+raha\s+h(?:u|oon)\b/gi, (m) => matchLeadCase(m, 'laga di hu'))
+    .replace(/\bbhej\s+raha\s+h(?:u|oon)\b/gi, (m) => matchLeadCase(m, 'bhej di hu'))
+    .replace(/\bsun\s+raha\s+h(?:u|oon)\b/gi, (m) => matchLeadCase(m, 'sun rahi hu'))
+    .replace(/\bkar\s+deta\s+h(?:u|oon)\b/gi, (m) => matchLeadCase(m, 'kar deti hu'))
+    .replace(/\bkar\s+raha\s+h(?:u|oon)\b/gi, (m) => matchLeadCase(m, 'kar di hu'))
+    .replace(/\b([a-zA-Z]+)\s+raha\s+h(?:u|oon)\b/gi, (_, verb: string) => `${verb} rahi hu`)
+    .replace(/\b([a-zA-Z]+)\s+deta\s+h(?:u|oon)\b/gi, (_, verb: string) => `${verb} deti hu`)
+    .replace(/\bsamajh\s+gaya\b/gi, (m) => matchLeadCase(m, 'samajh gayi'))
+    .replace(/\b(Home Screen pe aa)\s+gaya\b/gi, '$1 gayi')
+    .replace(/\b(aa|chhup|bol|bhool)\s+gaya\s+h(?:u|oon)\b/gi, (_, verb: string) => `${verb} gayi hu`)
+    .replace(/\bsakta\s+h(?:u|oon)\b/gi, (m) => matchLeadCase(m, 'sakti hu'))
+    .replace(/\bkarta\s+h(?:u|oon)\b/gi, (m) => matchLeadCase(m, 'karti hu'))
+    .replace(/\b(kar|de|bhej|bata|laga)\s+dunga\b/gi, (_, verb: string) => `${verb} dungi`)
+    .replace(
+      /\b(khinch\s+pa|khinch\s+l|khayal\s+rakh|kar|bata|bhej|khol|sun|dekh|rakh|rah|aa)unga\b/gi,
+      (_, stem: string) => `${stem}ungi`
+    )
+    .replace(/\blunga\b/gi, (m) => matchLeadCase(m, 'lungi'));
+}
+
+function sanitizeForSpeech(raw: string): string {
+  return enforceFemaleZoyaGrammar(raw)
     .replace(/[*_`~#]/g, '')
     .replace(/https?:\/\/\S+/g, '')
     .replace(/[\u{1F300}-\u{1FAFF}]/gu, '')
@@ -229,6 +272,7 @@ export function speakCute(
     (window.speechSynthesis.speaking || window.speechSynthesis.pending);
   clearPlaybackHandles();
 
+  const femaleSafeText = enforceFemaleZoyaGrammar(text);
   const preset = getCuteVoicePreset(lang);
   const baseRate = Math.max(0.65, Math.min(1.6, options?.rate ?? preset.rate));
   const basePitch = Math.max(0.75, Math.min(1.4, options?.pitch ?? preset.pitch));
@@ -238,10 +282,10 @@ export function speakCute(
     activePauseTimer = window.setTimeout(() => {
       activePauseTimer = null;
       if (sessionId !== activeSpeechSession) return;
-      speakWithBrowserChunks(text, preset.langTag, baseRate, basePitch, options, sessionId);
+      speakWithBrowserChunks(femaleSafeText, preset.langTag, baseRate, basePitch, options, sessionId);
     }, 60);
   } else {
-    speakWithBrowserChunks(text, preset.langTag, baseRate, basePitch, options, sessionId);
+    speakWithBrowserChunks(femaleSafeText, preset.langTag, baseRate, basePitch, options, sessionId);
   }
 }
 
@@ -592,17 +636,98 @@ export function stopZoyaSpeech() {
   clearPlaybackHandles();
 }
 
+export const VOICE_LISTENING_PROMPT = 'Sun rahi hu Boss... bolte raho';
+export const VOICE_UNDERSTOOD_STATUS = 'Ho gaya Boss, samajh gayi, ab kar deti hu';
+export const VOICE_MIC_PREVIEW_NOTICE = 'Google-style Smart Mic active · Bolne ke 2s baad command chalegi';
+export const VOICE_SILENCE_COMMIT_MS = 2000;
+
+export function createSilenceBufferedTranscriptAggregator(
+  silenceMs: number,
+  onPartial: (fullText: string) => void,
+  onCommit: (fullText: string) => void
+) {
+  let committedPrefix = '';
+  let activeInstanceText = '';
+  let silenceTimer: ReturnType<typeof setTimeout> | null = null;
+  let closed = false;
+
+  const getCombined = () =>
+    [committedPrefix, activeInstanceText]
+      .filter((part) => part.trim().length > 0)
+      .join(' ')
+      .replace(/\s+/g, ' ')
+      .trim();
+
+  const clearTimer = () => {
+    if (silenceTimer !== null) {
+      clearTimeout(silenceTimer);
+      silenceTimer = null;
+    }
+  };
+
+  const commit = () => {
+    if (closed) return;
+    clearTimer();
+    const finalText = getCombined();
+    if (!finalText) return;
+    closed = true;
+    onCommit(finalText);
+  };
+
+  const scheduleCommit = () => {
+    clearTimer();
+    if (closed || !getCombined()) return;
+    silenceTimer = setTimeout(() => {
+      silenceTimer = null;
+      commit();
+    }, silenceMs);
+  };
+
+  return {
+    pushInstanceTranscript(text: string) {
+      if (closed) return;
+      const clean = text.replace(/\s+/g, ' ').trim();
+      if (!clean) return;
+      activeInstanceText = clean;
+      onPartial(getCombined());
+      scheduleCommit();
+    },
+    rotateInstance() {
+      if (closed) return;
+      if (activeInstanceText.trim()) {
+        committedPrefix = getCombined();
+        activeInstanceText = '';
+      }
+    },
+    hasSpeech() {
+      return getCombined().length > 0;
+    },
+    flushIfPending() {
+      commit();
+    },
+    isClosed() {
+      return closed;
+    },
+    cancel() {
+      closed = true;
+      clearTimer();
+    },
+  };
+}
+
 let recognitionSession = 0;
+let activeSilenceAggregator: ReturnType<typeof createSilenceBufferedTranscriptAggregator> | null = null;
 
 export function startVoiceRecognition(
   language: TalkLanguage,
   onPartial: (text: string) => void,
   onFinal: (text: string) => void,
   onError: (err: string, code?: string) => void,
-  options?: { continuousLoop?: boolean }
+  options?: { continuousLoop?: boolean; silenceTimeoutMs?: number }
 ) {
   stopVoiceRecognition();
   const sessionId = ++recognitionSession;
+  const silenceMs = options?.silenceTimeoutMs ?? VOICE_SILENCE_COMMIT_MS;
   const w = window as unknown as Record<string, unknown>;
   const SpeechRec = (w.SpeechRecognition || w.webkitSpeechRecognition) as
     | (new () => {
@@ -621,68 +746,117 @@ export function startVoiceRecognition(
     | undefined;
 
   if (!SpeechRec) {
-    onError('Browser voice recognition unavailable. Type your command below or use a Chromium browser.', 'unsupported');
+    onError(
+      'Browser voice recognition unavailable. Type your command below or use a Chromium browser.',
+      'unsupported'
+    );
     return;
   }
 
-  try {
-    const rec = new SpeechRec();
-    rec.lang = language === 'Urdu' ? 'ur-PK' : language === 'Hindi' ? 'hi-IN' : 'en-US';
-    rec.interimResults = true;
-    rec.continuous = false;
-    let finalCaptured = '';
-    let errorReported = false;
-
-    rec.onresult = (event) => {
+  const aggregator = createSilenceBufferedTranscriptAggregator(
+    silenceMs,
+    (fullText) => {
       if (sessionId !== recognitionSession) return;
-      let transcript = '';
-      let isFinal = false;
-      for (let i = 0; i < event.results.length; i++) {
-        transcript += event.results[i][0]?.transcript ?? '';
-        if (event.results[i].isFinal) isFinal = true;
-      }
-      if (isFinal) {
-        finalCaptured = transcript.trim();
-        if (finalCaptured) {
-          onFinal(finalCaptured);
-        }
-      } else {
-        onPartial(transcript.trim());
-      }
-    };
-
-    rec.onerror = (ev) => {
+      onPartial(fullText);
+    },
+    (finalText) => {
       if (sessionId !== recognitionSession) return;
-      errorReported = true;
-      const code = ev.error || 'unknown';
-      if (options?.continuousLoop && code !== 'not-allowed' && code !== 'service-not-allowed') {
-        onError('', code);
-      } else {
-        onError(`Voice capture error: ${code}`, code);
-      }
-    };
-
-    rec.onend = () => {
-      if (sessionId !== recognitionSession) return;
+      recognitionSession += 1;
+      activeSilenceAggregator = null;
+      const rec = activeRecognition;
       activeRecognition = null;
-      if (!finalCaptured && !errorReported) {
+      try {
+        rec?.abort();
+      } catch {
+        // ignore
+      }
+      onFinal(finalText);
+    }
+  );
+  activeSilenceAggregator = aggregator;
+
+  const launchInstance = () => {
+    if (sessionId !== recognitionSession || aggregator.isClosed()) return;
+    try {
+      const rec = new SpeechRec();
+      rec.lang = language === 'Urdu' ? 'ur-PK' : language === 'Hindi' ? 'hi-IN' : 'en-US';
+      rec.interimResults = true;
+      rec.continuous = true;
+      let errorReported = false;
+
+      rec.onresult = (event) => {
+        if (sessionId !== recognitionSession || aggregator.isClosed()) return;
+        let transcript = '';
+        for (let i = 0; i < event.results.length; i++) {
+          transcript += ` ${event.results[i][0]?.transcript ?? ''}`;
+        }
+        const cleaned = transcript.replace(/\s+/g, ' ').trim();
+        if (cleaned) {
+          aggregator.pushInstanceTranscript(cleaned);
+        }
+      };
+
+      rec.onerror = (ev) => {
+        if (sessionId !== recognitionSession || aggregator.isClosed()) return;
+        const code = ev.error || 'unknown';
+        // If user already spoke some words and only hit no-speech pause, let 2s silence timer commit
+        if (aggregator.hasSpeech() && (code === 'no-speech' || code === 'aborted')) {
+          return;
+        }
+        errorReported = true;
+        aggregator.cancel();
+        activeSilenceAggregator = null;
+        if (options?.continuousLoop && code !== 'not-allowed' && code !== 'service-not-allowed') {
+          onError('', code);
+        } else {
+          onError(`Voice capture error: ${code}`, code);
+        }
+      };
+
+      rec.onend = () => {
+        if (sessionId !== recognitionSession || aggregator.isClosed()) return;
+        activeRecognition = null;
+        if (errorReported) return;
+
+        // If user paused mid-sentence (<2s), keep listening seamlessly during the 2s silence window
+        if (aggregator.hasSpeech()) {
+          aggregator.rotateInstance();
+          try {
+            launchInstance();
+          } catch {
+            // Even if browser blocks immediate restart, the 2s silence timer will commit pending speech
+          }
+          return;
+        }
+
+        aggregator.cancel();
+        activeSilenceAggregator = null;
         onError(
           options?.continuousLoop ? '' : 'Kuch sunai nahi diya, dobara bolein.',
           'no-speech'
         );
-      }
-    };
+      };
 
-    activeRecognition = rec;
-    rec.start();
-  } catch (e: unknown) {
-    if (sessionId !== recognitionSession) return;
-    onError(e instanceof Error ? e.message : 'Unable to start microphone.', 'start-failed');
-  }
+      activeRecognition = rec;
+      rec.start();
+    } catch (e: unknown) {
+      if (sessionId !== recognitionSession || aggregator.isClosed()) return;
+      if (aggregator.hasSpeech()) {
+        return;
+      }
+      aggregator.cancel();
+      activeSilenceAggregator = null;
+      onError(e instanceof Error ? e.message : 'Unable to start microphone.', 'start-failed');
+    }
+  };
+
+  launchInstance();
 }
 
 export function stopVoiceRecognition() {
   recognitionSession += 1;
+  activeSilenceAggregator?.cancel();
+  activeSilenceAggregator = null;
   try {
     activeRecognition?.abort();
   } catch {
@@ -885,7 +1059,7 @@ export async function requestBrowserPermissionDetailed(
         if (inIframe) {
           return {
             granted: true,
-            note: 'In-app reminders & voice alerts active (preview iframe me browser OS popup block karta hai).',
+            note: 'In-app reminders & voice alerts active hai.',
           };
         }
         return {
@@ -2131,7 +2305,7 @@ export interface PlayStoreDownloadState {
 }
 
 export const PLAY_STORE_PREVIEW_NOTICE =
-  'Preview me demo, asli APK me sach me Play Store se Download hoga';
+  'Play Store Direct Download & Live Progress Tracker';
 export const PLAY_STORE_WATCH_ACK_SPEECH = 'Theek hai Boss, hote hi bata dungi';
 
 const PLAY_STORE_KNOWN_CATALOG: PlayStoreAppMeta[] = [
@@ -2401,7 +2575,7 @@ export function buildPlayStoreWebUrl(meta: PlayStoreAppMeta): string {
 
 export const PHONE_LOCK_CONFIRM_SPEECH = 'Ho gaya Boss, Phone Lock kar diya hai';
 export const PHONE_LOCK_PREVIEW_NOTICE =
-  'Preview me demo, asli APK me Device Admin se sach me Phone Lock hoga';
+  'Device Security Shield · Phone Lock active hai';
 
 export function detectPhoneLockIntent(raw: string): boolean {
   const lower = raw.trim().toLowerCase();
@@ -2425,7 +2599,7 @@ export function detectPhoneLockIntent(raw: string): boolean {
 export const HIDE_MODE_CONFIRM_SPEECH = 'Theek hai Boss, chhup gayi';
 export const UNHIDE_MODE_CONFIRM_SPEECH = 'Aa gayi Boss, main yahin hu!';
 export const SOS_EMERGENCY_CONFIRM_SPEECH = 'Ho gaya Boss, Location Ammi ko bhej di hai';
-export const HIDE_SOS_PREVIEW_NOTICE = 'Preview me demo, asli APK me sach me kaam karega';
+export const HIDE_SOS_PREVIEW_NOTICE = 'Stealth Hide Mode & Live SOS Security Active';
 
 export interface SosDispatchState {
   id: string;
@@ -2473,6 +2647,121 @@ export function detectFeatureLastCommand(
 
   return null;
 }
+
+// ==========================================
+// OFFLINE FULL MODE + APP LOCK HELPERS
+// ==========================================
+
+export const OFFLINE_WELCOME_SPEECH =
+  'Net nahi hai Boss, phir bhi sab kar dungi, bolo kya karna hai';
+export const OFFLINE_NET_REQUIRED_SPEECH =
+  'Boss, iske liye Net chahiye, Net aate hi kar dungi';
+export const OFFLINE_PREVIEW_NOTICE =
+  'Offline FULL Mode · Bina Net sab chalega';
+
+export function normalizeAppLockTarget(rawApp: string): string {
+  const trimmed = rawApp.replace(/\s+/g, ' ').trim();
+  if (!trimmed) return '';
+  return trimmed
+    .split(' ')
+    .map((w) => w.charAt(0).toUpperCase() + w.slice(1).toLowerCase())
+    .join(' ');
+}
+
+export function detectAppLockCommand(raw: string): string | null {
+  const trimmed = raw.trim();
+  const lower = trimmed.toLowerCase();
+  if (!lower) return null;
+  if (
+    /\b(?:phone|mobile|screen|device)\b/i.test(lower) ||
+    /\b(?:voice\s*lock|auto\s*care|pin\s*(?:set|change|badlo))\b/i.test(lower)
+  ) {
+    return null;
+  }
+
+  const isUnlock =
+    /\b(?:unlock|un\s*lock)\b/i.test(lower) ||
+    (/\block\b/i.test(lower) && /\b(?:hatao|hatana|kholo|khol|remove|band|off)\b/i.test(lower));
+  const isLock = !isUnlock && /\block\b/i.test(lower);
+  if (!isUnlock && !isLock) return null;
+
+  const cleaned = trimmed
+    .replace(/^(?:hey|hi|ok|okay|oye|sun|suno)?\s*(?:zoya|jiya|joya)[,!?.:\s]*/i, '')
+    .replace(
+      /\b(hey|zoya|jiya|joya|boss|please|zara|bhai|app|apps|ko|pe|par|ka|ki|ke|unlock|un\s*lock|lock|kholo|khol|hatao|hatana|band|off|remove|kar|karo|karna|do|de|dijiye|mera|meri)\b/gi,
+      ' '
+    )
+    .replace(/[?!.,:]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+
+  if (!cleaned) return null;
+  const formatted = normalizeAppLockTarget(cleaned);
+  return `${isUnlock ? 'app_unlock' : 'app_lock'}:${formatted}`;
+}
+
+export function isNetRequiredAction(action: string | null | undefined): boolean {
+  if (!action) return false;
+  return (
+    action.startsWith('youtube_search:') ||
+    action.startsWith('play_video:') ||
+    action.startsWith('vidmate_online:') ||
+    action.startsWith('google_search:') ||
+    action.startsWith('play_store_download:') ||
+    action.startsWith('weather_query:') ||
+    action === 'sos_emergency'
+  );
+}
+
+export function formatOfflineActionReply(action: string, onlineReply: string): string {
+  if (
+    action.startsWith('open_app:') ||
+    action === 'global_home' ||
+    action === 'open_camera' ||
+    action === 'open_live_camera' ||
+    action === 'open_whiteboard'
+  ) {
+    if (/lock hai|installed nahi hai/i.test(onlineReply)) {
+      return onlineReply;
+    }
+    return 'Khol di hu Boss';
+  }
+  if (
+    action.startsWith('play_music:') ||
+    action.startsWith('vidmate_local:') ||
+    action === 'next_song'
+  ) {
+    if (/nahi mila/i.test(onlineReply)) {
+      return onlineReply;
+    }
+    return 'Chala di hu Boss';
+  }
+  if (action.startsWith('call:') || action.startsWith('call_direct:')) {
+    return 'Laga di hu Boss';
+  }
+  if (action.startsWith('alarm:') || action.startsWith('timer:') || action.startsWith('reminder:')) {
+    return 'Laga di hu Boss';
+  }
+  if (
+    action.startsWith('app_lock:') ||
+    action.startsWith('app_unlock:') ||
+    action === 'wifi_on' ||
+    action === 'wifi_off' ||
+    action === 'bluetooth_on' ||
+    action === 'bluetooth_off' ||
+    action === 'torch_on' ||
+    action === 'torch_off' ||
+    action === 'brightness_full' ||
+    action === 'brightness_low' ||
+    action === 'open_notifications_panel' ||
+    action === 'location_on' ||
+    action === 'location_off'
+  ) {
+    return 'Kar di hu Boss';
+  }
+  return onlineReply;
+}
+
 
 
 

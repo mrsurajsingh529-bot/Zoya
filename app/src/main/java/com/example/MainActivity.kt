@@ -33,10 +33,16 @@ import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.DrawerValue
 import androidx.compose.material3.ModalNavigationDrawer
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberDrawerState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -45,7 +51,10 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -64,8 +73,10 @@ import com.example.system.ZoyaVoiceService
 import com.example.ui.ZoyaViewModel
 import com.example.ui.components.EdgeLightingOverlay
 import com.example.ui.components.FloatingOrbBubble
+import com.example.ui.components.LocalZoyaDarkMode
 import com.example.ui.components.ZoyaAtmosphereBackground
 import com.example.ui.components.ZoyaVoiceOverlayBanner
+import com.example.ui.components.resolveEffectiveTheme
 import com.example.ui.screens.AutoCareBreakLockOverlay
 import com.example.ui.screens.AutoCareScreen
 import com.example.ui.screens.AutoCareWarningOverlay
@@ -348,8 +359,7 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         actionHelper = DeviceHardwareHelper(this)
-        val missingLaunched = requestMissingActionPermissions()
-        if (!missingLaunched) {
+        if (!hasMissingActionPermissions()) {
             ZoyaVoiceService.startService(this, inForeground = true)
             requestBatteryOptimizationExemptionIfNeeded()
         }
@@ -543,8 +553,8 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    fun requestMissingActionPermissions(): Boolean {
-        val needed = buildList {
+    fun missingActionPermissions(): List<String> {
+        return buildList {
             add(Manifest.permission.RECORD_AUDIO)
             add(Manifest.permission.CALL_PHONE)
             add(Manifest.permission.READ_CONTACTS)
@@ -560,6 +570,12 @@ class MainActivity : ComponentActivity() {
         }.filter {
             ContextCompat.checkSelfPermission(this, it) != PackageManager.PERMISSION_GRANTED
         }
+    }
+
+    fun hasMissingActionPermissions(): Boolean = missingActionPermissions().isNotEmpty()
+
+    fun requestMissingActionPermissions(): Boolean {
+        val needed = missingActionPermissions()
         return if (needed.isNotEmpty()) {
             actionPermissionLauncher.launch(needed.toTypedArray())
             true
@@ -600,11 +616,29 @@ class MainActivity : ComponentActivity() {
 @Composable
 fun ZoyaApp(viewModel: ZoyaViewModel = viewModel()) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
-    val theme = ZoyaCatalogs.getTheme(state.selectedThemeId)
+    val rawTheme = ZoyaCatalogs.getTheme(state.selectedThemeId)
+    val isDarkMode = state.hardwareState.darkMode
+    val theme = resolveEffectiveTheme(rawTheme, isDarkMode)
     val avatar = ZoyaCatalogs.getAvatar(state.selectedAvatarId)
     val drawerState = rememberDrawerState(initialValue = DrawerValue.Closed)
     val scope = rememberCoroutineScope()
     val hostActivity = LocalContext.current as? MainActivity
+    var showStartupPermPrompt by remember { mutableStateOf(hostActivity?.hasMissingActionPermissions() == true) }
+
+    LaunchedEffect(isDarkMode) {
+        val style = if (isDarkMode) {
+            SystemBarStyle.dark(android.graphics.Color.TRANSPARENT)
+        } else {
+            SystemBarStyle.light(android.graphics.Color.TRANSPARENT, android.graphics.Color.TRANSPARENT)
+        }
+        hostActivity?.enableEdgeToEdge(statusBarStyle = style, navigationBarStyle = style)
+    }
+
+    LaunchedEffect(showStartupPermPrompt) {
+        if (showStartupPermPrompt) {
+            viewModel.speakText("Boss, Permission de do?")
+        }
+    }
 
     LaunchedEffect(
         state.findMyPhoneActive,
@@ -644,26 +678,27 @@ fun ZoyaApp(viewModel: ZoyaViewModel = viewModel()) {
         }
     }
 
-    Box(modifier = Modifier.fillMaxSize()) {
-        ModalNavigationDrawer(
-            drawerState = drawerState,
-            gesturesEnabled = state.currentScreen == AppScreen.HOME && !state.isPhoneLocked && !state.touchGuardAlarmActive,
-            drawerContent = {
-                ZoyaDrawerContent(
-                    state = state,
-                    theme = theme,
-                    onNavigate = { viewModel.navigateTo(it) },
-                    onToggleWakeWord = { viewModel.toggleWakeWord() },
-                    onCloseDrawer = { scope.launch { drawerState.close() } }
-                )
-            }
-        ) {
-            ZoyaAtmosphereBackground(theme = theme) {
-                AnimatedContent(
-                    targetState = state.currentScreen,
-                    transitionSpec = { fadeIn() togetherWith fadeOut() },
-                    label = "zoyaScreen"
-                ) { screen ->
+    CompositionLocalProvider(LocalZoyaDarkMode provides isDarkMode) {
+        Box(modifier = Modifier.fillMaxSize()) {
+            ModalNavigationDrawer(
+                drawerState = drawerState,
+                gesturesEnabled = state.currentScreen == AppScreen.HOME && !state.isPhoneLocked && !state.touchGuardAlarmActive,
+                drawerContent = {
+                    ZoyaDrawerContent(
+                        state = state,
+                        theme = theme,
+                        onNavigate = { viewModel.navigateTo(it) },
+                        onToggleWakeWord = { viewModel.toggleWakeWord() },
+                        onCloseDrawer = { scope.launch { drawerState.close() } }
+                    )
+                }
+            ) {
+                ZoyaAtmosphereBackground(theme = theme, isDarkMode = isDarkMode) {
+                    AnimatedContent(
+                        targetState = state.currentScreen,
+                        transitionSpec = { fadeIn() togetherWith fadeOut() },
+                        label = "zoyaScreen"
+                    ) { screen ->
                     when (screen) {
                         AppScreen.HOME -> ZoyaHomeScreen(
                             state = state,
@@ -879,5 +914,42 @@ fun ZoyaApp(viewModel: ZoyaViewModel = viewModel()) {
                 onEmergencyUnlock = { viewModel.dismissAutoCareBreakLock() }
             )
         }
+        if (showStartupPermPrompt) {
+            AlertDialog(
+                onDismissRequest = { showStartupPermPrompt = false },
+                containerColor = theme.surface,
+                title = {
+                    Text(
+                        text = "Boss, Permission de do?",
+                        color = Color.White,
+                        fontWeight = FontWeight.Bold
+                    )
+                },
+                text = {
+                    Text(
+                        text = "Mic, Call, Camera aur Notification permission allow karein taaki APK phone me sab features bina ruke chal sakein.",
+                        color = Color.White.copy(alpha = 0.86f),
+                        fontSize = 13.sp
+                    )
+                },
+                confirmButton = {
+                    Button(
+                        onClick = {
+                            showStartupPermPrompt = false
+                            hostActivity?.requestMissingActionPermissions()
+                        },
+                        colors = ButtonDefaults.buttonColors(containerColor = theme.accent)
+                    ) {
+                        Text("Haan, Allow Karo", color = Color.White, fontWeight = FontWeight.Bold)
+                    }
+                },
+                dismissButton = {
+                    TextButton(onClick = { showStartupPermPrompt = false }) {
+                        Text("Baad Mein", color = Color.White.copy(alpha = 0.72f))
+                    }
+                }
+            )
+        }
+    }
     }
 }

@@ -198,12 +198,12 @@ export const ZoyaSubScreenTopBar: React.FC<{
   trailing?: React.ReactNode;
 }> = ({ title, subtitle = 'v4.7 • by Suraj Boss', onBack, trailing }) => {
   return (
-    <header className="flex items-center gap-3 px-4 py-3 border-b border-white/10 shrink-0">
+    <header className="zoya-topbar flex items-center gap-3 px-4 py-3 border-b border-white/10 shrink-0">
       <button
         type="button"
         onClick={onBack}
         aria-label="Go back"
-        className="min-h-[44px] min-w-[44px] flex items-center justify-center rounded-xl bg-white/5 hover:bg-white/10 text-white transition-colors cursor-pointer"
+        className="zoya-topbar-back min-h-[44px] min-w-[44px] flex items-center justify-center rounded-xl bg-white/5 hover:bg-white/10 text-white transition-colors cursor-pointer"
       >
         <ArrowLeft className="w-5 h-5" />
       </button>

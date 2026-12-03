@@ -62,6 +62,9 @@ class ZoyaPreferences(private val context: Context) {
         val AUTOREPLY_JSON = stringPreferencesKey("autoreply_json")
         val SCREEN_PERMISSION_ENABLED = booleanPreferencesKey("screen_permission_enabled")
         val IS_HIDDEN_MODE = booleanPreferencesKey("is_hidden_mode")
+        val OFFLINE_MODE_DEMO = booleanPreferencesKey("offline_mode_demo")
+        val LOCKED_APPS_JSON = stringPreferencesKey("locked_apps_json")
+        val DARK_MODE = booleanPreferencesKey("dark_mode")
     }
 
     val stateFlow: Flow<ZoyaUiState> = context.dataStore.data.map { prefs ->
@@ -113,7 +116,12 @@ class ZoyaPreferences(private val context: Context) {
             intruderLogs = decodeIntruders(prefs[Keys.INTRUDERS_JSON]),
             autoReplyRules = decodeAutoReplies(prefs[Keys.AUTOREPLY_JSON]),
             screenPermissionEnabled = prefs[Keys.SCREEN_PERMISSION_ENABLED] ?: false,
-            isHiddenMode = prefs[Keys.IS_HIDDEN_MODE] ?: false
+            isHiddenMode = prefs[Keys.IS_HIDDEN_MODE] ?: false,
+            offlineModeDemo = prefs[Keys.OFFLINE_MODE_DEMO] ?: false,
+            lockedApps = decodeStringList(prefs[Keys.LOCKED_APPS_JSON]),
+            hardwareState = DeviceHardwareState(
+                darkMode = prefs[Keys.DARK_MODE] ?: true
+            )
         )
     }
 
@@ -163,6 +171,9 @@ class ZoyaPreferences(private val context: Context) {
             prefs[Keys.AUTOREPLY_JSON] = encodeAutoReplies(state.autoReplyRules)
             prefs[Keys.SCREEN_PERMISSION_ENABLED] = state.screenPermissionEnabled
             prefs[Keys.IS_HIDDEN_MODE] = state.isHiddenMode
+            prefs[Keys.OFFLINE_MODE_DEMO] = state.offlineModeDemo
+            prefs[Keys.LOCKED_APPS_JSON] = encodeStringList(state.lockedApps)
+            prefs[Keys.DARK_MODE] = state.hardwareState.darkMode
         }
     }
 
@@ -313,6 +324,20 @@ class ZoyaPreferences(private val context: Context) {
             (0 until arr.length()).mapNotNull { i ->
                 arr.optInt(i, -1).takeIf { it in 1..100 }
             }.distinct().sorted()
+        }.getOrDefault(emptyList())
+    }
+
+    private fun encodeStringList(list: List<String>): String = JSONArray().apply {
+        list.map { it.trim() }.filter { it.isNotBlank() }.distinctBy { it.lowercase() }.forEach { put(it) }
+    }.toString()
+
+    private fun decodeStringList(raw: String?): List<String> {
+        if (raw.isNullOrBlank()) return emptyList()
+        return runCatching {
+            val arr = JSONArray(raw)
+            (0 until arr.length()).mapNotNull { i ->
+                arr.optString(i, "").trim().ifBlank { null }
+            }.distinctBy { it.lowercase() }
         }.getOrDefault(emptyList())
     }
 }

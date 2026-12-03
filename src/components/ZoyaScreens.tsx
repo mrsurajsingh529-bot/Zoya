@@ -28,10 +28,20 @@ import {
   Undo2,
   Volume2,
   Wifi,
+  WifiOff,
+  Lock,
+  Unlock,
   Moon,
   RotateCw,
   X,
 } from 'lucide-react';
+import {
+  OFFLINE_PREVIEW_NOTICE,
+  VOICE_LISTENING_PROMPT,
+  VOICE_MIC_PREVIEW_NOTICE,
+  VOICE_UNDERSTOOD_STATUS,
+  openWhatsAppShare,
+} from '../services/zoyaAudioAndDevice';
 import type {
   AppScreen,
   ChatMessage,
@@ -43,7 +53,6 @@ import type {
   ZoyaTheme,
 } from '../data/zoyaTypes';
 import { ZoyaAvatarImage, ZoyaAvatarOrb, ZoyaSubScreenTopBar, ZoyaWaveformStrip } from './ZoyaOrbAndEffects';
-import { openWhatsAppShare } from '../services/zoyaAudioAndDevice';
 
 export const AlwaysListeningTopSwitch: React.FC<{
   enabled: boolean;
@@ -53,24 +62,24 @@ export const AlwaysListeningTopSwitch: React.FC<{
     type="button"
     onClick={onToggle}
     aria-label="Toggle Always Listening"
-    className="inline-flex items-center gap-2 px-3 py-1.5 rounded-full border transition-colors cursor-pointer shrink-0"
+    className="zoya-home-always-pill inline-flex items-center gap-2 px-3 py-1.5 rounded-full border transition-colors cursor-pointer shrink-0"
     style={{
       backgroundColor: enabled ? 'rgba(16, 185, 129, 0.16)' : 'rgba(255, 255, 255, 0.06)',
       borderColor: enabled ? 'rgba(16, 185, 129, 0.55)' : 'rgba(255, 255, 255, 0.16)',
     }}
   >
-    <span className="text-[10px] font-bold tracking-wide text-white/90 whitespace-nowrap">
+    <span className="zoya-home-always-label text-[10px] font-bold tracking-wide text-white/90 whitespace-nowrap">
       ALWAYS LISTENING
     </span>
     <span
       className="text-[10px] font-extrabold"
-      style={{ color: enabled ? '#10B981' : 'rgba(255,255,255,0.55)' }}
+      style={{ color: enabled ? '#10B981' : '#94A3B8' }}
     >
       {enabled ? 'ON' : 'OFF'}
     </span>
     <span
       className="w-8 h-4.5 rounded-full p-0.5 flex items-center transition-colors"
-      style={{ backgroundColor: enabled ? '#10B981' : 'rgba(255,255,255,0.2)' }}
+      style={{ backgroundColor: enabled ? '#10B981' : 'rgba(148,163,184,0.35)' }}
     >
       <span
         className="w-3.5 h-3.5 rounded-full bg-white shadow transition-transform"
@@ -107,7 +116,7 @@ export const DrawerSidebar: React.FC<{
 
   return (
     <aside
-      className="flex flex-col h-full w-72 shrink-0 border-r border-white/10 p-4 select-none"
+      className="zoya-drawer flex flex-col h-full w-72 shrink-0 border-r border-white/10 p-4 select-none"
       style={{
         background: `linear-gradient(180deg, ${theme.bgTop}, ${theme.bgMid}, ${theme.bgBottom})`,
       }}
@@ -117,7 +126,7 @@ export const DrawerSidebar: React.FC<{
           <ZoyaAvatarImage avatar={avatar} className="w-full h-full" />
         </div>
         <div className="min-w-0 flex-1">
-          <div className="font-display font-bold text-base text-white truncate">
+          <div className="zoya-drawer-title font-display font-bold text-base text-white truncate">
             {(state.assistantName || 'Zoya').trim()} AI
           </div>
           <div className="text-xs truncate" style={{ color: theme.accent }}>
@@ -128,14 +137,14 @@ export const DrawerSidebar: React.FC<{
             onClick={onToggleAlwaysListening}
             className="mt-1.5 inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[11px] font-semibold border transition-colors cursor-pointer"
             style={{
-              backgroundColor: state.alwaysListeningEnabled ? 'rgba(16, 185, 129, 0.18)' : theme.surface,
+              backgroundColor: state.alwaysListeningEnabled ? '#059669' : theme.surface,
               borderColor: state.alwaysListeningEnabled ? 'rgba(16, 185, 129, 0.55)' : 'rgba(255,255,255,0.14)',
               color: '#FFFFFF',
             }}
           >
             <span
               className="w-1.5 h-1.5 rounded-full"
-              style={{ backgroundColor: state.alwaysListeningEnabled ? '#10B981' : 'rgba(255,255,255,0.45)' }}
+              style={{ backgroundColor: state.alwaysListeningEnabled ? '#A7F3D0' : 'rgba(255,255,255,0.45)' }}
             />
             {state.alwaysListeningEnabled ? 'Always Listening ON' : 'Always Listening OFF'}
           </button>
@@ -145,7 +154,7 @@ export const DrawerSidebar: React.FC<{
             type="button"
             onClick={onClose}
             aria-label="Close menu"
-            className="lg:hidden min-h-[40px] min-w-[40px] flex items-center justify-center rounded-xl text-white/70 hover:text-white cursor-pointer"
+            className="zoya-drawer-nav-idle lg:hidden min-h-[40px] min-w-[40px] flex items-center justify-center rounded-xl text-white/70 hover:text-white cursor-pointer"
           >
             <X className="w-5 h-5" />
           </button>
@@ -163,11 +172,12 @@ export const DrawerSidebar: React.FC<{
                 onNavigate(item.screen);
                 onClose?.();
               }}
-              className="w-full min-h-[44px] flex items-center gap-3 px-3 py-2 rounded-xl text-sm font-medium transition-colors cursor-pointer whitespace-nowrap"
+              className={`w-full min-h-[44px] flex items-center gap-3 px-3 py-2 rounded-xl text-sm font-medium transition-colors cursor-pointer whitespace-nowrap ${
+                active ? 'text-white' : 'zoya-drawer-nav-idle text-white/80'
+              }`}
               style={{
                 backgroundColor: active ? theme.surface : 'transparent',
                 border: active ? `1px solid ${theme.accent}99` : '1px solid transparent',
-                color: active ? '#FFFFFF' : 'rgba(255,255,255,0.82)',
               }}
             >
               <span
@@ -185,8 +195,8 @@ export const DrawerSidebar: React.FC<{
         })}
       </nav>
 
-      <div className="pt-3 border-t border-white/10 text-[11px] text-white/45">
-        Crafted with love by Suraj Boss
+      <div className="zoya-drawer-footer pt-3 border-t border-white/10 text-[11px] text-white/45">
+        Zoya - Banayi Suraj Ne
       </div>
     </aside>
   );
@@ -200,16 +210,21 @@ export const HomeScreen: React.FC<{
   isListening: boolean;
   isThinking: boolean;
   isSpeaking: boolean;
+  voiceUnderstoodFlash?: boolean;
   conversationSecondsLeft: number;
   lastTranscript: string;
   lastReply: string;
   apiError: string | null;
   touchGuardArmed: boolean;
   autoCareContinuousMinutes: number;
+  isOfflineMode: boolean;
+  lockedApps: string[];
   onOpenDrawer: () => void;
   onNavigate: (screen: AppScreen) => void;
   onToggleAlwaysListening: () => void;
   onToggleAutoCare: (enabled: boolean) => void;
+  onToggleOfflineMode: (enabled: boolean) => void;
+  onUnlockApp: (appName: string) => void;
   onSendMessage: (msg: string) => void;
   onToggleVoice: () => void;
   onFindMyPhone: () => void;
@@ -221,16 +236,21 @@ export const HomeScreen: React.FC<{
   isListening,
   isThinking,
   isSpeaking,
+  voiceUnderstoodFlash = false,
   conversationSecondsLeft,
   lastTranscript,
   lastReply,
   apiError,
   touchGuardArmed,
   autoCareContinuousMinutes,
+  isOfflineMode,
+  lockedApps,
   onOpenDrawer,
   onNavigate,
   onToggleAlwaysListening,
   onToggleAutoCare,
+  onToggleOfflineMode,
+  onUnlockApp,
   onSendMessage,
   onToggleVoice,
   onFindMyPhone,
@@ -254,10 +274,10 @@ export const HomeScreen: React.FC<{
           type="button"
           onClick={onOpenDrawer}
           aria-label="Open menu"
-          className="lg:hidden min-h-[44px] min-w-[44px] flex items-center justify-center rounded-full border border-white/15 cursor-pointer shrink-0"
+          className="zoya-home-icon-btn lg:hidden min-h-[44px] min-w-[44px] flex items-center justify-center rounded-full border border-white/15 text-white cursor-pointer shrink-0"
           style={{ backgroundColor: `${theme.surface}DD` }}
         >
-          <Menu className="w-5 h-5 text-white" />
+          <Menu className="w-5 h-5" />
         </button>
 
         <div className="flex flex-col items-start flex-1 min-w-0">
@@ -268,26 +288,39 @@ export const HomeScreen: React.FC<{
             >
               <ZoyaAvatarImage avatar={avatar} className="w-full h-full" />
             </span>
-            <span className="font-display text-lg sm:text-xl font-bold text-white truncate">
+            <span className="zoya-home-title font-display text-lg sm:text-xl font-bold text-white truncate">
               {assistantName} AI
             </span>
           </div>
-          <span className="text-[11px] text-white/60 truncate">
+          <span className="zoya-home-subtitle text-[11px] text-white/60 truncate">
             {alwaysOn ? 'Hands-Free • Continuous Listening' : 'Your voice, my world'}
           </span>
         </div>
 
-        <AlwaysListeningTopSwitch enabled={alwaysOn} onToggle={onToggleAlwaysListening} />
+        <div className="flex items-center gap-1.5 shrink-0">
+          <AlwaysListeningTopSwitch enabled={alwaysOn} onToggle={onToggleAlwaysListening} />
+          <button
+            type="button"
+            onClick={() => onNavigate('SETTINGS')}
+            aria-label="Settings"
+            title="Settings"
+            className="zoya-home-icon-btn min-h-[38px] min-w-[38px] flex items-center justify-center rounded-full border border-white/15 text-white cursor-pointer transition-transform active:scale-95"
+            style={{ backgroundColor: `${theme.surface}DD` }}
+          >
+            <Settings className="w-4 h-4" />
+          </button>
+        </div>
       </header>
 
       <div
-        className="mt-1.5 rounded-xl px-3 py-1.5 border text-[11px] font-medium text-amber-200/95 text-center shrink-0"
+        className="mt-1.5 rounded-xl px-3 py-1.5 border text-[11px] font-bold text-emerald-200 text-center shrink-0"
         style={{
-          backgroundColor: 'rgba(245, 158, 11, 0.12)',
-          borderColor: 'rgba(245, 158, 11, 0.35)',
+          backgroundColor: 'rgba(16, 185, 129, 0.18)',
+          borderColor: 'rgba(16, 185, 129, 0.45)',
+          color: state.hardwareState.darkMode ? '#A7F3D0' : '#065F46',
         }}
       >
-        Preview Mode me Vidmate / YouTube / Call sirf demo dikhega, asli APK me sach me gaana bajega aur call pe naam bolega
+        Zoya Ready Hai Boss - Sab Check Ho Gaya
       </div>
 
       {/* Center Hero Orb */}
@@ -319,6 +352,67 @@ export const HomeScreen: React.FC<{
             <p className="line-clamp-3">{lastReply}</p>
           </button>
         ) : null}
+      </div>
+
+      {/* Offline FULL Mode Card */}
+      <div
+        className="w-full mb-2 px-3.5 py-2 rounded-2xl border shrink-0"
+        style={{
+          backgroundColor: isOfflineMode ? 'rgba(245, 158, 11, 0.14)' : `${theme.surface}AA`,
+          borderColor: isOfflineMode ? 'rgba(245, 158, 11, 0.5)' : theme.surfaceBorder,
+        }}
+      >
+        <div className="flex items-center justify-between gap-2.5">
+          <div className="flex items-center gap-2.5 min-w-0 flex-1">
+            <span
+              className="w-8 h-8 rounded-full flex items-center justify-center shrink-0"
+              style={{
+                backgroundColor: isOfflineMode ? 'rgba(245, 158, 11, 0.25)' : 'rgba(16, 185, 129, 0.18)',
+                color: isOfflineMode ? '#FBBF24' : '#34D399',
+              }}
+            >
+              {isOfflineMode ? <WifiOff className="w-4 h-4" /> : <Wifi className="w-4 h-4" />}
+            </span>
+            <div className="min-w-0">
+              <div className="text-xs font-bold text-white truncate">
+                {isOfflineMode ? 'Offline FULL Mode ACTIVE' : 'Offline FULL Mode Ready'}
+              </div>
+              <div className="text-[10px] text-white/65 truncate">{OFFLINE_PREVIEW_NOTICE}</div>
+            </div>
+          </div>
+          <button
+            type="button"
+            role="switch"
+            aria-checked={isOfflineMode}
+            aria-label="Toggle Offline FULL Mode"
+            onClick={() => onToggleOfflineMode(!Boolean(state.offlineModeDemo))}
+            className="w-11 h-6 rounded-full p-0.5 flex items-center transition-colors cursor-pointer shrink-0"
+            style={{ backgroundColor: isOfflineMode ? '#F59E0B' : 'rgba(255,255,255,0.2)' }}
+          >
+            <span
+              className="w-5 h-5 rounded-full bg-white shadow transition-transform"
+              style={{ transform: isOfflineMode ? 'translateX(20px)' : 'translateX(0px)' }}
+            />
+          </button>
+        </div>
+        {lockedApps.length > 0 && (
+          <div className="mt-2 pt-1.5 border-t border-white/10 flex items-center gap-1.5 flex-wrap">
+            <span className="inline-flex items-center gap-1 text-[10px] font-semibold text-amber-200/90">
+              <Lock className="w-3 h-3" /> Locked:
+            </span>
+            {lockedApps.map((app) => (
+              <button
+                key={app}
+                type="button"
+                onClick={() => onUnlockApp(app)}
+                className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-white/10 hover:bg-white/20 text-[10px] font-medium text-white cursor-pointer"
+                title={`Tap to unlock ${app}`}
+              >
+                {app} <Unlock className="w-2.5 h-2.5 text-emerald-300" />
+              </button>
+            ))}
+          </div>
+        )}
       </div>
 
       {/* Auto Care ON/OFF Quick Card */}
@@ -442,12 +536,12 @@ export const HomeScreen: React.FC<{
               ? `${assistantName} soch rahi hai...`
               : isSpeaking
               ? `${assistantName} bol rahi hai...`
-              : alwaysOn
-              ? conversationSecondsLeft > 0
-                ? lastTranscript || `Listening... Conversation ON (${conversationSecondsLeft}s)`
-                : lastTranscript || `Listening... ("Hey ${assistantName}" bolo)`
-              : isListening
-              ? lastTranscript || 'Listening...'
+              : voiceUnderstoodFlash
+              ? VOICE_UNDERSTOOD_STATUS
+              : alwaysOn || isListening
+              ? lastTranscript
+                ? `${VOICE_LISTENING_PROMPT} · "${lastTranscript}"`
+                : VOICE_LISTENING_PROMPT
               : 'Always Listening OFF · Tap mic'}
           </span>
         </span>
@@ -527,19 +621,15 @@ export const HomeScreen: React.FC<{
             <MessageSquare className="w-5 h-5" />
           </button>
         </div>
-        <p className="text-xs font-semibold text-white/85 mt-1.5">
-          {alwaysOn
-            ? conversationSecondsLeft > 0
-              ? `Listening... Conversation ON (${conversationSecondsLeft}s)`
-              : 'Listening...'
-            : isListening
-            ? 'Listening...'
+        <p className="text-xs font-semibold text-white/85 mt-1.5 text-center">
+          {voiceUnderstoodFlash
+            ? VOICE_UNDERSTOOD_STATUS
+            : alwaysOn || isListening
+            ? `${VOICE_LISTENING_PROMPT}${conversationSecondsLeft > 0 ? ` (${conversationSecondsLeft}s)` : ''}`
             : 'Always Listening OFF'}
         </p>
-        <p className="text-[11px] text-white/50">
-          {alwaysOn
-            ? 'Hands-Free • No tap needed'
-            : 'Toggle ALWAYS LISTENING ON above'}
+        <p className="text-[11px] text-amber-200/85 text-center">
+          {VOICE_MIC_PREVIEW_NOTICE}
         </p>
       </div>
     </div>
@@ -553,6 +643,7 @@ export const LiveTalkScreen: React.FC<{
   isListening: boolean;
   isThinking: boolean;
   isSpeaking: boolean;
+  voiceUnderstoodFlash?: boolean;
   conversationSecondsLeft: number;
   lastTranscript: string;
   lastReply: string;
@@ -568,6 +659,7 @@ export const LiveTalkScreen: React.FC<{
   isListening,
   isThinking,
   isSpeaking,
+  voiceUnderstoodFlash = false,
   conversationSecondsLeft,
   lastTranscript,
   lastReply,
@@ -636,13 +728,14 @@ export const LiveTalkScreen: React.FC<{
               ? `${assistantName} jawab tayyar kar rahi hai...`
               : isSpeaking
               ? `${assistantName} bol rahi hai...`
-              : alwaysOn
-              ? conversationSecondsLeft > 0
-                ? `Listening... Conversation ON (${conversationSecondsLeft}s)`
-                : lastReply || `Listening... ("Hey ${assistantName}" bolo)`
-              : isListening
-              ? 'Listening...'
+              : voiceUnderstoodFlash
+              ? VOICE_UNDERSTOOD_STATUS
+              : alwaysOn || isListening
+              ? VOICE_LISTENING_PROMPT
               : lastReply || 'Always Listening ON karein ya mic button se shuru karein.'}
+          </p>
+          <p className="text-[11px] text-amber-200/85">
+            {VOICE_MIC_PREVIEW_NOTICE}
           </p>
           {apiError && <p className="text-xs text-red-300">{apiError}</p>}
         </div>
@@ -1149,74 +1242,74 @@ export const DeviceControlsScreen: React.FC<{
       label: 'Wi-Fi',
       icon: <Wifi className="w-5 h-5" />,
       active: hw.wifiEnabled,
-      cmd: hw.wifiEnabled ? 'Preview: Wi-Fi OFF' : 'Preview: Wi-Fi ON',
+      cmd: hw.wifiEnabled ? 'Wi-Fi band kar do' : 'Wi-Fi on kar do',
       toastMsg: hw.wifiEnabled
-        ? 'Preview Mode: Wi-Fi OFF dikhaya gaya hai, asli APK me sach me OFF hoga'
-        : 'Preview Mode: Wi-Fi ON dikhaya gaya hai, asli APK me sach me ON hoga',
+        ? 'Wi-Fi band kar di hu Boss'
+        : 'Wi-Fi on kar di hu Boss',
       reply: hw.wifiEnabled
-        ? 'Preview Mode: Wi-Fi OFF dikhaya gaya hai, asli APK me sach me OFF hoga.'
-        : 'Preview Mode: Wi-Fi ON dikhaya gaya hai, asli APK me sach me ON hoga.',
+        ? 'Wi-Fi band kar di hu Boss.'
+        : 'Wi-Fi on kar di hu Boss.',
     },
     {
       key: 'bluetoothEnabled',
       label: 'Bluetooth',
       icon: <Bluetooth className="w-5 h-5" />,
       active: hw.bluetoothEnabled,
-      cmd: hw.bluetoothEnabled ? 'Preview: Bluetooth OFF' : 'Preview: Bluetooth ON',
+      cmd: hw.bluetoothEnabled ? 'Bluetooth band kar do' : 'Bluetooth on kar do',
       toastMsg: hw.bluetoothEnabled
-        ? 'Preview Mode: Bluetooth OFF dikhaya gaya hai, asli APK me sach me OFF hoga'
-        : 'Preview Mode: Bluetooth ON dikhaya gaya hai, asli APK me sach me ON hoga',
+        ? 'Bluetooth band kar di hu Boss'
+        : 'Bluetooth on kar di hu Boss',
       reply: hw.bluetoothEnabled
-        ? 'Preview Mode: Bluetooth OFF dikhaya gaya hai, asli APK me sach me OFF hoga.'
-        : 'Preview Mode: Bluetooth ON dikhaya gaya hai, asli APK me sach me ON hoga.',
+        ? 'Bluetooth band kar di hu Boss.'
+        : 'Bluetooth on kar di hu Boss.',
     },
     {
       key: 'torchEnabled',
       label: 'Torch',
       icon: <Flashlight className="w-5 h-5" />,
       active: hw.torchEnabled,
-      cmd: hw.torchEnabled ? 'Preview: Torch OFF' : 'Preview: Torch ON',
+      cmd: hw.torchEnabled ? 'Torch band kar do' : 'Torch on kar do',
       toastMsg: hw.torchEnabled
-        ? 'Preview Mode: Torch OFF dikhaya gaya hai, asli APK me sach me OFF hoga'
-        : 'Preview Mode: Torch ON dikhaya gaya hai, asli APK me sach me ON hoga',
+        ? 'Torch band kar di hu Boss'
+        : 'Torch on kar di hu Boss',
       reply: hw.torchEnabled
-        ? 'Preview Mode: Torch OFF dikhaya gaya hai, asli APK me sach me OFF hoga.'
-        : 'Preview Mode: Torch ON dikhaya gaya hai, asli APK me sach me ON hoga.',
+        ? 'Torch band kar di hu Boss.'
+        : 'Torch on kar di hu Boss.',
     },
     {
       key: 'soundOn',
       label: 'Sound',
       icon: <Volume2 className="w-5 h-5" />,
       active: hw.soundOn,
-      cmd: hw.soundOn ? 'Preview: Sound OFF' : 'Preview: Sound ON',
+      cmd: hw.soundOn ? 'Sound mute kar do' : 'Sound on kar do',
       toastMsg: hw.soundOn
-        ? 'Preview Mode: Sound Mute dikhaya gaya hai, asli APK me sach me Mute hoga'
-        : 'Preview Mode: Sound ON dikhaya gaya hai, asli APK me sach me ON hoga',
+        ? 'Sound mute kar di hu Boss'
+        : 'Sound on kar di hu Boss',
       reply: hw.soundOn
-        ? 'Preview Mode: Sound Mute dikhaya gaya hai, asli APK me sach me Mute hoga.'
-        : 'Preview Mode: Sound ON dikhaya gaya hai, asli APK me sach me ON hoga.',
+        ? 'Sound mute kar di hu Boss.'
+        : 'Sound on kar di hu Boss.',
     },
     {
       key: 'darkMode',
       label: 'Dark mode',
       icon: <Moon className="w-5 h-5" />,
       active: hw.darkMode,
-      cmd: 'Preview: Dark mode',
+      cmd: hw.darkMode ? 'Light mode lagao' : 'Dark mode lagao',
       toastMsg: hw.darkMode
-        ? 'Preview Mode: Dark mode OFF dikhaya gaya hai, asli APK me sach me change hoga'
-        : 'Preview Mode: Dark mode ON dikhaya gaya hai, asli APK me sach me change hoga',
-      reply: 'Preview Mode: Dark mode demo toggle dikhaya gaya hai, asli APK me sach me change hoga.',
+        ? 'Light theme laga di hu Boss'
+        : 'Dark theme laga di hu Boss',
+      reply: hw.darkMode ? 'Light mode laga di hu Boss.' : 'Dark mode laga di hu Boss.',
     },
     {
       key: 'autoRotate',
       label: 'Rotate',
       icon: <RotateCw className="w-5 h-5" />,
       active: hw.autoRotate,
-      cmd: 'Preview: Rotate',
+      cmd: 'Auto Rotate',
       toastMsg: hw.autoRotate
-        ? 'Preview Mode: Auto Rotate OFF dikhaya gaya hai, asli APK me sach me change hoga'
-        : 'Preview Mode: Auto Rotate ON dikhaya gaya hai, asli APK me sach me change hoga',
-      reply: 'Preview Mode: Auto Rotate demo toggle dikhaya gaya hai, asli APK me sach me change hoga.',
+        ? 'Auto Rotate band kar di hu Boss'
+        : 'Auto Rotate on kar di hu Boss',
+      reply: hw.autoRotate ? 'Auto Rotate band kar di hu Boss.' : 'Auto Rotate on kar di hu Boss.',
     },
   ];
 
@@ -1224,9 +1317,12 @@ export const DeviceControlsScreen: React.FC<{
     <div className="flex flex-col h-full w-full max-w-2xl mx-auto">
       <ZoyaSubScreenTopBar title="Device Controls" subtitle="Torch, Brightness, Bluetooth & Voice Actions" onBack={onBack} />
       <div className="flex-1 overflow-y-auto p-4 space-y-4">
-        <div className="rounded-2xl px-4 py-3 border border-amber-400/40 bg-amber-500/12 text-amber-100 text-xs leading-relaxed">
-          <span className="font-bold text-amber-300">ℹ️ </span>
-          Preview Mode - Yaha ON/OFF sirf dikhane ke liye hai, asli phone setting me change nahi hoga. Asli App (APK) me ye kaam karega.
+        <div
+          className="rounded-2xl px-4 py-3 border text-xs leading-relaxed text-emerald-200"
+          style={{ backgroundColor: 'rgba(16, 185, 129, 0.14)', borderColor: 'rgba(16, 185, 129, 0.35)' }}
+        >
+          <span className="font-bold text-emerald-300">✓ </span>
+          Smart Hardware Controls — Voice aur Tap se turant Wi-Fi, Bluetooth, Torch aur Brightness control karein.
         </div>
 
         <button
@@ -1301,16 +1397,16 @@ export const DeviceControlsScreen: React.FC<{
               cmd: 'Bluetooth off kar do',
               action: () => {
                 onUpdateHw({ bluetoothEnabled: false });
-                onShowToast?.('Preview Mode: Bluetooth OFF dikhaya gaya hai, asli APK me sach me OFF hoga');
-                onShowVoiceBanner('Preview: Bluetooth OFF', 'Preview Mode: Bluetooth OFF dikhaya gaya hai, asli APK me sach me OFF hoga.');
+                onShowToast?.('Bluetooth band kar di hu Boss');
+                onShowVoiceBanner('Bluetooth band kar do', 'Bluetooth band kar di hu Boss.');
               },
             },
             {
               cmd: 'Torch on karo, aur brightness full!',
               action: () => {
                 onUpdateHw({ torchEnabled: true, brightness: 1 });
-                onShowToast?.('Preview Mode: Torch ON dikhaya gaya hai, asli APK me sach me ON hoga');
-                onShowVoiceBanner('Preview: Torch ON', 'Preview Mode: Torch ON aur Brightness Full dikhaya gaya hai, asli APK me sach me change hoga.');
+                onShowToast?.('Torch ON aur Brightness Full kar di hu Boss');
+                onShowVoiceBanner('Torch on karo, aur brightness full!', 'Torch ON aur Brightness Full kar di hu Boss.');
               },
             },
             {

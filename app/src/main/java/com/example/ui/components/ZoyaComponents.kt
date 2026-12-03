@@ -45,6 +45,7 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -81,9 +82,23 @@ import kotlin.math.cos
 import kotlin.math.roundToInt
 import kotlin.math.sin
 
+val LocalZoyaDarkMode = compositionLocalOf { true }
+
+fun resolveEffectiveTheme(theme: ZoyaTheme, isDarkMode: Boolean): ZoyaTheme {
+    if (isDarkMode) return theme
+    return theme.copy(
+        bgTop = Color(0xFFF8FAFC),
+        bgMid = Color(0xFFEEF2FF),
+        bgBottom = Color(0xFFE2E8F0),
+        surface = Color(0xFF1E293B),
+        surfaceBorder = Color(0xFF94A3B8)
+    )
+}
+
 @Composable
 fun ZoyaAtmosphereBackground(
     theme: ZoyaTheme,
+    isDarkMode: Boolean = LocalZoyaDarkMode.current,
     modifier: Modifier = Modifier,
     content: @Composable BoxScope.() -> Unit
 ) {
@@ -99,7 +114,7 @@ fun ZoyaAtmosphereBackground(
         Canvas(modifier = Modifier.fillMaxSize()) {
             drawCircle(
                 brush = Brush.radialGradient(
-                    colors = listOf(theme.glow.copy(alpha = 0.22f), Color.Transparent),
+                    colors = listOf(theme.glow.copy(alpha = if (isDarkMode) 0.22f else 0.10f), Color.Transparent),
                     center = Offset(size.width * 0.2f, size.height * 0.16f),
                     radius = size.width * 0.85f
                 ),
@@ -108,7 +123,7 @@ fun ZoyaAtmosphereBackground(
             )
             drawCircle(
                 brush = Brush.radialGradient(
-                    colors = listOf(theme.accentSecondary.copy(alpha = 0.14f), Color.Transparent),
+                    colors = listOf(theme.accentSecondary.copy(alpha = if (isDarkMode) 0.14f else 0.08f), Color.Transparent),
                     center = Offset(size.width * 0.85f, size.height * 0.65f),
                     radius = size.width * 0.75f
                 ),
@@ -128,9 +143,19 @@ fun ZoyaSubScreenTopBar(
     onBack: () -> Unit,
     trailing: (@Composable () -> Unit)? = null
 ) {
+    val isDarkMode = LocalZoyaDarkMode.current
+    val ink = if (isDarkMode) Color.White else Color(0xFF0F172A)
+    val subInk = if (isDarkMode) Color.White.copy(alpha = 0.58f) else Color(0xFF475569)
     Row(
         modifier = Modifier
             .fillMaxWidth()
+            .then(
+                if (!isDarkMode) {
+                    Modifier.background(Color.White.copy(alpha = 0.78f))
+                } else {
+                    Modifier
+                }
+            )
             .statusBarsPadding()
             .padding(horizontal = 12.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically
@@ -139,14 +164,14 @@ fun ZoyaSubScreenTopBar(
             Icon(
                 imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
                 contentDescription = "Back",
-                tint = Color.White
+                tint = ink
             )
         }
         Spacer(modifier = Modifier.width(4.dp))
         Column(modifier = Modifier.weight(1f)) {
             Text(
                 text = title,
-                color = Color.White,
+                color = ink,
                 fontSize = 20.sp,
                 fontWeight = FontWeight.Bold,
                 maxLines = 1,
@@ -154,7 +179,7 @@ fun ZoyaSubScreenTopBar(
             )
             Text(
                 text = subtitle,
-                color = Color.White.copy(alpha = 0.58f),
+                color = subInk,
                 fontSize = 12.sp,
                 maxLines = 1
             )

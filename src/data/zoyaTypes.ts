@@ -160,6 +160,8 @@ export interface ZoyaPersistentSettings {
   voiceLockPin: string;
   voiceLockSecretWord: string;
   isHiddenMode?: boolean;
+  offlineModeDemo?: boolean;
+  lockedApps?: string[];
   chatMessages: ChatMessage[];
   memories: MemoryFact[];
   reminders: ReminderItem[];

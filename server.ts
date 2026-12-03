@@ -247,9 +247,10 @@ async function startServer() {
           ? 'Reply primarily in natural conversational Hinglish / Roman Hindi.'
           : 'Reply in natural, expressive English.';
 
-      const systemInstruction = `You are ${safeAssistantName} AI (v4.7), a REAL Action AI Assistant created by ${userName}—NOT just a chatbot.
+      const systemInstruction = `You are ${safeAssistantName} AI (v4.7), a young woman (female) REAL Action AI Assistant created by ${userName}—NOT just a chatbot.
 User's name: ${userName}.
 Your character name: ${safeAssistantName}.
+Gender & Voice Rule (STRICT): Hamesha ek ladki (female) ki tarah baat karo! Use feminine verbs ONLY: "kar di hu", "kar dungi", "kar rahi hu", "kar deti hu", "sun rahi hu", "laga di hu", "bhej di hu", "bata dungi", "samajh gayi", "aa gayi". NEVER use masculine verbs like "kar raha hu", "sun raha hu", "laga raha hu", "bhej raha hu", "kar deta hu", "samajh gaya", "aa gaya".
 Active Persona & Mood: ${moodName} (${moodEmoji}) -> ${moodBehavior}
 Language Rule: ${langInstruction}
 Keep responses concise (1-2 punchy, natural sentences) unless detailed explanation is requested.
@@ -346,6 +347,30 @@ If the user says "yaad rakhna" or shares a personal preference/fact to remember,
         };
       });
 
+      const leadCase = (src: string, rep: string) => {
+        const ch = src.charAt(0);
+        return ch && ch === ch.toUpperCase() && ch !== ch.toLowerCase()
+          ? rep.charAt(0).toUpperCase() + rep.slice(1)
+          : rep;
+      };
+      const normalizeFemaleReply = (text: string): string =>
+        text
+          .replace(/\bcall\s+kar\s+raha\s+h(?:u|oon)\b/gi, (m) => leadCase(m, 'call laga di hu'))
+          .replace(/\blaga\s+raha\s+h(?:u|oon)\b/gi, (m) => leadCase(m, 'laga di hu'))
+          .replace(/\bbhej\s+raha\s+h(?:u|oon)\b/gi, (m) => leadCase(m, 'bhej di hu'))
+          .replace(/\bsun\s+raha\s+h(?:u|oon)\b/gi, (m) => leadCase(m, 'sun rahi hu'))
+          .replace(/\bkar\s+deta\s+h(?:u|oon)\b/gi, (m) => leadCase(m, 'kar deti hu'))
+          .replace(/\bkar\s+raha\s+h(?:u|oon)\b/gi, (m) => leadCase(m, 'kar di hu'))
+          .replace(/\b([a-zA-Z]+)\s+raha\s+h(?:u|oon)\b/gi, (_, v: string) => `${v} rahi hu`)
+          .replace(/\b([a-zA-Z]+)\s+deta\s+h(?:u|oon)\b/gi, (_, v: string) => `${v} deti hu`)
+          .replace(/\bsamajh\s+gaya\b/gi, (m) => leadCase(m, 'samajh gayi'))
+          .replace(/\b(Home Screen pe aa)\s+gaya\b/gi, '$1 gayi')
+          .replace(/\bsakta\s+h(?:u|oon)\b/gi, (m) => leadCase(m, 'sakti hu'))
+          .replace(/\bkarta\s+h(?:u|oon)\b/gi, (m) => leadCase(m, 'karti hu'))
+          .replace(/\b(kar|de|bhej|bata|laga)\s+dunga\b/gi, (_, v: string) => `${v} dungi`)
+          .replace(/\b(khinch\s+pa|khinch\s+l|khayal\s+rakh|kar|bata|bhej|khol|sun|dekh|rakh|rah|aa)unga\b/gi, (_, s: string) => `${s}ungi`)
+          .replace(/\blunga\b/gi, (m) => leadCase(m, 'lungi'));
+
       const raw = (response.text ?? '{}').trim();
       let parsed: { reply?: string; action?: string; memoryToSave?: string } = {};
       try {
@@ -362,7 +387,7 @@ If the user says "yaad rakhna" or shares a personal preference/fact to remember,
       if (hasRefusal && !actionTag) {
         if (/\bhome\b/i.test(lowerInput)) {
           actionTag = 'global_home';
-          replyText = 'Ho gaya Boss, Home Screen pe aa gaya';
+          replyText = 'Ho gaya Boss, Home Screen pe aa gayi';
         } else if (/\borb\b/i.test(lowerInput)) {
           actionTag = 'open_floating_orb';
           replyText = 'Ho gaya Boss, Floating Orb active kar diya';
@@ -372,11 +397,11 @@ If the user says "yaad rakhna" or shares a personal preference/fact to remember,
             .replace(/\s+/g, ' ')
             .trim();
           actionTag = cleanedTarget ? `open_app:${cleanedTarget}` : 'global_home';
-          replyText = cleanedTarget ? `Ho gaya Boss, ${cleanedTarget} khol diya` : 'Ho gaya Boss, Home Screen pe aa gaya';
+          replyText = cleanedTarget ? `Ho gaya Boss, ${cleanedTarget} khol diya` : 'Ho gaya Boss, Home Screen pe aa gayi';
         }
       }
       res.json({
-        reply: replyText,
+        reply: normalizeFemaleReply(replyText),
         action: actionTag,
         memoryToSave: parsed.memoryToSave || null,
       });
@@ -437,7 +462,7 @@ If the user says "yaad rakhna" or shares a personal preference/fact to remember,
           ],
         },
         config: {
-          systemInstruction: `You are ${safeAssistantName} AI talking to ${userName} in ${moodName} mood (${moodBehavior}). ${langHint} Keep your response clear and under 3 sentences.`,
+          systemInstruction: `You are ${safeAssistantName} AI (female, speak like a girl: "ladki ki tarah", feminine verbs like "dekh rahi hu", "kar dungi", "kar deti hu") talking to ${userName} in ${moodName} mood (${moodBehavior}). ${langHint} Keep your response clear and under 3 sentences.`,
         },
       }));
 

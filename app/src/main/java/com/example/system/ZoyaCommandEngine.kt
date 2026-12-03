@@ -43,7 +43,8 @@ object ZoyaCommandEngine {
         val cleanedRaw = raw.trim()
             .replace(Regex("(?i)^(?:hey|hi|ok|okay|oye|sun|suno)?\\s*(?:zoya|jiya|joya)[,!?.:\\s]*"), "")
             .trim()
-        if (!cleanedRaw.contains("whatsapp", ignoreCase = true)) return null
+        if (!Regex("(?i)(whatsapp|message|msg|sms)").containsMatchIn(cleanedRaw)) return null
+        if (Regex("(?i)\\b(auto\\s*reply|autoreply|padh|padho|read|check|aaya)\\b").containsMatchIn(cleanedRaw)) return null
 
         fun cleanRecipient(s: String) = s
             .replace(Regex("(?i)^(?:please|zara|bhai|yaar)\\s+"), "")
@@ -55,9 +56,9 @@ object ZoyaCommandEngine {
             .replace(Regex("(?i)^(?:ki|that)\\s+"), "")
             .trim()
 
-        // Pattern 1: "Ammi ko WhatsApp pe bol de - mai 10 min me aa raha hu"
+        // Pattern 1: "Ammi ko WhatsApp/message pe bol/bhej de - mai 10 min me aa rahi hu"
         Regex(
-            "(?i)^(.+?)\\s+ko\\s+whatsapp\\s*(?:pe|par|per|me|mein)?\\s*(?:bol\\s*(?:de|do|dena)?|bolo|kah\\s*(?:de|do)?|keh\\s*(?:de|do)?|bhej\\s*(?:de|do)?|bhejo|likh\\s*(?:de|do)?|message\\s*(?:karo|kar\\s*do|bhejo|bhej\\s*do)?|msg\\s*(?:karo|kar\\s*do|bhejo)?|send\\s*(?:karo|kar\\s*do)?|karo|kar\\s*do)?\\b(.*)$"
+            "(?i)^(.+?)\\s+ko\\s+(?:whatsapp|message|msg|sms)\\s*(?:pe|par|per|me|mein)?\\s*(?:bol\\s*(?:de|do|dena)?|bolo|kah\\s*(?:de|do)?|keh\\s*(?:de|do)?|bhej\\s*(?:de|do|dena)?|bhejo|likh\\s*(?:de|do)?|message\\s*(?:karo|kar\\s*do|bhejo|bhej\\s*do)?|msg\\s*(?:karo|kar\\s*do|bhejo)?|send\\s*(?:karo|kar\\s*do)?|karo|kar\\s*do)?\\b(.*)$"
         ).find(cleanedRaw)?.let { m ->
             val recipient = cleanRecipient(m.groupValues[1])
             val msg = cleanMessage(m.groupValues[2])
@@ -66,9 +67,9 @@ object ZoyaCommandEngine {
             }
         }
 
-        // Pattern 2: "WhatsApp pe Ammi ko bol de - mai 10 min me aa raha hu" / "WhatsApp karo Papa ko hello"
+        // Pattern 2: "WhatsApp/Message pe Ammi ko bol/bhej de - mai 10 min me aa rahi hu"
         Regex(
-            "(?i)^whatsapp\\s*(?:pe|par|per|me|mein|karo|kar\\s*do|bhejo|send|message|msg)?\\s+(.+?)\\s+ko\\s*(?:bol\\s*(?:de|do|dena)?|bolo|kah\\s*(?:de|do)?|keh\\s*(?:de|do)?|bhej\\s*(?:de|do)?|bhejo|likh\\s*(?:de|do)?|message\\s*(?:karo|kar\\s*do|bhejo)?|msg\\s*(?:karo|bhejo)?|send\\s*(?:karo|kar\\s*do)?|karo|kar\\s*do)?\\b(.*)$"
+            "(?i)^(?:whatsapp|message|msg|sms)\\s*(?:pe|par|per|me|mein|karo|kar\\s*do|bhejo|bhej\\s*do|send|message|msg)?\\s+(.+?)\\s+ko\\s*(?:bol\\s*(?:de|do|dena)?|bolo|kah\\s*(?:de|do)?|keh\\s*(?:de|do)?|bhej\\s*(?:de|do|dena)?|bhejo|likh\\s*(?:de|do)?|message\\s*(?:karo|kar\\s*do|bhejo)?|msg\\s*(?:karo|bhejo)?|send\\s*(?:karo|kar\\s*do)?|karo|kar\\s*do)?\\b(.*)$"
         ).find(cleanedRaw)?.let { m ->
             val recipient = cleanRecipient(m.groupValues[1])
             val msg = cleanMessage(m.groupValues[2])
@@ -78,9 +79,9 @@ object ZoyaCommandEngine {
         }
 
         // Pattern 3: Fallback when messaging verb is present
-        if (Regex("(?i)\\b(bol|bhej|send|message|msg|likh|karo|chat)\\b").containsMatchIn(cleanedRaw)) {
+        if (Regex("(?i)\\b(bol|bhej|bhejo|send|message|msg|likh|karo|chat)\\b").containsMatchIn(cleanedRaw)) {
             val afterWa = cleanedRaw
-                .replace(Regex("(?i)\\b(whatsapp|karo|kar|do|de|send|bhej|bhejo|bol|bolo|likh|message|msg|chat|to|pe|par|per|please|zara)\\b"), " ")
+                .replace(Regex("(?i)\\b(whatsapp|karo|kar|do|de|send|bhej|bhejo|bol|bolo|likh|message|msg|sms|chat|to|pe|par|per|please|zara)\\b"), " ")
                 .replace(Regex("[-:–—]+"), " ")
                 .replace(Regex("\\s+"), " ")
                 .trim()
@@ -110,6 +111,92 @@ object ZoyaCommandEngine {
         return Regex("(?i)^(?:kaise\\s*ho|kaisi\\s*ho|kya\\s*haal(?:\\s*hai)?|sab\\s*theek|good\\s*(?:morning|evening|night|afternoon)|namaste|salaam|salam|assalam\\s*walaikum|how\\s*are\\s*you|what\\s*is\\s*up|what'?s\\s*up|kya\\s*kar\\s*rahi\\s*ho|kuch\\s*nahi|thank\\s*you|thanks|shukriya|bye|good\\s*bye)$").matches(cleaned)
     }
 
+    const val OFFLINE_WELCOME_SPEECH =
+        "Net nahi hai Boss, phir bhi sab kar dungi, bolo kya karna hai"
+    const val OFFLINE_NET_REQUIRED_SPEECH =
+        "Boss, iske liye Net chahiye, Net aate hi kar dungi"
+
+    fun normalizeAppLockTarget(rawApp: String): String {
+        val trimmed = rawApp.replace(Regex("\\s+"), " ").trim()
+        if (trimmed.isBlank()) return ""
+        return trimmed.split(" ").joinToString(" ") { w ->
+            w.replaceFirstChar { if (it.isLowerCase()) it.titlecase(Locale.getDefault()) else it.toString() }
+        }
+    }
+
+    fun detectAppLockCommand(raw: String): String? {
+        val trimmed = raw.trim()
+        val lower = trimmed.lowercase(Locale.ROOT)
+        if (lower.isBlank()) return null
+        if (Regex("(?i)\\b(?:phone|mobile|screen|device)\\b").containsMatchIn(lower) ||
+            Regex("(?i)\\b(?:voice\\s*lock|auto\\s*care|pin\\s*(?:set|change|badlo))\\b").containsMatchIn(lower)
+        ) {
+            return null
+        }
+        val isUnlock = Regex("(?i)\\b(?:unlock|un\\s*lock)\\b").containsMatchIn(lower) ||
+            (Regex("(?i)\\block\\b").containsMatchIn(lower) &&
+                Regex("(?i)\\b(?:hatao|hatana|kholo|khol|remove|band|off)\\b").containsMatchIn(lower))
+        val isLock = !isUnlock && Regex("(?i)\\block\\b").containsMatchIn(lower)
+        if (!isUnlock && !isLock) return null
+
+        val cleaned = trimmed
+            .replace(Regex("(?i)^(?:hey|hi|ok|okay|oye|sun|suno)?\\s*(?:zoya|jiya|joya)[,!?.:\\s]*"), "")
+            .replace(
+                Regex("(?i)\\b(hey|zoya|jiya|joya|boss|please|zara|bhai|app|apps|ko|pe|par|ka|ki|ke|unlock|un\\s*lock|lock|kholo|khol|hatao|hatana|band|off|remove|kar|karo|karna|do|de|dijiye|mera|meri)\\b"),
+                " "
+            )
+            .replace(Regex("[?!.,:]+"), " ")
+            .replace(Regex("\\s+"), " ")
+            .trim()
+        if (cleaned.isBlank()) return null
+        val target = normalizeAppLockTarget(cleaned)
+        return "${if (isUnlock) "app_unlock" else "app_lock"}:$target"
+    }
+
+    fun isNetRequiredAction(action: String?): Boolean {
+        if (action.isNullOrBlank()) return false
+        return action.startsWith("youtube_search:") ||
+            action.startsWith("play_video:") ||
+            action.startsWith("vidmate_online:") ||
+            action.startsWith("google_search:") ||
+            action.startsWith("play_store_download:") ||
+            action.startsWith("weather_query:") ||
+            action == "sos_emergency"
+    }
+
+    fun formatOfflineReply(action: String, onlineReply: String): String {
+        return when {
+            action.startsWith("open_app:") ||
+                action == "global_home" ||
+                action == "open_camera" ||
+                action == "open_live_camera" ||
+                action == "open_whiteboard" -> {
+                if (Regex("(?i)(lock\\s*hai|installed\\s*nahi)").containsMatchIn(onlineReply)) onlineReply else "Khol di hu Boss"
+            }
+            action.startsWith("play_music:") ||
+                action.startsWith("vidmate_local:") ||
+                action == "next_song" -> {
+                if (Regex("(?i)nahi\\s*mila").containsMatchIn(onlineReply)) onlineReply else "Chala di hu Boss"
+            }
+            action.startsWith("call:") || action.startsWith("call_direct:") -> "Laga di hu Boss"
+            action.startsWith("alarm:") || action.startsWith("timer:") || action.startsWith("reminder:") -> "Laga di hu Boss"
+            action.startsWith("app_lock:") ||
+                action.startsWith("app_unlock:") ||
+                action == "wifi_on" ||
+                action == "wifi_off" ||
+                action == "bluetooth_on" ||
+                action == "bluetooth_off" ||
+                action == "torch_on" ||
+                action == "torch_off" ||
+                action == "brightness_full" ||
+                action == "brightness_low" ||
+                action == "open_notifications_panel" ||
+                action == "location_on" ||
+                action == "location_off" -> "Kar di hu Boss"
+            else -> onlineReply
+        }
+    }
+
     fun detectLocalCommand(input: String): String? {
         val raw = input.trim()
         val lower = raw.lowercase()
@@ -120,6 +207,9 @@ object ZoyaCommandEngine {
 
         // Feature 9C: Play Store Se App Download (isolated from normal chat & Vidmate)
         detectFeature9CCommand(raw)?.let { return it }
+
+        // Offline App Lock / Unlock ("Zoya, Gallery Lock kar do") — MUST run before Phone Lock!
+        detectAppLockCommand(raw)?.let { return it }
 
         // Feature 10B-1: Phone Lock ("Hey Zoya, Phone Lock Karo")
         detectFeature10B1Command(raw)?.let { return it }
@@ -274,11 +364,15 @@ object ZoyaCommandEngine {
             }
         }
 
-        // 5. Alarm: "alarm lagao", "7 baje alarm set karo"
-        if (lower.contains("alarm")) {
-            val timeMatch = Regex("(\\d{1,2}(?::\\d{2})?\\s*(?:am|pm|subah|shaam|raat|baje)?|\\d+\\s*(?:sec|min|minute)s?)", RegexOption.IGNORE_CASE).find(lower)
+        // 5. Alarm / Timer: "alarm lagao", "7 baje alarm set karo", "5 min timer lagao"
+        if (lower.contains("alarm") || lower.contains("timer")) {
+            val timeMatch = Regex("(\\d{1,2}(?::\\d{2})?\\s*(?:am|pm|subah|shaam|raat|baje)?|\\d+\\s*(?:sec|secs|second|seconds|min|mins|minute|minutes|ghante|hour|hours))", RegexOption.IGNORE_CASE).find(lower)
             val timePart = timeMatch?.groupValues?.getOrNull(1)?.trim().orEmpty().ifBlank { "1 min" }
-            return "alarm:$timePart:Zoya Alarm"
+            return if (lower.contains("timer")) {
+                "timer:$timePart:Zoya Timer"
+            } else {
+                "alarm:$timePart:Zoya Alarm"
+            }
         }
 
         // 6. Calling: "Ammi ko call lagao", "98765XXXXX pe call karo", "Ek number dial karo"
@@ -427,14 +521,19 @@ object ZoyaCommandEngine {
             return "open_battery_announcer"
         }
 
-        // 11. Navigation & System toggles
+        // 11. Navigation, Notification Bar & System toggles
+        if (Regex("(?i)\\b(?:notification\\s*(?:bar|panel|shade|drawer|controls?)|quick\\s*(?:settings|controls|panel))\\b").containsMatchIn(lower) &&
+            Regex("(?i)\\b(open|kholo|khol|dikhao|pull|down|laao|lao|show|niche|neeche)\\b").containsMatchIn(lower)
+        ) {
+            return "open_notifications_panel"
+        }
         return when {
             lower.contains("bluetooth off") || lower.contains("bluetooth band") -> "bluetooth_off"
             lower.contains("bluetooth on") -> "bluetooth_on"
-            lower.contains("wifi off") || lower.contains("wi-fi off") -> "wifi_off"
+            lower.contains("wifi off") || lower.contains("wi-fi off") || lower.contains("wifi band") || lower.contains("wi-fi band") -> "wifi_off"
             lower.contains("wifi on") || lower.contains("wi-fi on") -> "wifi_on"
-            lower.contains("brightness full") || lower.contains("brightness max") -> "brightness_full"
-            lower.contains("brightness low") || lower.contains("brightness kam") -> "brightness_low"
+            lower.contains("brightness full") || lower.contains("brightness max") || lower.contains("brightness badhao") || lower.contains("brightness zyada") || lower.contains("brightness jyada") -> "brightness_full"
+            lower.contains("brightness low") || lower.contains("brightness kam") || lower.contains("brightness ghatao") || lower.contains("brightness dim") -> "brightness_low"
             lower.contains("lock kar do") || lower.contains("phone lock") -> "lock_phone"
             else -> null
         }
@@ -763,7 +862,7 @@ object ZoyaCommandEngine {
                 val tracks = hardware.searchVidmateDownloads(query)
                 val first = tracks.firstOrNull()
                 if (first != null && hardware.playLocalTrack(first)) {
-                    ActionExecutionResult(true, "Mil gaya Boss, aapka downloaded gaana baja raha hu")
+                    ActionExecutionResult(true, "Mil gaya Boss, aapka downloaded gaana baja rahi hu")
                 } else {
                     ActionExecutionResult(false, "Boss, ye gaana download me nahi mila, online baja du kya?")
                 }
@@ -794,6 +893,9 @@ object ZoyaCommandEngine {
                 val query = action.removePrefix("google_search:").trim()
                 hardware.openGoogleSearch(query, activity)
             }
+            action == "open_notifications_panel" -> {
+                hardware.openNotificationsPanel()
+            }
             action.startsWith("alarm:") -> {
                 val parts = action.removePrefix("alarm:").split(":", limit = 2)
                 val time = parts.getOrNull(0)?.trim().orEmpty()
@@ -802,6 +904,15 @@ object ZoyaCommandEngine {
                     onReminderAdded?.invoke(title, time)
                 }
                 hardware.setAlarmClock(time, title, activity)
+            }
+            action.startsWith("timer:") -> {
+                val parts = action.removePrefix("timer:").split(":", limit = 2)
+                val time = parts.getOrNull(0)?.trim().orEmpty()
+                val title = parts.getOrNull(1)?.trim().orEmpty().ifBlank { "Zoya Timer" }
+                if (time.isNotBlank()) {
+                    onReminderAdded?.invoke(title, time)
+                }
+                hardware.setTimerClock(time, title, activity)
             }
             action.startsWith("whatsapp:") -> {
                 val parts = action.removePrefix("whatsapp:").split(":", limit = 2)

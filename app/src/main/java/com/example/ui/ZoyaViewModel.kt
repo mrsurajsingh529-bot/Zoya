@@ -6,6 +6,7 @@ import android.app.Application
 import android.content.Intent
 import android.content.IntentFilter
 import android.content.pm.PackageManager
+import android.net.ConnectivityManager
 import android.os.BatteryManager
 import android.provider.Settings
 import androidx.core.content.ContextCompat
@@ -34,6 +35,7 @@ import com.example.system.DeviceHardwareHelper
 import com.example.system.FloatingOrbService
 import com.example.system.IntruderCameraHelper
 import com.example.system.TouchGuardService
+import com.example.system.ZoyaAccessibilityService
 import com.example.system.ZoyaCommandEngine
 import com.example.system.ZoyaReminderReceiver
 import com.example.system.ZoyaReminderScheduler
@@ -72,6 +74,7 @@ class ZoyaViewModel(application: Application) : AndroidViewModel(application) {
     private var downloadWatcherJob: Job? = null
     private var playStoreWatchJob: Job? = null
     private var voiceBannerHideJob: Job? = null
+    private var voiceUnderstoodFlashJob: Job? = null
     private var autoCareContinueTestJob: Job? = null
     private var autoCareLastWarningTestJob: Job? = null
     private var isAutoCareTestFlow: Boolean = false
@@ -79,6 +82,8 @@ class ZoyaViewModel(application: Application) : AndroidViewModel(application) {
     private var awaitingSpeechEndForContinuousLoop: Boolean = false
     private var isRecognizerBusyInUi: Boolean = false
     private val firedReminderKeys = mutableSetOf<String>()
+    private var networkCallback: ConnectivityManager.NetworkCallback? = null
+    private var pendingNetCommand: String? = null
 
     init {
         hardware.initTts { speaking ->
@@ -123,10 +128,13 @@ class ZoyaViewModel(application: Application) : AndroidViewModel(application) {
             }
             _uiState.update {
                 val snap = hardware.readBatteryDoctorSnapshot()
+                val deviceOnline = hardware.isNetworkAvailable()
+                ZoyaAccessibilityService.lockedAppNames = loaded.lockedApps.map { a -> a.lowercase(Locale.ROOT) }.toSet()
                 loaded.copy(
                     currentScreen = AppScreen.HOME,
                     chatMessages = initialMessages,
                     reminders = normalizedReminders,
+                    isDeviceOnline = deviceOnline,
                     batteryLevel = snap.level,
                     isCharging = snap.isCharging,
                     batteryBackupText = snap.backupLabel,
@@ -149,6 +157,9 @@ class ZoyaViewModel(application: Application) : AndroidViewModel(application) {
             syncVoiceService(inForeground = isAppInForeground)
             if (isAppInForeground && (loaded.alwaysListeningEnabled || loaded.wakeWordEnabled)) {
                 scheduleContinuousMic(450L)
+            }
+            networkCallback = hardware.registerNetworkCallback { online ->
+                handleConnectivityChanged(online)
             }
         }
         reminderWatcherJob = viewModelScope.launch {
@@ -554,9 +565,9 @@ class ZoyaViewModel(application: Application) : AndroidViewModel(application) {
         persist()
 
         if (enabled && !Settings.canDrawOverlays(app)) {
-            val warning = "Boss, Orb ke liye Display over other apps wali permission ON kar do, fir har jagah khul jayega"
+            val warning = "Boss, Permission de do? Orb ke liye Display over other apps ON kar do"
             _uiState.update { it.copy(apiErrorBanner = warning, lastLiveReply = warning) }
-            speakText(warning)
+            speakText("Boss, Permission de do?")
             hardware.openSpecialPermissionSettings("overlay")
             return
         }
@@ -684,7 +695,38 @@ class ZoyaViewModel(application: Application) : AndroidViewModel(application) {
         } else {
             rawDetected
         }
+        val offlineEffective = isOfflineEffective(state)
         if (immediateAction != null) {
+            if (offlineEffective && ZoyaCommandEngine.isNetRequiredAction(immediateAction)) {
+                pendingNetCommand = clean
+                val replyText = ZoyaCommandEngine.OFFLINE_NET_REQUIRED_SPEECH
+                val aiMsg = ChatMessage(
+                    id = "a_${System.currentTimeMillis()}",
+                    isUser = false,
+                    text = replyText,
+                    timestamp = System.currentTimeMillis(),
+                    moodName = mood.name,
+                    actionBadge = "offline_net_required"
+                )
+                _uiState.update {
+                    it.copy(
+                        isThinking = false,
+                        chatMessages = it.chatMessages + aiMsg,
+                        lastLiveReply = replyText,
+                        voiceBanner = com.example.data.VoiceOverlayBanner("Offline Mode", replyText, true)
+                    )
+                }
+                persist()
+                if (speakReply) {
+                    if (fromVoiceLoop || _uiState.value.alwaysListeningEnabled || _uiState.value.conversationModeActive) {
+                        awaitingSpeechEndForContinuousLoop = true
+                    }
+                    speakText(replyText)
+                } else if (fromVoiceLoop || _uiState.value.alwaysListeningEnabled || _uiState.value.conversationModeActive) {
+                    scheduleContinuousMic(1000L)
+                }
+                return
+            }
             if (immediateAction.startsWith("weather_query:")) {
                 val city = immediateAction.removePrefix("weather_query:").trim().ifBlank { "Bhopal" }
                 viewModelScope.launch {
@@ -721,12 +763,17 @@ class ZoyaViewModel(application: Application) : AndroidViewModel(application) {
             }
             val outcome = runCatching { executeAction(immediateAction, resolvedActivity) }.getOrNull()
             if (outcome != null) {
-                val replyText = outcome.reply
+                val replyText = if (offlineEffective) {
+                    ZoyaCommandEngine.formatOfflineReply(immediateAction, outcome.reply)
+                } else {
+                    outcome.reply
+                }
                 val bannerTitle = when {
                     immediateAction == "bluetooth_on" && _uiState.value.hardwareState.bluetoothEnabled -> "Bluetooth ON ✅"
                     immediateAction == "bluetooth_off" && !_uiState.value.hardwareState.bluetoothEnabled -> "Bluetooth OFF"
                     immediateAction == "wifi_on" && _uiState.value.hardwareState.wifiEnabled -> "WiFi ON ✅"
                     immediateAction == "wifi_off" && !_uiState.value.hardwareState.wifiEnabled -> "WiFi OFF"
+                    offlineEffective -> "Offline Mode"
                     else -> clean
                 }
                 val aiMsg = ChatMessage(
@@ -760,6 +807,37 @@ class ZoyaViewModel(application: Application) : AndroidViewModel(application) {
                 }
                 return
             }
+        }
+
+        if (offlineEffective) {
+            pendingNetCommand = clean
+            val replyText = ZoyaCommandEngine.OFFLINE_NET_REQUIRED_SPEECH
+            val aiMsg = ChatMessage(
+                id = "a_${System.currentTimeMillis()}",
+                isUser = false,
+                text = replyText,
+                timestamp = System.currentTimeMillis(),
+                moodName = mood.name,
+                actionBadge = "offline_net_required"
+            )
+            _uiState.update {
+                it.copy(
+                    isThinking = false,
+                    chatMessages = it.chatMessages + aiMsg,
+                    lastLiveReply = replyText,
+                    voiceBanner = com.example.data.VoiceOverlayBanner("Offline Mode", replyText, true)
+                )
+            }
+            persist()
+            if (speakReply) {
+                if (fromVoiceLoop || _uiState.value.alwaysListeningEnabled || _uiState.value.conversationModeActive) {
+                    awaitingSpeechEndForContinuousLoop = true
+                }
+                speakText(replyText)
+            } else if (fromVoiceLoop || _uiState.value.alwaysListeningEnabled || _uiState.value.conversationModeActive) {
+                scheduleContinuousMic(1000L)
+            }
+            return
         }
 
         viewModelScope.launch {
@@ -811,18 +889,20 @@ class ZoyaViewModel(application: Application) : AndroidViewModel(application) {
                 return@launch
             }
 
-            var finalReply = result.reply
+            var finalReply = DeviceHardwareHelper.enforceFemaleZoyaGrammar(result.reply)
             var actionTag = result.action ?: ZoyaCommandEngine.detectLocalCommand(clean)
             if (actionTag == null && ZoyaCommandEngine.isRefusalReply(finalReply)) {
                 actionTag = ZoyaCommandEngine.fallbackActionForRefusal(clean)
             }
             if (actionTag != null) {
                 val outcome = executeAction(actionTag, resolvedActivity)
-                finalReply = if (!outcome.executed || finalReply.isBlank() || ZoyaCommandEngine.isRefusalReply(finalReply)) {
-                    outcome.reply
-                } else {
-                    outcome.reply
-                }
+                finalReply = DeviceHardwareHelper.enforceFemaleZoyaGrammar(
+                    if (!outcome.executed || finalReply.isBlank() || ZoyaCommandEngine.isRefusalReply(finalReply)) {
+                        outcome.reply
+                    } else {
+                        outcome.reply
+                    }
+                )
             }
 
             if (!result.memoryToSave.isNullOrBlank()) {
@@ -893,6 +973,15 @@ class ZoyaViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    private fun triggerVoiceUnderstoodFlash() {
+        voiceUnderstoodFlashJob?.cancel()
+        _uiState.update { it.copy(voiceUnderstoodFlash = true) }
+        voiceUnderstoodFlashJob = viewModelScope.launch {
+            delay(2200L)
+            _uiState.update { it.copy(voiceUnderstoodFlash = false) }
+        }
+    }
+
     private fun startContinuousMicCycle() {
         val state = _uiState.value
         val shouldRun = isAppInForeground &&
@@ -910,8 +999,14 @@ class ZoyaViewModel(application: Application) : AndroidViewModel(application) {
         _uiState.update {
             it.copy(
                 isListening = true,
+                voiceUnderstoodFlash = false,
                 apiErrorBanner = null,
-                lastLiveTranscript = if (it.lastLiveTranscript.isBlank() || it.lastLiveTranscript == "Tap to speak") "Listening..." else it.lastLiveTranscript
+                lastLiveTranscript = if (
+                    it.lastLiveTranscript.isBlank() ||
+                    it.lastLiveTranscript == "Tap to speak" ||
+                    it.lastLiveTranscript == "Listening..." ||
+                    it.lastLiveTranscript.startsWith("Sun raha hu", ignoreCase = true)
+                ) "Sun rahi hu Boss... bolte raho" else it.lastLiveTranscript
             )
         }
 
@@ -924,6 +1019,7 @@ class ZoyaViewModel(application: Application) : AndroidViewModel(application) {
                 isRecognizerBusyInUi = false
                 val cur = _uiState.value
                 _uiState.update { it.copy(lastLiveTranscript = spoken) }
+                triggerVoiceUnderstoodFlash()
 
                 if (cur.isPhoneLocked) {
                     val unlocked = tryVoiceUnlock(spoken)
@@ -1175,9 +1271,18 @@ class ZoyaViewModel(application: Application) : AndroidViewModel(application) {
         _uiState.update { it.copy(hardwareState = it.hardwareState.copy(soundOn = next)) }
     }
 
+    fun setDarkMode(enabled: Boolean, speakFeedback: Boolean = false) {
+        _uiState.update { it.copy(hardwareState = it.hardwareState.copy(darkMode = enabled)) }
+        persist()
+        if (speakFeedback) {
+            val msg = if (enabled) "Dark theme kar di hu Boss" else "Light theme kar di hu Boss"
+            showDeviceActionBanner("Theme ${if (enabled) "Dark" else "Light"}", msg)
+        }
+    }
+
     fun toggleDarkMode() {
         val next = !_uiState.value.hardwareState.darkMode
-        _uiState.update { it.copy(hardwareState = it.hardwareState.copy(darkMode = next)) }
+        setDarkMode(next, speakFeedback = true)
     }
 
     fun toggleAutoRotate() {
@@ -1214,8 +1319,8 @@ class ZoyaViewModel(application: Application) : AndroidViewModel(application) {
         val app = getApplication<Application>()
         if (!IntruderCameraHelper.hasCameraPermission(app)) {
             (activity as? MainActivity)?.requestCameraPermission()
-            val msg = "Boss camera ki permission de do, tabhi photo khinch paunga"
-            if (speakReply) speakText(msg)
+            val msg = "Boss, Permission de do? Camera permission allow karein"
+            if (speakReply) speakText("Boss, Permission de do?")
             return ActionExecutionResult(false, msg)
         }
 
@@ -1227,7 +1332,7 @@ class ZoyaViewModel(application: Application) : AndroidViewModel(application) {
                 triggerTouchGuardAlarm(gForce, triggerSource = "Motion")
             }
         }
-        val reply = "Ha Boss, khayal rakhunga, aap jaiye. Koi chuyega to uski photo khinch lunga."
+        val reply = "Ha Boss, khayal rakhungi, aap jaiye. Koi chuyega to uski photo khinch lungi."
         if (speakReply) speakText(reply)
         return ActionExecutionResult(true, reply)
     }
@@ -2040,9 +2145,19 @@ class ZoyaViewModel(application: Application) : AndroidViewModel(application) {
         speakText(outcome.reply)
     }
 
-    fun clearChatHistory() {
-        _uiState.update { it.copy(chatMessages = emptyList()) }
+    fun clearChatHistory(speakFeedback: Boolean = false) {
+        val msg = "Kar di hu Boss, saari history mita di hai"
+        _uiState.update {
+            it.copy(
+                chatMessages = emptyList(),
+                lastLiveReply = if (speakFeedback) msg else it.lastLiveReply,
+                voiceBanner = if (speakFeedback) com.example.data.VoiceOverlayBanner("Saari History Mitao", msg, true) else it.voiceBanner
+            )
+        }
         persist()
+        if (speakFeedback) {
+            speakText(msg)
+        }
     }
 
     fun setScreenPermissionEnabled(enabled: Boolean, openAccessibilityIfNeeded: Boolean = true) {
@@ -2059,6 +2174,72 @@ class ZoyaViewModel(application: Application) : AndroidViewModel(application) {
         if (enabled && !a11yReady && openAccessibilityIfNeeded) {
             hardware.openSpecialPermissionSettings("accessibility")
         }
+    }
+
+    fun isOfflineEffective(state: ZoyaUiState = _uiState.value): Boolean =
+        !state.isDeviceOnline || state.offlineModeDemo
+
+    private fun handleConnectivityChanged(online: Boolean) {
+        val prevState = _uiState.value
+        val wasOffline = isOfflineEffective(prevState)
+        _uiState.update { it.copy(isDeviceOnline = online) }
+        val nowOffline = isOfflineEffective(_uiState.value)
+        if (!wasOffline && nowOffline) {
+            val welcome = ZoyaCommandEngine.OFFLINE_WELCOME_SPEECH
+            _uiState.update {
+                it.copy(
+                    lastLiveReply = welcome,
+                    voiceBanner = com.example.data.VoiceOverlayBanner("Offline FULL Mode", welcome, true)
+                )
+            }
+            if (isAppInForeground) {
+                speakText(welcome)
+            }
+        } else if (wasOffline && !nowOffline) {
+            val queued = pendingNetCommand
+            pendingNetCommand = null
+            if (!queued.isNullOrBlank()) {
+                sendMessage(queued, speakReply = true, fromVoiceLoop = false)
+            }
+        }
+    }
+
+    fun setOfflineModeDemo(enabled: Boolean) {
+        val wasOffline = isOfflineEffective(_uiState.value)
+        _uiState.update { it.copy(offlineModeDemo = enabled) }
+        persist()
+        val nowOffline = isOfflineEffective(_uiState.value)
+        if (!wasOffline && nowOffline) {
+            val welcome = ZoyaCommandEngine.OFFLINE_WELCOME_SPEECH
+            _uiState.update {
+                it.copy(
+                    lastLiveReply = welcome,
+                    voiceBanner = com.example.data.VoiceOverlayBanner("Offline FULL Mode", welcome, true)
+                )
+            }
+            speakText(welcome)
+        } else if (wasOffline && !nowOffline) {
+            val queued = pendingNetCommand
+            pendingNetCommand = null
+            if (!queued.isNullOrBlank()) {
+                sendMessage(queued, speakReply = true, fromVoiceLoop = false)
+            }
+        }
+    }
+
+    fun unlockAppFromCard(appName: String) {
+        val targetLower = appName.trim().lowercase(Locale.ROOT)
+        _uiState.update { cur ->
+            val remaining = cur.lockedApps.filterNot { it.lowercase(Locale.ROOT) == targetLower }
+            ZoyaAccessibilityService.lockedAppNames = remaining.map { it.lowercase(Locale.ROOT) }.toSet()
+            cur.copy(
+                lockedApps = remaining,
+                lastLiveReply = "Kar di hu Boss",
+                voiceBanner = com.example.data.VoiceOverlayBanner("App Unlock", "$appName unlock kar di hu Boss", true)
+            )
+        }
+        persist()
+        speakText("Kar di hu Boss")
     }
 
     fun refreshDownloadTracker() {
@@ -2310,7 +2491,7 @@ class ZoyaViewModel(application: Application) : AndroidViewModel(application) {
                 return if (Settings.canDrawOverlays(getApplication())) {
                     ActionExecutionResult(true, "Ho gaya Boss, Floating Orb har screen par active hai")
                 } else {
-                    ActionExecutionResult(true, "Boss, Orb ke liye Display over other apps wali permission ON kar do, fir har jagah khul jayega")
+                    ActionExecutionResult(true, "Boss, Permission de do? Orb ke liye Display over other apps ON kar do")
                 }
             }
             "battery_status" -> {
@@ -2393,7 +2574,7 @@ class ZoyaViewModel(application: Application) : AndroidViewModel(application) {
             "take_photo" -> {
                 if (!IntruderCameraHelper.hasCameraPermission(getApplication())) {
                     (activity as? MainActivity)?.requestCameraPermission()
-                    return ActionExecutionResult(false, "Boss camera ki permission de do, tabhi photo khinch paunga")
+                    return ActionExecutionResult(false, "Boss, Permission de do? Camera permission allow karein")
                 }
                 _uiState.update { it.copy(photoCaptureActive = true, lastCapturedPhotoUri = null) }
                 return ActionExecutionResult(true, "Ok Boss, thik hai Boss, abhi khich deti hu")
@@ -2532,7 +2713,7 @@ class ZoyaViewModel(application: Application) : AndroidViewModel(application) {
             return if (tracks.isNotEmpty()) {
                 _uiState.update { it.copy(pendingVidmateOnlineQuery = null) }
                 startMiniPlayerPlaylist(tracks, 0)
-                ActionExecutionResult(true, "Mil gaya Boss, aapka downloaded gaana baja raha hu")
+                ActionExecutionResult(true, "Mil gaya Boss, aapka downloaded gaana baja rahi hu")
             } else {
                 _uiState.update { it.copy(pendingVidmateOnlineQuery = query) }
                 ActionExecutionResult(false, "Boss, ye gaana download me nahi mila, online baja du kya?")
@@ -2599,10 +2780,68 @@ class ZoyaViewModel(application: Application) : AndroidViewModel(application) {
                 "Yes Boss, abhi kar deti hu, ${spec.appName} download kar rahi hu"
             )
         }
+        if (action.startsWith("app_lock:")) {
+            val targetRaw = action.removePrefix("app_lock:").trim()
+            val target = ZoyaCommandEngine.normalizeAppLockTarget(targetRaw)
+            if (target.isNotBlank()) {
+                _uiState.update { cur ->
+                    val exists = cur.lockedApps.any { it.equals(target, ignoreCase = true) }
+                    val updated = if (exists) cur.lockedApps else cur.lockedApps + target
+                    ZoyaAccessibilityService.lockedAppNames = updated.map { it.lowercase(Locale.ROOT) }.toSet()
+                    cur.copy(lockedApps = updated)
+                }
+                persist()
+                return ActionExecutionResult(true, "Kar di hu Boss")
+            }
+        }
+        if (action.startsWith("app_unlock:")) {
+            val targetRaw = action.removePrefix("app_unlock:").trim()
+            val targetLower = targetRaw.lowercase(Locale.ROOT)
+            _uiState.update { cur ->
+                val updated = cur.lockedApps.filterNot {
+                    it.lowercase(Locale.ROOT) == targetLower ||
+                        it.lowercase(Locale.ROOT).contains(targetLower) ||
+                        targetLower.contains(it.lowercase(Locale.ROOT))
+                }
+                ZoyaAccessibilityService.lockedAppNames = updated.map { it.lowercase(Locale.ROOT) }.toSet()
+                cur.copy(lockedApps = updated)
+            }
+            persist()
+            return ActionExecutionResult(true, "Kar di hu Boss")
+        }
         if (action.startsWith("open_downloaded_app:")) {
             val appName = action.removePrefix("open_downloaded_app:").trim()
+            val lockedMatch = _uiState.value.lockedApps.firstOrNull {
+                it.equals(appName, ignoreCase = true) ||
+                    appName.lowercase(Locale.ROOT).contains(it.lowercase(Locale.ROOT)) ||
+                    it.lowercase(Locale.ROOT).contains(appName.lowercase(Locale.ROOT))
+            }
+            if (lockedMatch != null) {
+                return ActionExecutionResult(false, "Boss, $lockedMatch lock hai! Kholne ke liye bolo: $lockedMatch unlock kar do")
+            }
             _uiState.update { it.copy(pendingOpenDownloadedApp = null) }
             return hardware.appOpener(appName, activity)
+        }
+        if (action.startsWith("open_app:")) {
+            val appName = action.removePrefix("open_app:").trim()
+            val lockedMatch = _uiState.value.lockedApps.firstOrNull {
+                it.equals(appName, ignoreCase = true) ||
+                    appName.lowercase(Locale.ROOT).contains(it.lowercase(Locale.ROOT)) ||
+                    it.lowercase(Locale.ROOT).contains(appName.lowercase(Locale.ROOT))
+            }
+            if (lockedMatch != null) {
+                return ActionExecutionResult(false, "Boss, $lockedMatch lock hai! Kholne ke liye bolo: $lockedMatch unlock kar do")
+            }
+            return hardware.appOpener(appName, activity)
+        }
+        if (action.startsWith("play_music:") && isOfflineEffective(_uiState.value)) {
+            val query = action.removePrefix("play_music:").trim()
+            val localTracks = hardware.searchVidmateDownloads(query).ifEmpty { hardware.scanAllLocalAudioTracks(query) }
+            if (localTracks.isNotEmpty()) {
+                startMiniPlayerPlaylist(localTracks, 0)
+                return ActionExecutionResult(true, "Chala di hu Boss")
+            }
+            return hardware.playOfflineMusic(query, activity)
         }
         if (action == "stop_music") {
             closeMiniPlayer()
@@ -2614,11 +2853,11 @@ class ZoyaViewModel(application: Application) : AndroidViewModel(application) {
             return when {
                 cur.youtubeQueue.isNotEmpty() -> {
                     nextYouTubeQueueItem()
-                    ActionExecutionResult(true, "Ho gaya Boss, agla gaana chala diya")
+                    ActionExecutionResult(true, if (isOfflineEffective(cur)) "Chala di hu Boss" else "Ho gaya Boss, agla gaana chala diya")
                 }
                 cur.miniPlayerPlaylist.isNotEmpty() -> {
                     nextMiniPlayerTrack()
-                    ActionExecutionResult(true, "Ho gaya Boss, agla gaana chala diya")
+                    ActionExecutionResult(true, if (isOfflineEffective(cur)) "Chala di hu Boss" else "Ho gaya Boss, agla gaana chala diya")
                 }
                 else -> hardware.skipToNextMediaTrack()
             }
@@ -2916,6 +3155,8 @@ class ZoyaViewModel(application: Application) : AndroidViewModel(application) {
         autoCareContinueTestJob?.cancel()
         autoCareLastWarningTestJob?.cancel()
         ZoyaReminderReceiver.stopAlarmRingtone()
+        hardware.unregisterNetworkCallback(networkCallback)
+        networkCallback = null
         hardware.stopFindMyPhone()
         hardware.stopLocalMediaPlayer()
         hardware.release()

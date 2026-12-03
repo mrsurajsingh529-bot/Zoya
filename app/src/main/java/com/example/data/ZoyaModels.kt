@@ -289,5 +289,9 @@ data class ZoyaUiState(
     val sosLocationText: String = "",
     val sosMapUrl: String = "",
     val sosSmsSent: Boolean = false,
-    val sosWhatsappSent: Boolean = false
+    val sosWhatsappSent: Boolean = false,
+    val voiceUnderstoodFlash: Boolean = false,
+    val offlineModeDemo: Boolean = false,
+    val isDeviceOnline: Boolean = true,
+    val lockedApps: List<String> = emptyList()
 )

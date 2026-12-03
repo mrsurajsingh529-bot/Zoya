@@ -35,6 +35,10 @@ import android.media.AudioManager
 import android.media.AudioTrack
 import android.media.MediaPlayer
 import android.media.RingtoneManager
+import android.net.ConnectivityManager
+import android.net.Network
+import android.net.NetworkCapabilities
+import android.net.NetworkRequest
 import android.net.Uri
 import android.net.wifi.WifiManager
 import android.os.BatteryManager
@@ -115,6 +119,14 @@ class DeviceHardwareHelper(private val context: Context) {
     private var ttsReady = false
     private var speakingCallback: ((Boolean) -> Unit)? = null
     private var speechRecognizer: SpeechRecognizer? = null
+    private val speechHandler = Handler(Looper.getMainLooper())
+    private var speechSessionToken: Long = 0L
+    private val bufferedSpeechChunks = mutableListOf<String>()
+    private var currentLivePartial: String = ""
+    private var lastSpeechActivityMs: Long = 0L
+    private var silenceCommitRunnable: Runnable? = null
+    private var pendingVoiceResultCallback: ((String) -> Unit)? = null
+    private var pendingVoiceErrorCallback: ((String) -> Unit)? = null
     private var sirenJob: Job? = null
     private var findMyPhoneJob: Job? = null
     private var findPhoneMediaPlayer: MediaPlayer? = null
@@ -156,9 +168,10 @@ class DeviceHardwareHelper(private val context: Context) {
     }
 
     private val femaleVoiceHints = listOf(
-        "swara", "heera", "hia", "hic", "hie", "female", "lekha", "kalpana",
+        "swara", "heera", "neerja", "meera", "kajal", "isha", "priya", "ananya", "shruti",
+        "divya", "sonia", "hia", "hic", "hie", "female", "lekha", "kalpana",
         "veena", "aditi", "raveena", "tpf", "tpd", "sfg", "iob", "iom",
-        "samantha", "victoria", "zira", "aria", "jenny", "woman", "girl", "natural"
+        "samantha", "victoria", "zira", "aria", "jenny", "libby", "clara", "woman", "girl", "natural"
     )
 
     private val maleOrRoboticHints = listOf(
@@ -194,7 +207,7 @@ class DeviceHardwareHelper(private val context: Context) {
     }
 
     private fun sanitizeForSpeech(raw: String): String {
-        return raw
+        return enforceFemaleZoyaGrammar(raw)
             .replace(Regex("[*_`~#]"), "")
             .replace(Regex("https?://\\S+"), "")
             .replace(Regex("\\s+"), " ")
@@ -358,6 +371,33 @@ class DeviceHardwareHelper(private val context: Context) {
         speakingCallback?.invoke(false)
     }
 
+    private fun destroyActiveRecognizerOnly() {
+        runCatching {
+            speechRecognizer?.cancel()
+            speechRecognizer?.destroy()
+        }
+        speechRecognizer = null
+    }
+
+    private fun mergeChunk(parts: MutableList<String>, candidate: String) {
+        val trimmed = candidate.trim()
+        if (trimmed.isBlank()) return
+        val last = parts.lastOrNull()
+        when {
+            last == null -> parts.add(trimmed)
+            trimmed.equals(last, ignoreCase = true) -> Unit
+            trimmed.startsWith(last, ignoreCase = true) -> parts[parts.lastIndex] = trimmed
+            last.endsWith(trimmed, ignoreCase = true) -> Unit
+            else -> parts.add(trimmed)
+        }
+    }
+
+    private fun buildStitchedTranscript(extraPartial: String = ""): String {
+        val combined = bufferedSpeechChunks.toMutableList()
+        mergeChunk(combined, extraPartial)
+        return combined.joinToString(" ").replace(Regex("\\s+"), " ").trim()
+    }
+
     fun startListening(
         language: TalkLanguage,
         onPartial: (String) -> Unit,
@@ -369,60 +409,193 @@ class DeviceHardwareHelper(private val context: Context) {
             return
         }
         stopListening()
-        runCatching {
-            val recognizer = SpeechRecognizer.createSpeechRecognizer(context)
-            speechRecognizer = recognizer
-            recognizer.setRecognitionListener(object : RecognitionListener {
-                override fun onReadyForSpeech(params: Bundle?) {}
-                override fun onBeginningOfSpeech() {}
-                override fun onRmsChanged(rmsdB: Float) {}
-                override fun onBufferReceived(buffer: ByteArray?) {}
-                override fun onEndOfSpeech() {}
-                override fun onError(error: Int) {
-                    stopListening()
-                    val msg = when (error) {
-                        SpeechRecognizer.ERROR_NO_MATCH -> "Kuch sunai nahi diya, dobara bolein."
-                        SpeechRecognizer.ERROR_AUDIO -> "Microphone audio error."
-                        SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS -> "Microphone permission required."
-                        else -> "Voice capture stopped ($error)."
-                    }
-                    onError(msg)
-                }
 
-                override fun onResults(results: Bundle?) {
-                    stopListening()
-                    val spoken = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull().orEmpty()
-                    if (spoken.isNotBlank()) onResult(spoken) else onError("Kuch samajh nahi aaya.")
-                }
+        val sessionToken = ++speechSessionToken
+        bufferedSpeechChunks.clear()
+        currentLivePartial = ""
+        lastSpeechActivityMs = System.currentTimeMillis()
+        pendingVoiceResultCallback = onResult
+        pendingVoiceErrorCallback = onError
 
-                override fun onPartialResults(partialResults: Bundle?) {
-                    val partial = partialResults?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull().orEmpty()
-                    if (partial.isNotBlank()) onPartial(partial)
-                }
-
-                override fun onEvent(eventType: Int, params: Bundle?) {}
-            })
-
-            val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
-                putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
-                putExtra(RecognizerIntent.EXTRA_LANGUAGE, language.localeTag)
-                putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
-                putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 3)
-                putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 1400L)
+        fun commitUtteranceNow() {
+            if (sessionToken != speechSessionToken) return
+            silenceCommitRunnable?.let { speechHandler.removeCallbacks(it) }
+            silenceCommitRunnable = null
+            val stitched = buildStitchedTranscript(currentLivePartial)
+            bufferedSpeechChunks.clear()
+            currentLivePartial = ""
+            destroyActiveRecognizerOnly()
+            val resultCb = pendingVoiceResultCallback
+            val errorCb = pendingVoiceErrorCallback
+            pendingVoiceResultCallback = null
+            pendingVoiceErrorCallback = null
+            speechSessionToken++
+            if (stitched.isNotBlank()) {
+                resultCb?.invoke(stitched)
+            } else {
+                errorCb?.invoke("Kuch sunai nahi diya, dobara bolein.")
             }
-            recognizer.startListening(intent)
-        }.onFailure {
-            stopListening()
-            onError(it.message ?: "Unable to start voice capture.")
         }
+
+        fun scheduleSilenceCommit(delayMs: Long) {
+            if (sessionToken != speechSessionToken) return
+            silenceCommitRunnable?.let { speechHandler.removeCallbacks(it) }
+            val runnable = Runnable { commitUtteranceNow() }
+            silenceCommitRunnable = runnable
+            speechHandler.postDelayed(runnable, delayMs.coerceIn(250L, 2000L))
+        }
+
+        fun launchPass() {
+            if (sessionToken != speechSessionToken) return
+            destroyActiveRecognizerOnly()
+            var hasPartialInPass = false
+            runCatching {
+                val recognizer = SpeechRecognizer.createSpeechRecognizer(context)
+                speechRecognizer = recognizer
+                recognizer.setRecognitionListener(object : RecognitionListener {
+                    override fun onReadyForSpeech(params: Bundle?) {}
+
+                    override fun onBeginningOfSpeech() {
+                        if (sessionToken != speechSessionToken) return
+                        silenceCommitRunnable?.let { speechHandler.removeCallbacks(it) }
+                        silenceCommitRunnable = null
+                        lastSpeechActivityMs = System.currentTimeMillis()
+                    }
+
+                    override fun onRmsChanged(rmsdB: Float) {}
+                    override fun onBufferReceived(buffer: ByteArray?) {}
+
+                    override fun onEndOfSpeech() {
+                        if (sessionToken != speechSessionToken) return
+                        if (!hasPartialInPass) {
+                            lastSpeechActivityMs = System.currentTimeMillis()
+                        }
+                    }
+
+                    override fun onError(error: Int) {
+                        if (sessionToken != speechSessionToken) return
+                        destroyActiveRecognizerOnly()
+                        val hasBuffered = bufferedSpeechChunks.isNotEmpty() || currentLivePartial.isNotBlank()
+                        if (hasBuffered &&
+                            (error == SpeechRecognizer.ERROR_NO_MATCH || error == SpeechRecognizer.ERROR_SPEECH_TIMEOUT)
+                        ) {
+                            val silentElapsed = System.currentTimeMillis() - lastSpeechActivityMs
+                            if (silentElapsed >= 1900L) {
+                                commitUtteranceNow()
+                            } else {
+                                val remaining = (2000L - silentElapsed).coerceAtLeast(350L)
+                                scheduleSilenceCommit(remaining)
+                                if (remaining >= 550L) {
+                                    speechHandler.postDelayed({ launchPass() }, 120L)
+                                }
+                            }
+                            return
+                        }
+
+                        if (!hasBuffered) {
+                            val errCb = pendingVoiceErrorCallback
+                            stopListening()
+                            val msg = when (error) {
+                                SpeechRecognizer.ERROR_NO_MATCH -> "Kuch sunai nahi diya, dobara bolein."
+                                SpeechRecognizer.ERROR_AUDIO -> "Microphone audio error."
+                                SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS -> "Microphone permission required."
+                                else -> "Voice capture stopped ($error)."
+                            }
+                            errCb?.invoke(msg)
+                        } else {
+                            commitUtteranceNow()
+                        }
+                    }
+
+                    override fun onResults(results: Bundle?) {
+                        if (sessionToken != speechSessionToken) return
+                        destroyActiveRecognizerOnly()
+                        val spoken = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
+                            ?.firstOrNull()
+                            ?.trim()
+                            .orEmpty()
+                        if (spoken.isNotBlank()) {
+                            mergeChunk(bufferedSpeechChunks, spoken)
+                            currentLivePartial = ""
+                            val combined = buildStitchedTranscript()
+                            if (combined.isNotBlank()) {
+                                onPartial(combined)
+                            }
+                            val silentElapsed = System.currentTimeMillis() - lastSpeechActivityMs
+                            if (silentElapsed >= 1900L) {
+                                commitUtteranceNow()
+                            } else {
+                                val remaining = (2000L - silentElapsed).coerceAtLeast(650L)
+                                scheduleSilenceCommit(remaining)
+                                speechHandler.postDelayed({ launchPass() }, 100L)
+                            }
+                        } else if (bufferedSpeechChunks.isNotEmpty() || currentLivePartial.isNotBlank()) {
+                            val silentElapsed = System.currentTimeMillis() - lastSpeechActivityMs
+                            if (silentElapsed >= 1900L) {
+                                commitUtteranceNow()
+                            } else {
+                                scheduleSilenceCommit((2000L - silentElapsed).coerceAtLeast(450L))
+                                speechHandler.postDelayed({ launchPass() }, 100L)
+                            }
+                        } else {
+                            val errCb = pendingVoiceErrorCallback
+                            stopListening()
+                            errCb?.invoke("Kuch samajh nahi aaya.")
+                        }
+                    }
+
+                    override fun onPartialResults(partialResults: Bundle?) {
+                        if (sessionToken != speechSessionToken) return
+                        val partial = partialResults?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
+                            ?.firstOrNull()
+                            ?.trim()
+                            .orEmpty()
+                        if (partial.isNotBlank()) {
+                            hasPartialInPass = true
+                            if (!partial.equals(currentLivePartial, ignoreCase = true)) {
+                                currentLivePartial = partial
+                                lastSpeechActivityMs = System.currentTimeMillis()
+                            }
+                            val combined = buildStitchedTranscript(partial)
+                            if (combined.isNotBlank()) {
+                                onPartial(combined)
+                            }
+                            scheduleSilenceCommit(2000L)
+                        }
+                    }
+
+                    override fun onEvent(eventType: Int, params: Bundle?) {}
+                })
+
+                val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+                    putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+                    putExtra(RecognizerIntent.EXTRA_LANGUAGE, language.localeTag)
+                    putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
+                    putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 3)
+                    putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 2000L)
+                    putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 2000L)
+                    putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_MINIMUM_LENGTH_MILLIS, 2000L)
+                }
+                recognizer.startListening(intent)
+            }.onFailure {
+                val errCb = pendingVoiceErrorCallback
+                stopListening()
+                errCb?.invoke(it.message ?: "Unable to start voice capture.")
+            }
+        }
+
+        launchPass()
     }
 
     fun stopListening() {
-        runCatching {
-            speechRecognizer?.cancel()
-            speechRecognizer?.destroy()
-        }
-        speechRecognizer = null
+        speechSessionToken++
+        silenceCommitRunnable?.let { speechHandler.removeCallbacks(it) }
+        silenceCommitRunnable = null
+        bufferedSpeechChunks.clear()
+        currentLivePartial = ""
+        pendingVoiceResultCallback = null
+        pendingVoiceErrorCallback = null
+        destroyActiveRecognizerOnly()
     }
 
     fun setTorch(enabled: Boolean): Boolean {
@@ -494,7 +667,7 @@ class DeviceHardwareHelper(private val context: Context) {
         val launched = launchIntent(homeIntent, activity) ||
             (ZoyaAccessibilityService.instance?.goHome() == true)
         return if (launched) {
-            ActionExecutionResult(true, "Ho gaya Boss, Home Screen pe aa gaya")
+            ActionExecutionResult(true, "Ho gaya Boss, Home Screen pe aa gayi")
         } else {
             openSpecialPermissionSettings("accessibility")
             ActionExecutionResult(false, "Boss, Home Screen open karne ke liye Accessibility permission allow karein.")
@@ -794,7 +967,7 @@ class DeviceHardwareHelper(private val context: Context) {
         if (hasCallPerm) {
             val callIntent = Intent(Intent.ACTION_CALL, Uri.parse("tel:${Uri.encode(cleanDial)}"))
             if (launchIntent(callIntent, activity)) {
-                return ActionExecutionResult(true, "Laga raha hu Boss, $display ko call kar raha hu")
+                return ActionExecutionResult(true, "Ho gaya Boss, $display ko call laga di hu")
             }
         }
 
@@ -818,7 +991,7 @@ class DeviceHardwareHelper(private val context: Context) {
         if (hasCallPerm) {
             val callIntent = Intent(Intent.ACTION_CALL, Uri.parse("tel:${Uri.encode(cleanDial)}"))
             if (launchIntent(callIntent, activity)) {
-                return ActionExecutionResult(true, "Laga raha hu Boss, $cleanDial pe call kar raha hu")
+                return ActionExecutionResult(true, "Ho gaya Boss, $cleanDial pe call laga di hu")
             }
         }
         val dialIntent = Intent(Intent.ACTION_DIAL, Uri.parse("tel:${Uri.encode(cleanDial)}"))
@@ -1275,11 +1448,11 @@ class DeviceHardwareHelper(private val context: Context) {
                     launchIntent(deepIntent, activity) ||
                     launchIntent(ytInVidmate, activity)
                 ) {
-                    return ActionExecutionResult(true, "Online khol raha hu Boss, Vidmate me search kar diya hai")
+                    return ActionExecutionResult(true, "Online khol rahi hu Boss, Vidmate me search kar diya hai")
                 }
             }
             if (launchPackageOnly(listOf(pkg), activity)) {
-                return ActionExecutionResult(true, "Online khol raha hu Boss, Vidmate me search kar diya hai")
+                return ActionExecutionResult(true, "Online khol rahi hu Boss, Vidmate me search kar diya hai")
             }
         }
 
@@ -1290,7 +1463,7 @@ class DeviceHardwareHelper(private val context: Context) {
             "https://www.youtube.com"
         }
         launchIntent(Intent(Intent.ACTION_VIEW, Uri.parse(onlineUrl)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK), activity)
-        return ActionExecutionResult(true, "Online khol raha hu Boss, Vidmate me search kar diya hai")
+        return ActionExecutionResult(true, "Online khol rahi hu Boss, Vidmate me search kar diya hai")
     }
 
     fun openMusicPlayer(query: String = "", activity: Activity? = null): ActionExecutionResult {
@@ -1371,6 +1544,161 @@ class DeviceHardwareHelper(private val context: Context) {
         } else {
             ActionExecutionResult(false, "Boss, Alarm Clock open nahi ho paya.")
         }
+    }
+
+    fun isNetworkAvailable(): Boolean {
+        val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return true
+        return runCatching {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                val net = cm.activeNetwork ?: return false
+                val caps = cm.getNetworkCapabilities(net) ?: return false
+                caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) &&
+                    (caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) ||
+                        caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) ||
+                        caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET) ||
+                        caps.hasTransport(NetworkCapabilities.TRANSPORT_BLUETOOTH))
+            } else {
+                @Suppress("DEPRECATION")
+                cm.activeNetworkInfo?.isConnected == true
+            }
+        }.getOrDefault(false)
+    }
+
+    fun registerNetworkCallback(onChanged: (Boolean) -> Unit): ConnectivityManager.NetworkCallback? {
+        val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return null
+        val callback = object : ConnectivityManager.NetworkCallback() {
+            override fun onAvailable(network: Network) {
+                Handler(Looper.getMainLooper()).post { onChanged(isNetworkAvailable()) }
+            }
+
+            override fun onLost(network: Network) {
+                Handler(Looper.getMainLooper()).post { onChanged(isNetworkAvailable()) }
+            }
+
+            override fun onCapabilitiesChanged(network: Network, networkCapabilities: NetworkCapabilities) {
+                val online = networkCapabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+                Handler(Looper.getMainLooper()).post { onChanged(online) }
+            }
+        }
+        return runCatching {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+                cm.registerDefaultNetworkCallback(callback)
+            } else {
+                val req = NetworkRequest.Builder()
+                    .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+                    .build()
+                cm.registerNetworkCallback(req, callback)
+            }
+            callback
+        }.getOrNull()
+    }
+
+    fun unregisterNetworkCallback(callback: ConnectivityManager.NetworkCallback?) {
+        if (callback == null) return
+        val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return
+        runCatching { cm.unregisterNetworkCallback(callback) }
+    }
+
+    fun openNotificationsPanel(): ActionExecutionResult {
+        val svc = ZoyaAccessibilityService.instance
+        if (svc != null && svc.openNotifications()) {
+            return ActionExecutionResult(true, "Kar di hu Boss, Notification bar khol diya")
+        }
+        openSpecialPermissionSettings("accessibility")
+        return ActionExecutionResult(
+            true,
+            "Boss, Notification bar kholne ke liye Accessibility permission ON kar do"
+        )
+    }
+
+    fun setTimerClock(timeText: String, title: String, activity: Activity? = null): ActionExecutionResult {
+        val lower = timeText.lowercase(Locale.ROOT)
+        val secMatch = Regex("(\\d+)\\s*(?:sec|second|seconds|sekend)\\b").find(lower)
+        val minMatch = Regex("(\\d+)\\s*(?:min|minute|minutes|m)\\b").find(lower)
+        val hrMatch = Regex("(\\d+)\\s*(?:hr|hrs|hour|hours|ghanta|ghante)\\b").find(lower)
+        val totalSeconds = ((hrMatch?.groupValues?.getOrNull(1)?.toIntOrNull() ?: 0) * 3600) +
+            ((minMatch?.groupValues?.getOrNull(1)?.toIntOrNull() ?: 0) * 60) +
+            (secMatch?.groupValues?.getOrNull(1)?.toIntOrNull() ?: 0)
+        if (totalSeconds > 0) {
+            val intent = Intent(AlarmClock.ACTION_SET_TIMER).apply {
+                putExtra(AlarmClock.EXTRA_LENGTH, totalSeconds)
+                putExtra(AlarmClock.EXTRA_MESSAGE, title.ifBlank { "Zoya Timer" })
+                putExtra(AlarmClock.EXTRA_SKIP_UI, false)
+            }
+            if (launchIntent(intent, activity) || launchIntent(Intent(AlarmClock.ACTION_SHOW_TIMERS), activity)) {
+                return ActionExecutionResult(true, "Laga di hu Boss, Timer set kar diya")
+            }
+        }
+        return setAlarmClock(timeText, title.ifBlank { "Zoya Timer" }, activity)
+    }
+
+    fun scanAllLocalAudioTracks(query: String = ""): List<LocalMediaTrack> {
+        val cleanQuery = query.trim().lowercase(Locale.ROOT)
+        val tokens = cleanQuery.split(Regex("\\s+")).filter { it.length >= 2 }
+        val results = mutableListOf<LocalMediaTrack>()
+        runCatching {
+            val proj = arrayOf(
+                MediaStore.Audio.Media._ID,
+                MediaStore.Audio.Media.DISPLAY_NAME,
+                MediaStore.Audio.Media.TITLE
+            )
+            context.contentResolver.query(
+                MediaStore.Audio.Media.EXTERNAL_CONTENT_URI,
+                proj,
+                "${MediaStore.Audio.Media.IS_MUSIC} != 0",
+                null,
+                "${MediaStore.Audio.Media.DATE_ADDED} DESC"
+            )?.use { cursor ->
+                val idIdx = cursor.getColumnIndex(MediaStore.Audio.Media._ID)
+                val nameIdx = cursor.getColumnIndex(MediaStore.Audio.Media.DISPLAY_NAME)
+                val titleIdx = cursor.getColumnIndex(MediaStore.Audio.Media.TITLE)
+                while (cursor.moveToNext() && results.size < 30) {
+                    val id = if (idIdx >= 0) cursor.getLong(idIdx) else 0L
+                    val rawName = if (nameIdx >= 0) cursor.getString(nameIdx).orEmpty() else ""
+                    val rawTitle = if (titleIdx >= 0) cursor.getString(titleIdx).orEmpty() else ""
+                    val displayTitle = rawTitle.ifBlank { rawName.substringBeforeLast('.') }.ifBlank { "Offline Song" }
+                    val matches = tokens.isEmpty() || tokens.any {
+                        displayTitle.lowercase(Locale.ROOT).contains(it) || rawName.lowercase(Locale.ROOT).contains(it)
+                    }
+                    if (matches) {
+                        val contentUri = ContentUris.withAppendedId(MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, id).toString()
+                        results.add(LocalMediaTrack(id = "offline_a_$id", title = displayTitle, pathOrUri = contentUri, isVideo = false))
+                    }
+                }
+            }
+        }
+        return results
+    }
+
+    fun playOfflineMusic(query: String = "", activity: Activity? = null): ActionExecutionResult {
+        val clean = query.trim()
+        val downloaded = searchVidmateDownloads(clean)
+        val localTracks = if (downloaded.isNotEmpty()) downloaded else scanAllLocalAudioTracks(clean)
+        val first = localTracks.firstOrNull()
+        if (first != null && playLocalTrack(first)) {
+            return ActionExecutionResult(true, "Chala di hu Boss")
+        }
+        val selectorOk = runCatching {
+            val musicIntent = Intent.makeMainSelectorActivity(Intent.ACTION_MAIN, Intent.CATEGORY_APP_MUSIC)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            launchIntent(musicIntent, activity)
+        }.getOrDefault(false)
+        if (selectorOk) {
+            return ActionExecutionResult(true, "Chala di hu Boss")
+        }
+        val offlineMusicApps = listOf(
+            "com.sec.android.app.music",
+            "com.miui.player",
+            "com.coloros.music",
+            "com.oppo.music",
+            "com.vivo.music",
+            "com.spotify.music",
+            "com.google.android.apps.youtube.music"
+        )
+        if (launchPackageOnly(offlineMusicApps, activity)) {
+            return ActionExecutionResult(true, "Chala di hu Boss")
+        }
+        return ActionExecutionResult(false, "Boss, offline music player ya downloaded gaana phone me nahi mila")
     }
 
     fun isDeviceAdminActive(): Boolean {
@@ -1627,9 +1955,9 @@ class DeviceHardwareHelper(private val context: Context) {
         val intent = Intent(Settings.ACTION_LOCATION_SOURCE_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         runCatching { context.startActivity(intent) }
         val msg = if (targetOn) {
-            "Boss, Location ke liye setting khol raha hu, waha se ON karna padega"
+            "Boss, Location ke liye setting khol rahi hu, waha se ON karna padega"
         } else {
-            "Boss, Location ke liye setting khol raha hu, waha se OFF karna padega"
+            "Boss, Location ke liye setting khol rahi hu, waha se OFF karna padega"
         }
         return ActionExecutionResult(true, msg)
     }
@@ -2081,6 +2409,51 @@ class DeviceHardwareHelper(private val context: Context) {
         const val EXTRA_OPEN_PHONE_COOLER = "extra_open_phone_cooler"
         private const val FIND_PHONE_CHANNEL_ID = "zoya_find_phone_alarm_channel"
         private const val FIND_PHONE_NOTIFICATION_ID = 4901
+
+        private fun matchLeadCase(source: String, replacement: String): String {
+            val first = source.firstOrNull() ?: return replacement
+            return if (first.isUpperCase()) {
+                replacement.replaceFirstChar { it.uppercaseChar() }
+            } else {
+                replacement
+            }
+        }
+
+        fun enforceFemaleZoyaGrammar(raw: String): String {
+            if (raw.isBlank()) return raw
+            return raw
+                .replace(Regex("\\bcall\\s+kar\\s+raha\\s+h(?:u|oon)\\b", RegexOption.IGNORE_CASE)) { m -> matchLeadCase(m.value, "call laga di hu") }
+                .replace(Regex("\\blaga\\s+raha\\s+h(?:u|oon)\\b", RegexOption.IGNORE_CASE)) { m -> matchLeadCase(m.value, "laga di hu") }
+                .replace(Regex("\\bbhej\\s+raha\\s+h(?:u|oon)\\b", RegexOption.IGNORE_CASE)) { m -> matchLeadCase(m.value, "bhej di hu") }
+                .replace(Regex("\\bsun\\s+raha\\s+h(?:u|oon)\\b", RegexOption.IGNORE_CASE)) { m -> matchLeadCase(m.value, "sun rahi hu") }
+                .replace(Regex("\\bkar\\s+deta\\s+h(?:u|oon)\\b", RegexOption.IGNORE_CASE)) { m -> matchLeadCase(m.value, "kar deti hu") }
+                .replace(Regex("\\bkar\\s+raha\\s+h(?:u|oon)\\b", RegexOption.IGNORE_CASE)) { m -> matchLeadCase(m.value, "kar di hu") }
+                .replace(Regex("\\b([a-zA-Z]+)\\s+raha\\s+h(?:u|oon)\\b", RegexOption.IGNORE_CASE)) { m ->
+                    "${m.groupValues[1]} rahi hu"
+                }
+                .replace(Regex("\\b([a-zA-Z]+)\\s+deta\\s+h(?:u|oon)\\b", RegexOption.IGNORE_CASE)) { m ->
+                    "${m.groupValues[1]} deti hu"
+                }
+                .replace(Regex("\\bsamajh\\s+gaya\\b", RegexOption.IGNORE_CASE)) { m -> matchLeadCase(m.value, "samajh gayi") }
+                .replace(Regex("\\b(Home Screen pe aa)\\s+gaya\\b", RegexOption.IGNORE_CASE), "$1 gayi")
+                .replace(Regex("\\b(aa|chhup|bol|bhool)\\s+gaya\\s+h(?:u|oon)\\b", RegexOption.IGNORE_CASE)) { m ->
+                    "${m.groupValues[1]} gayi hu"
+                }
+                .replace(Regex("\\bsakta\\s+h(?:u|oon)\\b", RegexOption.IGNORE_CASE)) { m -> matchLeadCase(m.value, "sakti hu") }
+                .replace(Regex("\\bkarta\\s+h(?:u|oon)\\b", RegexOption.IGNORE_CASE)) { m -> matchLeadCase(m.value, "karti hu") }
+                .replace(Regex("\\b(kar|de|bhej|bata|laga)\\s+dunga\\b", RegexOption.IGNORE_CASE)) { m ->
+                    "${m.groupValues[1]} dungi"
+                }
+                .replace(
+                    Regex(
+                        "\\b(khinch\\s+pa|khinch\\s+l|khayal\\s+rakh|kar|bata|bhej|khol|sun|dekh|rakh|rah|aa)unga\\b",
+                        RegexOption.IGNORE_CASE
+                    )
+                ) { m ->
+                    "${m.groupValues[1]}ungi"
+                }
+                .replace(Regex("\\blunga\\b", RegexOption.IGNORE_CASE)) { m -> matchLeadCase(m.value, "lungi") }
+        }
     }
 
     fun checkAllPermissions(): Map<String, Boolean> {

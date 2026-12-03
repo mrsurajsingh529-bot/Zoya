@@ -41,12 +41,15 @@ import androidx.compose.material.icons.rounded.BatteryChargingFull
 import androidx.compose.material.icons.rounded.Bluetooth
 import androidx.compose.material.icons.rounded.Brush
 import androidx.compose.material.icons.rounded.CameraAlt
+import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.DarkMode
 import androidx.compose.material.icons.rounded.FlashlightOn
 import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.HealthAndSafety
 import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.Home
+import androidx.compose.material.icons.rounded.Lock
+import androidx.compose.material.icons.rounded.LockOpen
 import androidx.compose.material.icons.rounded.Menu
 import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.NotificationsActive
@@ -61,6 +64,7 @@ import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material.icons.rounded.VolumeUp
 import androidx.compose.material.icons.rounded.WbSunny
 import androidx.compose.material.icons.rounded.Wifi
+import androidx.compose.material.icons.rounded.WifiOff
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -111,10 +115,15 @@ fun ZoyaDrawerContent(
     onCloseDrawer: () -> Unit
 ) {
     val avatar = ZoyaCatalogs.getAvatar(state.selectedAvatarId)
+    val isDarkMode = state.hardwareState.darkMode
+    val drawerInk = if (isDarkMode) Color.White else Color(0xFF0F172A)
+    val drawerMuted = if (isDarkMode) Color.White.copy(alpha = 0.85f) else Color(0xFF1E293B)
+    val drawerSub = if (isDarkMode) Color.White.copy(alpha = 0.55f) else Color(0xFF475569)
+    val drawerDivider = if (isDarkMode) Color.White.copy(alpha = 0.08f) else Color(0xFF0F172A).copy(alpha = 0.12f)
 
     ModalDrawerSheet(
         drawerContainerColor = theme.bgMid,
-        drawerContentColor = Color.White,
+        drawerContentColor = drawerInk,
         modifier = Modifier.width(296.dp)
     ) {
         Column(
@@ -127,7 +136,7 @@ fun ZoyaDrawerContent(
                 .navigationBarsPadding()
                 .padding(horizontal = 16.dp, vertical = 14.dp)
         ) {
-            // Top Drawer Header (matches screenshot 006a3b7a)
+            // Top Drawer Header
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 modifier = Modifier.fillMaxWidth()
@@ -145,7 +154,7 @@ fun ZoyaDrawerContent(
                 Column(modifier = Modifier.weight(1f)) {
                     val charName = state.assistantName.ifBlank { "Zoya" }
                     val bossName = state.userName.ifBlank { "Suraj Boss" }
-                    Text("$charName AI", color = Color.White, fontSize = 18.sp, fontWeight = FontWeight.Bold)
+                    Text("$charName AI", color = drawerInk, fontSize = 18.sp, fontWeight = FontWeight.Bold)
                     Text("v4.7 • by $bossName", color = theme.accent.copy(alpha = 0.9f), fontSize = 11.sp)
                     Spacer(modifier = Modifier.height(6.dp))
                     AlwaysListeningTopSwitch(
@@ -157,7 +166,7 @@ fun ZoyaDrawerContent(
             }
 
             Spacer(modifier = Modifier.height(16.dp))
-            HorizontalDivider(color = Color.White.copy(alpha = 0.08f))
+            HorizontalDivider(color = drawerDivider)
             Spacer(modifier = Modifier.height(12.dp))
 
             val drawerItems = listOf(
@@ -216,7 +225,7 @@ fun ZoyaDrawerContent(
                             Spacer(modifier = Modifier.width(12.dp))
                             Text(
                                 text = label,
-                                color = if (selected) Color.White else Color.White.copy(alpha = 0.85f),
+                                color = if (selected) Color.White else drawerMuted,
                                 fontSize = 14.sp,
                                 fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
                                 maxLines = 1,
@@ -255,13 +264,13 @@ fun ZoyaDrawerContent(
                         Spacer(modifier = Modifier.width(12.dp))
                         Text(
                             text = "Hey Zoya (wake word)",
-                            color = Color.White.copy(alpha = 0.85f),
+                            color = drawerMuted,
                             fontSize = 14.sp,
                             modifier = Modifier.weight(1f)
                         )
                         Text(
                             text = if (state.wakeWordEnabled) "ON" else "OFF",
-                            color = if (state.wakeWordEnabled) Color(0xFF10B981) else Color.White.copy(alpha = 0.5f),
+                            color = if (state.wakeWordEnabled) Color(0xFF10B981) else drawerSub,
                             fontSize = 11.sp,
                             fontWeight = FontWeight.Bold
                         )
@@ -269,12 +278,13 @@ fun ZoyaDrawerContent(
                 }
             }
 
-            HorizontalDivider(color = Color.White.copy(alpha = 0.08f))
+            HorizontalDivider(color = drawerDivider)
             Spacer(modifier = Modifier.height(10.dp))
             Text(
-                text = "Crafted with love by Suraj Boss",
-                color = Color.White.copy(alpha = 0.45f),
-                fontSize = 11.sp
+                text = "Zoya - Banayi Suraj Ne",
+                color = drawerSub,
+                fontSize = 11.sp,
+                fontWeight = FontWeight.SemiBold
             )
         }
     }
@@ -284,39 +294,45 @@ fun ZoyaDrawerContent(
 private fun AlwaysListeningTopSwitch(
     enabled: Boolean,
     theme: ZoyaTheme,
+    compact: Boolean = false,
     onToggle: (Boolean) -> Unit
 ) {
     Surface(
-        color = if (enabled) Color(0xFF10B981).copy(alpha = 0.16f) else theme.surface.copy(alpha = 0.92f),
+        color = if (enabled) Color(0xFF065F46).copy(alpha = 0.92f) else theme.surface.copy(alpha = 0.94f),
         shape = RoundedCornerShape(20.dp),
         border = BorderStroke(
             1.dp,
-            if (enabled) Color(0xFF10B981).copy(alpha = 0.65f) else Color.White.copy(alpha = 0.16f)
+            if (enabled) Color(0xFF10B981).copy(alpha = 0.72f) else Color.White.copy(alpha = 0.16f)
         ),
         modifier = Modifier.clickable { onToggle(!enabled) }
     ) {
         Row(
             verticalAlignment = Alignment.CenterVertically,
-            modifier = Modifier.padding(start = 10.dp, end = 6.dp, top = 4.dp, bottom = 4.dp)
+            modifier = Modifier.padding(
+                start = if (compact) 8.dp else 10.dp,
+                end = if (compact) 4.dp else 6.dp,
+                top = 4.dp,
+                bottom = 4.dp
+            )
         ) {
             Box(
                 modifier = Modifier
                     .size(7.dp)
                     .clip(CircleShape)
-                    .background(if (enabled) Color(0xFF10B981) else Color.White.copy(alpha = 0.45f))
+                    .background(if (enabled) Color(0xFF34D399) else Color.White.copy(alpha = 0.45f))
             )
-            Spacer(modifier = Modifier.width(6.dp))
-            Column(modifier = Modifier.padding(end = 6.dp)) {
+            Spacer(modifier = Modifier.width(if (compact) 4.dp else 6.dp))
+            Column(modifier = Modifier.padding(end = if (compact) 4.dp else 6.dp)) {
                 Text(
-                    text = "ALWAYS LISTENING",
-                    color = Color.White.copy(alpha = 0.72f),
-                    fontSize = 8.sp,
+                    text = if (compact) "LISTENING" else "ALWAYS LISTENING",
+                    color = Color.White.copy(alpha = 0.78f),
+                    fontSize = 7.5.sp,
                     fontWeight = FontWeight.Bold
                 )
                 Text(
                     text = if (enabled) "ON" else "OFF",
-                    color = if (enabled) Color(0xFF34D399) else Color.White.copy(alpha = 0.7f),
-                    fontSize = 11.sp,
+                    color = if (enabled) Color(0xFF34D399) else Color.White.copy(alpha = 0.78f),
+                    fontSize = 10.5.sp,
                     fontWeight = FontWeight.Bold
                 )
             }
@@ -347,6 +363,9 @@ fun ZoyaHomeScreen(
     val activity = context as? Activity
     val avatar = ZoyaCatalogs.getAvatar(state.selectedAvatarId)
     val mood = ZoyaCatalogs.getMood(state.selectedMoodId)
+    val isDarkMode = state.hardwareState.darkMode
+    val homeInk = if (isDarkMode) Color.White else Color(0xFF0F172A)
+    val homeSubInk = if (isDarkMode) Color.White.copy(alpha = 0.62f) else Color(0xFF475569)
     var messageInput by remember { mutableStateOf("") }
 
     Column(
@@ -358,7 +377,7 @@ fun ZoyaHomeScreen(
             .padding(horizontal = 16.dp),
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
-        // Top Bar matching screenshot 530387b4
+        // Top Bar
         Row(
             verticalAlignment = Alignment.CenterVertically,
             modifier = Modifier
@@ -366,11 +385,11 @@ fun ZoyaHomeScreen(
                 .padding(top = 8.dp, bottom = 6.dp)
         ) {
             Surface(
-                color = theme.surface.copy(alpha = 0.85f),
+                color = theme.surface.copy(alpha = if (isDarkMode) 0.85f else 0.94f),
                 shape = CircleShape,
-                border = BorderStroke(1.dp, Color.White.copy(alpha = 0.12f)),
+                border = BorderStroke(1.dp, Color.White.copy(alpha = 0.14f)),
                 modifier = Modifier
-                    .size(42.dp)
+                    .size(40.dp)
                     .clickable(onClick = onOpenDrawer)
             ) {
                 Box(contentAlignment = Alignment.Center) {
@@ -388,30 +407,87 @@ fun ZoyaHomeScreen(
                         contentDescription = "Zoya AI Logo",
                         contentScale = ContentScale.Crop,
                         modifier = Modifier
-                            .size(28.dp)
+                            .size(26.dp)
                             .clip(CircleShape)
                             .border(1.5.dp, theme.accent, CircleShape)
                     )
-                    Spacer(modifier = Modifier.width(8.dp))
+                    Spacer(modifier = Modifier.width(6.dp))
                     Text(
                         text = "${state.assistantName.ifBlank { "Zoya" }} AI",
-                        color = Color.White,
-                        fontSize = 20.sp,
-                        fontWeight = FontWeight.Bold
+                        color = homeInk,
+                        fontSize = 18.sp,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
                 }
                 Text(
                     text = "Your voice, my world",
-                    color = Color.White.copy(alpha = 0.62f),
-                    fontSize = 11.sp
+                    color = homeSubInk,
+                    fontSize = 10.5.sp
                 )
             }
 
-            AlwaysListeningTopSwitch(
-                enabled = state.alwaysListeningEnabled,
-                theme = theme,
-                onToggle = { viewModel.toggleAlwaysListening(it) }
-            )
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                Surface(
+                    color = theme.surface.copy(alpha = if (isDarkMode) 0.85f else 0.94f),
+                    shape = CircleShape,
+                    border = BorderStroke(1.dp, Color.White.copy(alpha = 0.14f)),
+                    modifier = Modifier
+                        .size(40.dp)
+                        .clickable { viewModel.navigateTo(AppScreen.SETTINGS) }
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            imageVector = Icons.Rounded.Settings,
+                            contentDescription = "Settings",
+                            tint = Color.White,
+                            modifier = Modifier.size(20.dp)
+                        )
+                    }
+                }
+                AlwaysListeningTopSwitch(
+                    enabled = state.alwaysListeningEnabled,
+                    theme = theme,
+                    compact = true,
+                    onToggle = { viewModel.toggleAlwaysListening(it) }
+                )
+            }
+        }
+
+        // Top Readiness Banner
+        Surface(
+            color = if (isDarkMode) Color(0xFF064E3B).copy(alpha = 0.55f) else Color(0xFFD1FAE5),
+            shape = CircleShape,
+            border = BorderStroke(
+                1.dp,
+                if (isDarkMode) Color(0xFF10B981).copy(alpha = 0.45f) else Color(0xFF10B981).copy(alpha = 0.55f)
+            ),
+            modifier = Modifier.padding(top = 2.dp, bottom = 4.dp)
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.CheckCircle,
+                    contentDescription = null,
+                    tint = if (isDarkMode) Color(0xFF34D399) else Color(0xFF059669),
+                    modifier = Modifier.size(14.dp)
+                )
+                Spacer(modifier = Modifier.width(6.dp))
+                Text(
+                    text = "Zoya Ready Hai Boss - Sab Check Ho Gaya",
+                    color = if (isDarkMode) Color(0xFFA7F3D0) else Color(0xFF065F46),
+                    fontSize = 11.5.sp,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
         }
 
         Spacer(modifier = Modifier.weight(0.55f))
@@ -466,6 +542,118 @@ fun ZoyaHomeScreen(
         }
 
         Spacer(modifier = Modifier.weight(0.45f))
+
+        // Offline FULL Mode Card + App Lock Chips on Home Screen
+        val isOfflineEffective = !state.isDeviceOnline || state.offlineModeDemo
+        Surface(
+            color = if (isOfflineEffective) Color(0xFF3E2212).copy(alpha = 0.88f) else theme.surface.copy(alpha = 0.72f),
+            shape = RoundedCornerShape(18.dp),
+            border = BorderStroke(
+                1.dp,
+                if (isOfflineEffective) Color(0xFFFFB74D).copy(alpha = 0.7f) else theme.surfaceBorder.copy(alpha = 0.5f)
+            ),
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(bottom = 8.dp)
+        ) {
+            Column(modifier = Modifier.padding(horizontal = 14.dp, vertical = 9.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Box(
+                        contentAlignment = Alignment.Center,
+                        modifier = Modifier
+                            .size(34.dp)
+                            .clip(CircleShape)
+                            .background(
+                                if (isOfflineEffective) Color(0xFFFFB74D).copy(alpha = 0.22f)
+                                else Color.White.copy(alpha = 0.08f)
+                            )
+                    ) {
+                        Icon(
+                            imageVector = if (isOfflineEffective) Icons.Rounded.WifiOff else Icons.Rounded.Wifi,
+                            contentDescription = "Offline FULL Mode",
+                            tint = if (isOfflineEffective) Color(0xFFFFB74D) else Color(0xFF4ADE80),
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
+                    Spacer(modifier = Modifier.width(10.dp))
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = if (isOfflineEffective) "Offline FULL Mode Active" else "Offline FULL Mode Ready",
+                            color = Color.White,
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Text(
+                            text = if (isOfflineEffective) {
+                                "Net nahi hai Boss, phir bhi sab kar dungi"
+                            } else {
+                                "Net bina bhi Apps, Music, Call, Alarm & App Lock ON"
+                            },
+                            color = Color.White.copy(alpha = 0.72f),
+                            fontSize = 11.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    Switch(
+                        checked = isOfflineEffective,
+                        onCheckedChange = { viewModel.setOfflineModeDemo(it) },
+                        colors = SwitchDefaults.colors(
+                            checkedThumbColor = Color.White,
+                            checkedTrackColor = Color(0xFFFF9800),
+                            uncheckedThumbColor = Color.White.copy(alpha = 0.75f),
+                            uncheckedTrackColor = Color.White.copy(alpha = 0.2f),
+                            uncheckedBorderColor = Color.Transparent
+                        ),
+                        modifier = Modifier.height(28.dp)
+                    )
+                }
+                if (state.lockedApps.isNotEmpty()) {
+                    Spacer(modifier = Modifier.height(7.dp))
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState())
+                    ) {
+                        state.lockedApps.forEach { lockedApp ->
+                            Surface(
+                                color = Color(0xFFEF4444).copy(alpha = 0.2f),
+                                shape = RoundedCornerShape(10.dp),
+                                border = BorderStroke(1.dp, Color(0xFFEF4444).copy(alpha = 0.45f)),
+                                modifier = Modifier.clickable { viewModel.unlockAppFromCard(lockedApp) }
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Lock,
+                                        contentDescription = null,
+                                        tint = Color(0xFFFCA5A5),
+                                        modifier = Modifier.size(12.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(4.dp))
+                                    Text(
+                                        text = "$lockedApp Locked",
+                                        color = Color(0xFFFECACA),
+                                        fontSize = 10.sp,
+                                        fontWeight = FontWeight.SemiBold
+                                    )
+                                    Spacer(modifier = Modifier.width(4.dp))
+                                    Icon(
+                                        imageVector = Icons.Rounded.LockOpen,
+                                        contentDescription = "Unlock",
+                                        tint = Color(0xFF86EFAC),
+                                        modifier = Modifier.size(12.dp)
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
 
         // Auto Care ON/OFF Quick Card on Home Screen
         Surface(
@@ -635,11 +823,24 @@ fun ZoyaHomeScreen(
                 Spacer(modifier = Modifier.width(8.dp))
                 Text(
                     text = when {
+                        state.voiceUnderstoodFlash -> "Ho gaya Boss, samajh gayi, ab kar deti hu"
                         state.isThinking -> "Zoya soch rahi hai..."
                         state.isSpeaking -> "Zoya bol rahi hai..."
-                        state.conversationModeActive -> "Conversation ON (${state.conversationSecondsLeft}s) • Listening..."
-                        state.alwaysListeningEnabled -> if (state.lastLiveTranscript.isNotBlank() && state.lastLiveTranscript != "Listening...") state.lastLiveTranscript else "Listening... (Hands-Free)"
-                        state.isListening -> state.lastLiveTranscript.ifBlank { "Listening..." }
+                        state.conversationModeActive -> if (
+                            state.lastLiveTranscript.isNotBlank() &&
+                            state.lastLiveTranscript != "Sun rahi hu Boss... bolte raho" &&
+                            state.lastLiveTranscript != "Listening..."
+                        ) "Sun rahi hu Boss... bolte raho • ${state.lastLiveTranscript}" else "Sun rahi hu Boss... bolte raho (${state.conversationSecondsLeft}s)"
+                        state.alwaysListeningEnabled -> if (
+                            state.lastLiveTranscript.isNotBlank() &&
+                            state.lastLiveTranscript != "Sun rahi hu Boss... bolte raho" &&
+                            state.lastLiveTranscript != "Listening..."
+                        ) "Sun rahi hu Boss... bolte raho • ${state.lastLiveTranscript}" else "Sun rahi hu Boss... bolte raho"
+                        state.isListening -> if (
+                            state.lastLiveTranscript.isNotBlank() &&
+                            state.lastLiveTranscript != "Sun rahi hu Boss... bolte raho" &&
+                            state.lastLiveTranscript != "Listening..."
+                        ) "Sun rahi hu Boss... bolte raho • ${state.lastLiveTranscript}" else "Sun rahi hu Boss... bolte raho"
                         else -> "\"Hey ${state.assistantName.ifBlank { "Zoya" }}\" bolo..."
                     },
                     color = Color.White.copy(alpha = 0.85f),
@@ -784,18 +985,20 @@ fun ZoyaHomeScreen(
         Spacer(modifier = Modifier.height(6.dp))
         Text(
             text = when {
-                state.conversationModeActive -> "Listening... (Conversation ${state.conversationSecondsLeft}s)"
-                state.alwaysListeningEnabled -> "Listening..."
-                state.isListening -> "Listening..."
+                state.voiceUnderstoodFlash -> "Ho gaya Boss, samajh gayi, ab kar deti hu"
+                state.conversationModeActive -> "Sun rahi hu Boss... bolte raho (${state.conversationSecondsLeft}s)"
+                state.alwaysListeningEnabled || state.isListening -> "Sun rahi hu Boss... bolte raho"
                 else -> "Always Listening OFF"
             },
-            color = if (state.alwaysListeningEnabled || state.isListening) Color(0xFF34D399) else Color.White.copy(alpha = 0.72f),
+            color = if (state.alwaysListeningEnabled || state.isListening) {
+                if (isDarkMode) Color(0xFF34D399) else Color(0xFF047857)
+            } else homeSubInk,
             fontSize = 12.sp,
             fontWeight = FontWeight.SemiBold
         )
         Text(
             text = if (state.alwaysListeningEnabled) "Hands-Free • No tap needed" else "Switch ON above for hands-free",
-            color = Color.White.copy(alpha = 0.48f),
+            color = homeSubInk,
             fontSize = 10.sp,
             modifier = Modifier.padding(bottom = 8.dp)
         )
@@ -980,9 +1183,9 @@ fun DeviceControlsScreen(
                     viewModel.toggleTorch()
                     viewModel.updateBrightness(1.0f, activity)
                 },
-                "Ali ko WhatsApp karo, main das minute mein aa raha hoon" to {
-                    viewModel.hardware.openWhatsAppMessage("Main das minute mein aa raha hoon")
-                    viewModel.speakText("Message bhej diya jaan.")
+                "Ali ko WhatsApp karo, main das minute mein aa rahi hoon" to {
+                    viewModel.hardware.openWhatsAppMessage("Main das minute mein aa rahi hoon")
+                    viewModel.speakText("Kar di hu Boss, message bhej di hu")
                 },
                 "Ab phone lock kar do" to { viewModel.lockPhoneOverlay() }
             )

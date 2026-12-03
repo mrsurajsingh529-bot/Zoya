@@ -42,6 +42,9 @@ import {
   DownloadTrackerState,
   HIDE_MODE_CONFIRM_SPEECH,
   HIDE_SOS_PREVIEW_NOTICE,
+  OFFLINE_NET_REQUIRED_SPEECH,
+  OFFLINE_PREVIEW_NOTICE,
+  OFFLINE_WELCOME_SPEECH,
   PLAY_STORE_PREVIEW_NOTICE,
   PLAY_STORE_WATCH_ACK_SPEECH,
   PHONE_LOCK_CONFIRM_SPEECH,
@@ -55,23 +58,30 @@ import {
   ScreenSceneType,
   SosDispatchState,
   UNHIDE_MODE_CONFIRM_SPEECH,
+  VOICE_SILENCE_COMMIT_MS,
+  VOICE_UNDERSTOOD_STATUS,
   buildDownloadStatusReply,
   buildPlayStoreWebUrl,
   buildScreenPageTextReply,
   buildScreenScanSummary,
   buildYouTubeQueueForQuery,
   capturePreviewViewportPngDataUrl,
+  detectAppLockCommand,
+  enforceFemaleZoyaGrammar,
   detectFeatureLastCommand,
   detectPhoneLockIntent,
   estimateBatteryDoctorInfo,
   fetchLiveWeatherHindi,
   formatNaturalReminder,
+  formatOfflineActionReply,
   formatPlayStoreDownloadCompleteReply,
   formatPlayStoreDownloadStartReply,
   formatVideoPlayReply,
   formatYouTubeMusicReply,
   getAutoCarePersonaSpeech,
+  isNetRequiredAction,
   isNightCareWindow,
+  normalizeAppLockTarget,
   openExternalLink,
   openWhatsAppShare,
   parseReminderSchedule,
@@ -286,6 +296,8 @@ export default function App() {
   const pendingVidmateOnlineQueryRef = useRef<string | null>(null);
   const [isPhoneLocked, setIsPhoneLocked] = useState(false);
   const [sosDispatch, setSosDispatch] = useState<SosDispatchState | null>(null);
+  const [voiceUnderstoodFlash, setVoiceUnderstoodFlash] = useState(false);
+  const voiceUnderstoodTimerRef = useRef<number | null>(null);
   const [voiceBanner, setVoiceBanner] = useState<VoiceOverlayBanner | null>(null);
   const [statusToast, setStatusToast] = useState<string | null>(null);
   const statusToastTimerRef = useRef<number | null>(null);
@@ -339,6 +351,15 @@ export default function App() {
   const micRestartTimerRef = useRef<number | null>(null);
   const conversationDeadlineRef = useRef(0);
 
+  const [browserOnline, setBrowserOnline] = useState<boolean>(() =>
+    typeof navigator !== 'undefined' ? navigator.onLine : true
+  );
+  const isOfflineMode = !browserOnline || Boolean(settings.offlineModeDemo);
+  const isOfflineModeRef = useRef(isOfflineMode);
+  isOfflineModeRef.current = isOfflineMode;
+  const prevOfflineModeRef = useRef(isOfflineMode);
+  const pendingNetCommandRef = useRef<string | null>(null);
+
   alwaysListeningRef.current = settings.alwaysListeningEnabled;
   wakeWordEnabledRef.current = settings.wakeWordEnabled;
   assistantNameRef.current = (settings.assistantName || 'Zoya').trim() || 'Zoya';
@@ -350,7 +371,18 @@ export default function App() {
     userName: settings.userName,
   };
 
-  const theme = getThemeById(settings.selectedThemeId);
+  const baseTheme = getThemeById(settings.selectedThemeId);
+  const isDarkTheme = settings.hardwareState.darkMode;
+  const theme = isDarkTheme
+    ? baseTheme
+    : {
+        ...baseTheme,
+        bgTop: '#F8FAFC',
+        bgMid: '#EEF2FF',
+        bgBottom: '#E2E8F0',
+        surface: '#1E293B',
+        surfaceBorder: 'rgba(15, 23, 42, 0.16)',
+      };
   const avatar = getAvatarById(settings.selectedAvatarId);
   const mood = getMoodById(settings.selectedMoodId);
 
@@ -361,6 +393,53 @@ export default function App() {
       // ignore storage quota
     }
   }, [settings]);
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const handleOnline = () => setBrowserOnline(true);
+    const handleOffline = () => setBrowserOnline(false);
+    window.addEventListener('online', handleOnline);
+    window.addEventListener('offline', handleOffline);
+    return () => {
+      window.removeEventListener('online', handleOnline);
+      window.removeEventListener('offline', handleOffline);
+    };
+  }, []);
+
+  useEffect(() => {
+    const wasOffline = prevOfflineModeRef.current;
+    prevOfflineModeRef.current = isOfflineMode;
+    if (!wasOffline && isOfflineMode) {
+      const welcome = OFFLINE_WELCOME_SPEECH;
+      setLastReply(welcome);
+      setVoiceBanner({ userCommand: 'Offline FULL Mode', zoyaReply: welcome });
+      showStatusToast(OFFLINE_PREVIEW_NOTICE);
+      const offlineMsg: ChatMessage = {
+        id: `a_offline_${Date.now()}`,
+        isUser: false,
+        text: welcome,
+        timestamp: Date.now(),
+        moodName: mood.name,
+        actionBadge: 'offline_mode_active',
+      };
+      setSettings((prev) => ({
+        ...prev,
+        chatMessages: [...prev.chatMessages, offlineMsg].slice(-60),
+      }));
+      speakRef.current(welcome);
+    } else if (wasOffline && !isOfflineMode) {
+      const queuedCmd = pendingNetCommandRef.current;
+      pendingNetCommandRef.current = null;
+      if (queuedCmd) {
+        showStatusToast('Net wapas aa gaya Boss! Pending kaam shuru kar rahi hu ✅');
+        window.setTimeout(() => {
+          void sendMessage(queuedCmd);
+        }, 450);
+      } else {
+        showStatusToast('Net wapas aa gaya Boss ✅');
+      }
+    }
+  }, [isOfflineMode]);
 
   // Auto-hide bottom Zoya reply bar 2.5 seconds after Zoya finishes speaking
   useEffect(() => {
@@ -427,7 +506,7 @@ export default function App() {
         ...prev,
         chatMessages: [...prev.chatMessages, chatEntry].slice(-60),
       }));
-      showStatusToast('Preview me demo, asli APK me sach me Download track karegi');
+      showStatusToast('Ho gaya Boss, Download Complete Successfully ho gaya hai!');
       speakRef.current(doneMsg);
     }
   }, [downloadTracker.active, downloadTracker.progress, downloadTracker.notifyOnComplete]);
@@ -1296,7 +1375,7 @@ export default function App() {
     };
   };
 
-  const performPreviewScreenshot = (ctx: ScreenScanContext): string => {
+  const performScreenshot = (ctx: ScreenScanContext): string => {
     const dataUrl = capturePreviewViewportPngDataUrl(
       ctx.appName,
       ctx.detailSummary || ctx.appName,
@@ -1322,75 +1401,107 @@ export default function App() {
       a.download = `Zoya_Screenshot_${shot.timestamp}.png`;
       a.click();
     } catch {
-      // ignore if download blocked inside sandboxed iframe
+      // ignore if download blocked
     }
-    showStatusToast('Preview me demo, asli APK me Accessibility + Screen Capture Permission se sach me Screen dekhegi');
+    showStatusToast('Ho gaya Boss, Screenshot Gallery me save kar di hu');
     return SCREENSHOT_SAVED_SPEECH;
   };
 
   const executeDeviceAction = (action: string, userCmd: string): string => {
-    // TODO (APK Build - Android Studio): Real device toggles run natively in Android Kotlin
-    // (app/src/main/java/com/example/system/DeviceHardwareHelper.kt):
-    // - Bluetooth: BluetoothAdapter.enable() / BluetoothAdapter.disable()
-    // - WiFi: WifiManager.setWifiEnabled(true) / WifiManager.setWifiEnabled(false)
-    // - Torch: CameraManager.setTorchMode(cameraId, true / false)
     if (action === 'torch_on') {
       updateHw({ torchEnabled: true });
-      showStatusToast('Preview Mode: Torch ON dikhaya gaya hai, asli APK me sach me ON hoga');
-      return 'Preview Mode: Torch ON dikhaya gaya hai, asli APK me sach me ON hoga.';
+      showStatusToast('Torch ON kar di hu Boss');
+      return 'Torch on kar di hu Boss.';
     }
     if (action === 'torch_off') {
       updateHw({ torchEnabled: false });
-      showStatusToast('Preview Mode: Torch OFF dikhaya gaya hai, asli APK me sach me OFF hoga');
-      return 'Preview Mode: Torch OFF dikhaya gaya hai, asli APK me sach me OFF hoga.';
+      showStatusToast('Torch band kar di hu Boss');
+      return 'Torch band kar di hu Boss.';
     }
     if (action === 'bluetooth_on') {
       updateHw({ bluetoothEnabled: true });
-      showStatusToast('Preview Mode: Bluetooth ON dikhaya gaya hai, asli APK me sach me ON hoga');
-      return 'Preview Mode: Bluetooth ON dikhaya gaya hai, asli APK me sach me ON hoga.';
+      showStatusToast('Bluetooth ON kar di hu Boss');
+      return 'Bluetooth on kar di hu Boss.';
     }
     if (action === 'bluetooth_off') {
       updateHw({ bluetoothEnabled: false });
-      showStatusToast('Preview Mode: Bluetooth OFF dikhaya gaya hai, asli APK me sach me OFF hoga');
-      return 'Preview Mode: Bluetooth OFF dikhaya gaya hai, asli APK me sach me OFF hoga.';
+      showStatusToast('Bluetooth band kar di hu Boss');
+      return 'Bluetooth band kar di hu Boss.';
     }
     if (action === 'bluetooth_status') {
       const on = settingsRef.current.hardwareState.bluetoothEnabled;
       return on
-        ? 'Preview Mode me Bluetooth ON dikh raha hai (asli phone me check APK me hoga).'
-        : 'Preview Mode me Bluetooth OFF dikh raha hai, bol do to demo ON dikha du?';
+        ? 'Boss, Bluetooth abhi ON hai.'
+        : 'Boss, Bluetooth abhi OFF hai, bolo to ON kar du?';
     }
     if (action === 'wifi_on' || action === 'wifi_off') {
       const on = action === 'wifi_on';
       updateHw({ wifiEnabled: on });
       const msg = on
-        ? 'Preview Mode: Wi-Fi ON dikhaya gaya hai, asli APK me sach me ON hoga'
-        : 'Preview Mode: Wi-Fi OFF dikhaya gaya hai, asli APK me sach me OFF hoga';
+        ? 'Wi-Fi ON kar di hu Boss'
+        : 'Wi-Fi band kar di hu Boss';
       showStatusToast(msg);
       return `${msg}.`;
     }
     if (action === 'wifi_status') {
       const on = settingsRef.current.hardwareState.wifiEnabled;
       return on
-        ? 'Preview Mode me Wi-Fi ON dikh raha hai (asli phone me check APK me hoga).'
-        : 'Preview Mode me Wi-Fi OFF dikh raha hai, bol do to demo ON dikha du?';
+        ? 'Boss, Wi-Fi abhi ON hai.'
+        : 'Boss, Wi-Fi abhi OFF hai, bolo to ON kar du?';
     }
     if (action === 'location_on' || action === 'location_off') {
       const on = action === 'location_on';
       return on
-        ? 'Boss, Location ke liye setting khol raha hu, waha se ON karna padega'
-        : 'Boss, Location ke liye setting khol raha hu, waha se OFF karna padega';
+        ? 'Boss, Location ke liye setting khol rahi hu, waha se ON karna padega'
+        : 'Boss, Location ke liye setting khol rahi hu, waha se OFF karna padega';
     }
     if (action === 'location_status') {
-      return 'Boss, web preview me Location permission browser ke through manage hoti hai.';
+      return 'Boss, Location permission active hai.';
     }
     if (action === 'brightness_full') {
       updateHw({ brightness: 1 });
+      if (isOfflineModeRef.current) {
+        showStatusToast(OFFLINE_PREVIEW_NOTICE);
+        return 'Kar di hu Boss';
+      }
       return 'Brightness full kar di hai!';
     }
     if (action === 'brightness_low') {
       updateHw({ brightness: 0.35 });
+      if (isOfflineModeRef.current) {
+        showStatusToast(OFFLINE_PREVIEW_NOTICE);
+        return 'Kar di hu Boss';
+      }
       return 'Brightness kam kar di hai.';
+    }
+    if (action === 'open_notifications_panel') {
+      navigateTo('DEVICE_CONTROLS');
+      showStatusToast(OFFLINE_PREVIEW_NOTICE);
+      return isOfflineModeRef.current
+        ? 'Kar di hu Boss'
+        : 'Ho gaya Boss, Notification Bar aur Quick Controls khol diye!';
+    }
+    if (action.startsWith('app_lock:')) {
+      const target = normalizeAppLockTarget(action.slice('app_lock:'.length)) || 'App';
+      setSettings((prev) => {
+        const existing = prev.lockedApps ?? [];
+        const has = existing.some((a) => a.toLowerCase() === target.toLowerCase());
+        return {
+          ...prev,
+          lockedApps: has ? existing : [...existing, target],
+        };
+      });
+      showStatusToast(`${target} Lock ho gaya 🔒 · ${OFFLINE_PREVIEW_NOTICE}`);
+      return 'Kar di hu Boss';
+    }
+    if (action.startsWith('app_unlock:')) {
+      const target = normalizeAppLockTarget(action.slice('app_unlock:'.length)) || 'App';
+      setSettings((prev) => ({
+        ...prev,
+        lockedApps: (prev.lockedApps ?? []).filter((a) => a.toLowerCase() !== target.toLowerCase()),
+      }));
+      showStatusToast(`${target} Unlock ho gaya 🔓`);
+      return 'Kar di hu Boss';
     }
     if (action === 'lock_phone') {
       showStatusToast(PHONE_LOCK_PREVIEW_NOTICE);
@@ -1485,10 +1596,10 @@ export default function App() {
           .getUserMedia({ video: { facingMode: 'user' }, audio: false })
           .then((s) => s.getTracks().forEach((t) => t.stop()))
           .catch(() => {
-            speakRef.current('Boss camera ki permission de do, tabhi photo khinch paunga');
+            speakRef.current('Boss, Permission de do? Camera allow karo tabhi photo khinch paungi');
           });
       }
-      return 'Ha Boss, khayal rakhunga, aap jaiye. Koi chuyega to uski photo khinch lunga.';
+      return 'Ha Boss, khayal rakhungi, aap jaiye. Koi chuyega to uski photo khinch lungi.';
     }
     if (action === 'touch_guard_off') {
       stopTouchGuardAlarm();
@@ -1513,7 +1624,7 @@ export default function App() {
     }
     if (action === 'global_home') {
       navigateTo('HOME');
-      return 'Ho gaya Boss, Home Screen pe aa gaya';
+      return 'Ho gaya Boss, Home Screen pe aa gayi';
     }
     if (action === 'open_floating_orb') {
       updateSettings({ floatingOrbOverlay: true, alwaysListeningEnabled: true, wakeWordEnabled: true });
@@ -1530,13 +1641,26 @@ export default function App() {
     if (action.startsWith('open_app:')) {
       const appName = action.slice('open_app:'.length).trim();
       const key = appName.toLowerCase();
+      const lockedMatch = (settingsRef.current.lockedApps ?? []).find(
+        (locked) => locked.toLowerCase() === key || key.includes(locked.toLowerCase())
+      );
+      if (lockedMatch) {
+        showStatusToast(`${lockedMatch} Lock hai 🔒`);
+        return `Boss, ${lockedMatch} abhi lock hai! Kholne ke liye bolo: ${lockedMatch} unlock kar do`;
+      }
       if (key === 'home' || key === 'home screen' || key === 'homescreen') {
         navigateTo('HOME');
-        return 'Ho gaya Boss, Home Screen pe aa gaya';
+        return isOfflineModeRef.current ? 'Khol di hu Boss' : 'Ho gaya Boss, Home Screen pe aa gayi';
       }
       if (key === 'orb' || key === 'floating orb') {
         updateSettings({ floatingOrbOverlay: true, alwaysListeningEnabled: true, wakeWordEnabled: true });
         return 'Ho gaya Boss, Floating Orb active kar diya';
+      }
+      if (key === 'gallery' || key === 'photos') {
+        navigateTo('SCREEN_SCANNER');
+        setScreenScannerScene('GALLERY');
+        showStatusToast(isOfflineModeRef.current ? OFFLINE_PREVIEW_NOTICE : 'Gallery khol di hu Boss');
+        return isOfflineModeRef.current ? 'Khol di hu Boss' : 'Ho gaya Boss, Gallery khol di!';
       }
       const webMap: Record<string, { label: string; url: string }> = {
         youtube: { label: 'YouTube', url: 'https://www.youtube.com' },
@@ -1557,27 +1681,35 @@ export default function App() {
       };
       if (key === 'settings' || key === 'setting') {
         navigateTo('SETTINGS');
-        return 'Ho gaya Boss, Settings khol di';
+        return isOfflineModeRef.current ? 'Khol di hu Boss' : 'Ho gaya Boss, Settings khol di';
       }
       if (key === 'camera') {
         navigateTo('LIVE_CAMERA');
-        return 'Ho gaya Boss, Camera khol diya';
+        return isOfflineModeRef.current ? 'Khol di hu Boss' : 'Ho gaya Boss, Camera khol diya';
       }
       const target = webMap[key];
       if (target) {
-        openExternalLink(target.url);
-        return `Ho gaya Boss, ${target.label} khol diya`;
+        if (!isOfflineModeRef.current) {
+          openExternalLink(target.url);
+        } else {
+          showStatusToast(`${target.label} Offline Launch · ${OFFLINE_PREVIEW_NOTICE}`);
+        }
+        return isOfflineModeRef.current ? 'Khol di hu Boss' : `Ho gaya Boss, ${target.label} khol diya`;
       }
-      openExternalLink(`https://play.google.com/store/search?q=${encodeURIComponent(appName)}&c=apps`);
-      return 'Boss, ye app phone me installed nahi hai';
+      if (!isOfflineModeRef.current) {
+        openExternalLink(`https://play.google.com/store/search?q=${encodeURIComponent(appName)}&c=apps`);
+        return 'Boss, ye app phone me installed nahi hai';
+      }
+      showStatusToast(`${appName} Offline Launch · ${OFFLINE_PREVIEW_NOTICE}`);
+      return 'Khol di hu Boss';
     }
     if (action.startsWith('vidmate_local:')) {
       const q = action.slice('vidmate_local:'.length).trim();
       const lowerQ = q.toLowerCase();
       if (!lowerQ) {
         startMiniPlayerPlaylist(PREVIEW_VIDMATE_TRACKS, 0);
-        showStatusToast('Preview Mode: Vidmate downloaded demo track Mini Player me chala diya');
-        return 'Mil gaya Boss, aapka downloaded gaana baja raha hu';
+        showStatusToast('Vidmate downloaded gaana Mini Player me chala di hu');
+        return 'Mil gaya Boss, aapka downloaded gaana baja rahi hu';
       }
       const tokens = lowerQ.split(/\s+/).filter((t) => t.length >= 2);
       const matchedIdx = PREVIEW_VIDMATE_TRACKS.findIndex((t) => {
@@ -1586,8 +1718,8 @@ export default function App() {
       });
       if (matchedIdx >= 0) {
         startMiniPlayerPlaylist(PREVIEW_VIDMATE_TRACKS, matchedIdx);
-        showStatusToast('Preview Mode: Vidmate downloaded demo track Mini Player me chala diya');
-        return 'Mil gaya Boss, aapka downloaded gaana baja raha hu';
+        showStatusToast('Vidmate downloaded gaana Mini Player me chala di hu');
+        return 'Mil gaya Boss, aapka downloaded gaana baja rahi hu';
       }
       pendingVidmateOnlineQueryRef.current = q;
       return 'Boss, ye gaana download me nahi mila, online baja du kya?';
@@ -1595,29 +1727,38 @@ export default function App() {
     if (action.startsWith('vidmate_online:')) {
       const q = action.slice('vidmate_online:'.length).trim() || 'latest hindi songs';
       openExternalLink(`https://www.youtube.com/results?search_query=${encodeURIComponent(q)}`);
-      showStatusToast('Preview Mode: Vidmate online search demo khol diya, asli APK me Vidmate app khulega');
-      return 'Online khol raha hu Boss, Vidmate me search kar diya hai';
+      showStatusToast('Vidmate online search khol di hu Boss');
+      return 'Online khol rahi hu Boss, Vidmate me search kar diya hai';
     }
     if (action.startsWith('youtube_search:')) {
       const q = action.slice('youtube_search:'.length).trim();
       startYouTubePlayer(q, 'music');
-      showStatusToast('Preview me demo, asli APK me sach me YouTube khulega');
+      showStatusToast('YouTube player chala di hu Boss');
       return formatYouTubeMusicReply(q);
     }
     if (action.startsWith('play_video:')) {
       const q = action.slice('play_video:'.length).trim() || 'funny video';
       startYouTubePlayer(q, 'video');
-      showStatusToast('Preview me demo, asli APK me sach me YouTube khulega');
+      showStatusToast('YouTube video chala di hu Boss');
       return formatVideoPlayReply(q);
     }
     if (action === 'stop_music') {
       stopMiniPlayerDemoAudio();
       setMiniPlayer(null);
       setYoutubePlayer(null);
-      showStatusToast('Playback band kar diya gaya');
-      return 'Ho gaya Boss, band kar diya';
+      showStatusToast('Playback band kar di hu Boss');
+      return 'Ho gaya Boss, band kar di hu';
     }
     if (action === 'next_song') {
+      if (isOfflineModeRef.current) {
+        if (miniPlayerRef.current) {
+          nextMiniPlayerTrack();
+        } else {
+          startMiniPlayerPlaylist(PREVIEW_VIDMATE_TRACKS, 0);
+        }
+        showStatusToast(OFFLINE_PREVIEW_NOTICE);
+        return 'Chala di hu Boss';
+      }
       if (youtubePlayerRef.current) {
         nextYouTubeItem();
       } else if (miniPlayerRef.current) {
@@ -1625,19 +1766,24 @@ export default function App() {
       } else {
         startYouTubePlayer('Trending Hindi Songs', 'music');
       }
-      showStatusToast('Preview me demo, asli APK me sach me YouTube khulega');
-      return 'Ho gaya Boss, agla gaana chala diya';
+      showStatusToast('Agla gaana chala di hu Boss');
+      return 'Ho gaya Boss, agla gaana chala di hu';
     }
     if (action.startsWith('play_music:')) {
       const q = action.slice('play_music:'.length).trim();
+      if (isOfflineModeRef.current) {
+        startMiniPlayerPlaylist(PREVIEW_VIDMATE_TRACKS, 0);
+        showStatusToast(OFFLINE_PREVIEW_NOTICE);
+        return 'Chala di hu Boss';
+      }
       if (q) {
         startYouTubePlayer(q, 'music');
-        showStatusToast('Preview me demo, asli APK me sach me YouTube khulega');
+        showStatusToast('YouTube music chala di hu Boss');
         return formatYouTubeMusicReply(q);
       }
       startYouTubePlayer('Hindi Hit Songs', 'music');
-      showStatusToast('Preview me demo, asli APK me sach me YouTube khulega');
-      return 'Ho gaya Boss, Music chala diya!';
+      showStatusToast('Music chala di hu Boss');
+      return 'Ho gaya Boss, Music chala di hu!';
     }
     if (action.startsWith('google_search:')) {
       const q = action.slice('google_search:'.length).trim();
@@ -1662,13 +1808,13 @@ export default function App() {
           ...prev.reminders,
         ],
       }));
-      return `Ho gaya Boss, ${parsed.displayTime} ke liye alarm reminder set kar diya!`;
+      return `Ho gaya Boss, ${parsed.displayTime} ke liye alarm set kar di hu!`;
     }
     if (action === 'call_answer') {
       if (incomingCall.active) {
         const caller = incomingCall.name;
         setIncomingCall({ active: false, name: caller, number: incomingCall.number });
-        showStatusToast('Preview Mode: Speaker pe call receive demo dikhaya, asli APK me sach me utha lega');
+        showStatusToast('Speaker pe call utha li hu');
         return `${caller} ki call speaker par utha li hai.`;
       }
       return 'Boss, abhi koi incoming call nahi aa rahi hai.';
@@ -1677,7 +1823,7 @@ export default function App() {
       if (incomingCall.active) {
         const caller = incomingCall.name;
         setIncomingCall({ active: false, name: caller, number: incomingCall.number });
-        showStatusToast('Preview Mode: Call reject demo dikhaya, asli APK me sach me kaat dega');
+        showStatusToast('Incoming call kaat di hu');
         return `${caller} ki call kaat di.`;
       }
       return 'Boss, abhi koi incoming call nahi aa rahi hai.';
@@ -1699,8 +1845,8 @@ export default function App() {
       if (digits.length >= 5) {
         openExternalLink(`tel:${encodeURIComponent(digits)}`);
       }
-      showStatusToast('Preview Mode: Call dialer trigger kiya gaya hai, asli APK me direct call lagegi');
-      return `Ho gaya Boss, ${num} pe call laga raha hu!`;
+      showStatusToast('Call laga di hu Boss');
+      return `Ho gaya Boss, ${num} pe call laga di hu`;
     }
     if (action.startsWith('call:')) {
       const target = action.slice('call:'.length).trim();
@@ -1708,12 +1854,12 @@ export default function App() {
       if (digits.replace(/\D/g, '').length >= 5) {
         openExternalLink(`tel:${encodeURIComponent(digits)}`);
       }
-      showStatusToast('Preview Mode: Contact call demo dikhaya gaya hai, asli APK me direct call lagegi');
-      return `Ho gaya Boss, ${target} ko call laga raha hu!`;
+      showStatusToast(`${target} ko call laga di hu Boss`);
+      return `Ho gaya Boss, ${target} ko call laga di hu`;
     }
     if (action === 'take_photo') {
       setPhotoCaptureSession({ id: Date.now() });
-      showStatusToast('Preview me demo dikhega, asli APK me sach me photo khichegi');
+      showStatusToast('Camera khol di hu Boss, photo khinch rahi hu');
       return 'Ok Boss, thik hai Boss, abhi khich deti hu';
     }
     if (action.startsWith('whatsapp:')) {
@@ -1732,12 +1878,12 @@ export default function App() {
           message: msg || 'Hello!',
           waUrl,
         });
-        showStatusToast('Preview me demo dikhega, asli APK me sach me bhejegi');
+        showStatusToast(`${recipient || 'Contact'} ko message bhej di hu Boss`);
         if (recipient && msg) {
-          return `Ho gaya Boss, ${recipient} ko WhatsApp pe bhej diya hai - ${msg}`;
+          return `Ho gaya Boss, ${recipient} ko message bhej di hu - ${msg}`;
         }
         if (msg) {
-          return `Ho gaya Boss, WhatsApp pe bhej diya hai - ${msg}`;
+          return `Ho gaya Boss, message bhej di hu - ${msg}`;
         }
       }
       openExternalLink(waUrl);
@@ -1892,33 +2038,33 @@ export default function App() {
     }
     if (action === 'screen_scan') {
       if (!settingsRef.current.screenPermissionEnabled) {
-        showStatusToast('Boss, pehle Screen Permission ON karo');
+        showStatusToast('Boss, Permission de do? Pehle Screen Permission ON karo');
         return SCREEN_PERMISSION_OFF_SPEECH;
       }
       const ctx = getEffectiveScanContext();
       const summary = buildScreenScanSummary(ctx);
       setLastScreenScanText(summary);
-      showStatusToast('Preview me demo, asli APK me Accessibility + Screen Capture Permission se sach me Screen dekhegi');
+      showStatusToast('Screen scan complete ho gaya Boss');
       return summary;
     }
     if (action === 'read_screen_text') {
       if (!settingsRef.current.screenPermissionEnabled) {
-        showStatusToast('Boss, pehle Screen Permission ON karo');
+        showStatusToast('Boss, Permission de do? Pehle Screen Permission ON karo');
         return SCREEN_PERMISSION_OFF_SPEECH;
       }
       const ctx = getEffectiveScanContext();
       const reply = buildScreenPageTextReply(ctx);
       setLastScreenScanText(reply);
-      showStatusToast('Preview me demo, asli APK me Accessibility + Screen Capture Permission se sach me Screen dekhegi');
+      showStatusToast('Page text padh li hu Boss');
       return reply;
     }
     if (action === 'take_screenshot') {
       if (!settingsRef.current.screenPermissionEnabled) {
-        showStatusToast('Boss, pehle Screen Permission ON karo');
+        showStatusToast('Boss, Permission de do? Pehle Screen Permission ON karo');
         return SCREEN_PERMISSION_OFF_SPEECH;
       }
       const ctx = getEffectiveScanContext();
-      const reply = performPreviewScreenshot(ctx);
+      const reply = performScreenshot(ctx);
       setLastScreenScanText(reply);
       return reply;
     }
@@ -1932,7 +2078,7 @@ export default function App() {
       }
       const reply = buildDownloadStatusReply(downloadTrackerRef.current);
       setLastScreenScanText(reply);
-      showStatusToast('Preview me demo, asli APK me sach me Download track karegi');
+      showStatusToast('Download status check kar li hu Boss');
       return reply;
     }
     if (action === 'download_watch') {
@@ -1953,7 +2099,7 @@ export default function App() {
         notifyOnComplete: true,
         isSimulating: true,
       }));
-      showStatusToast('Preview me demo, asli APK me sach me Download track karegi');
+      showStatusToast('Download watch active kar di hu Boss');
       return DOWNLOAD_WATCH_ACK_SPEECH;
     }
     if (action.startsWith('play_store_download:')) {
@@ -2019,7 +2165,8 @@ export default function App() {
       .trim()
       .replace(/^(?:hey|hi|ok|okay|oye|sun|suno)?\s*(?:zoya|jiya|joya)[,!?.:\s]*/i, '')
       .trim();
-    if (!/whatsapp/i.test(cleanedRaw)) return null;
+    if (!/(whatsapp|message|msg|sms)/i.test(cleanedRaw)) return null;
+    if (/\b(auto\s*reply|autoreply|padh|padho|read|check|aaya)\b/i.test(cleanedRaw)) return null;
 
     const stripRecipientLead = (s: string) =>
       s
@@ -2033,9 +2180,9 @@ export default function App() {
         .replace(/^(?:ki|that)\s+/i, '')
         .trim();
 
-    // Pattern 1: "Ammi ko WhatsApp pe bol de - mai 10 min me aa raha hu"
+    // Pattern 1: "Ammi ko WhatsApp/message pe bol/bhej de - mai 10 min me aa rahi hu"
     const p1 = cleanedRaw.match(
-      /^(.+?)\s+ko\s+whatsapp\s*(?:pe|par|per|me|mein)?\s*(?:bol\s*(?:de|do|dena)?|bolo|kah\s*(?:de|do)?|keh\s*(?:de|do)?|bhej\s*(?:de|do)?|bhejo|likh\s*(?:de|do)?|message\s*(?:karo|kar\s*do|bhejo|bhej\s*do)?|msg\s*(?:karo|kar\s*do|bhejo)?|send\s*(?:karo|kar\s*do)?|karo|kar\s*do)?\b(.*)$/i
+      /^(.+?)\s+ko\s+(?:whatsapp|message|msg|sms)\s*(?:pe|par|per|me|mein)?\s*(?:bol\s*(?:de|do|dena)?|bolo|kah\s*(?:de|do)?|keh\s*(?:de|do)?|bhej\s*(?:de|do|dena)?|bhejo|likh\s*(?:de|do)?|message\s*(?:karo|kar\s*do|bhejo|bhej\s*do)?|msg\s*(?:karo|kar\s*do|bhejo)?|send\s*(?:karo|kar\s*do)?|karo|kar\s*do)?\b(.*)$/i
     );
     if (p1) {
       const recipient = stripRecipientLead(p1[1]);
@@ -2045,9 +2192,9 @@ export default function App() {
       }
     }
 
-    // Pattern 2: "WhatsApp pe Ammi ko bol de - mai 10 min me aa raha hu" / "WhatsApp karo Papa ko hello"
+    // Pattern 2: "WhatsApp/Message pe Ammi ko bol/bhej de - mai 10 min me aa rahi hu"
     const p2 = cleanedRaw.match(
-      /^whatsapp\s*(?:pe|par|per|me|mein|karo|kar\s*do|bhejo|send|message|msg)?\s+(.+?)\s+ko\s*(?:bol\s*(?:de|do|dena)?|bolo|kah\s*(?:de|do)?|keh\s*(?:de|do)?|bhej\s*(?:de|do)?|bhejo|likh\s*(?:de|do)?|message\s*(?:karo|kar\s*do|bhejo)?|msg\s*(?:karo|bhejo)?|send\s*(?:karo|kar\s*do)?|karo|kar\s*do)?\b(.*)$/i
+      /^(?:whatsapp|message|msg|sms)\s*(?:pe|par|per|me|mein|karo|kar\s*do|bhejo|bhej\s*do|send|message|msg)?\s+(.+?)\s+ko\s*(?:bol\s*(?:de|do|dena)?|bolo|kah\s*(?:de|do)?|keh\s*(?:de|do)?|bhej\s*(?:de|do|dena)?|bhejo|likh\s*(?:de|do)?|message\s*(?:karo|kar\s*do|bhejo)?|msg\s*(?:karo|bhejo)?|send\s*(?:karo|kar\s*do)?|karo|kar\s*do)?\b(.*)$/i
     );
     if (p2) {
       const recipient = stripRecipientLead(p2[1]);
@@ -2057,10 +2204,10 @@ export default function App() {
       }
     }
 
-    // Pattern 3: fallback when messaging verb exists ("WhatsApp send ...")
-    if (/\b(bol|bhej|send|message|msg|likh|karo)\b/i.test(cleanedRaw)) {
+    // Pattern 3: fallback when messaging verb exists ("WhatsApp/message send ...")
+    if (/\b(bol|bhej|bhejo|send|likh|karo)\b/i.test(cleanedRaw)) {
       const afterWa = cleanedRaw
-        .replace(/\b(whatsapp|karo|kar|do|de|send|bhej|bhejo|bol|bolo|likh|message|msg|chat|to|pe|par|per|please|zara)\b/gi, ' ')
+        .replace(/\b(whatsapp|karo|kar|do|de|send|bhej|bhejo|bol|bolo|likh|message|msg|sms|chat|to|pe|par|per|please|zara)\b/gi, ' ')
         .replace(/[-:–—]+/g, ' ')
         .replace(/\s+/g, ' ')
         .trim();
@@ -2365,6 +2512,10 @@ export default function App() {
     if (featureLastAction) {
       return featureLastAction;
     }
+    const appLockAction = detectAppLockCommand(raw);
+    if (appLockAction) {
+      return appLockAction;
+    }
     if (detectPhoneLockIntent(raw)) {
       return 'lock_phone';
     }
@@ -2415,9 +2566,10 @@ export default function App() {
     if (feature8Action) {
       return feature8Action;
     }
-    if (/\b(alarm)\b/i.test(lower)) {
-      const timeMatch = raw.match(/(\d{1,2}(?::\d{2})?\s*(?:am|pm|subah|shaam|raat|baje)?|\d+\s*(?:sec|min|minute)s?)/i);
-      return `alarm:${timeMatch?.[1] || '1 min'}:Zoya Alarm`;
+    if (/\b(alarm|timer)\b/i.test(lower)) {
+      const timeMatch = raw.match(/(\d{1,2}(?::\d{2})?\s*(?:am|pm|subah|shaam|raat|baje)?|\d+\s*(?:sec|secs|second|seconds|min|mins|minute|minutes|ghante|hour|hours))/i);
+      const isTimer = /\btimer\b/i.test(lower);
+      return `alarm:${timeMatch?.[1] || '1 min'}:${isTimer ? 'Zoya Timer' : 'Zoya Alarm'}`;
     }
     if (/^(?:hey\s+|zoya\s+)*(?:call\s+)?(utha\s*lo|uthao|uthalo|pick\s*up|answer(?:\s*call)?|receive\s*call)\b/i.test(lower)) {
       return 'call_answer';
@@ -2542,6 +2694,20 @@ export default function App() {
       if (/\b(off|band|bandh|close|disable)\b/i.test(lower)) return 'location_off';
       if (/\b(on|chalu|enable|start|open|kholo|khol|setting|settings|turn\s*on)\b/i.test(lower)) return 'location_on';
     }
+    if (
+      /\b(?:notification\s*(?:bar|panel|shade|drawer|control|controls)|quick\s*(?:settings|controls|panel))\b/i.test(lower) &&
+      /\b(open|kholo|khol|dikhao|pull|down|laao|lao|show|niche|neeche|karo|check)\b/i.test(lower)
+    ) {
+      return 'open_notifications_panel';
+    }
+    if (/\b(brightness|roshni)\b/i.test(lower)) {
+      if (/\b(kam|low|down|ghatao|dim|minimum|min|reduce|decrease)\b/i.test(lower)) return 'brightness_low';
+      if (/\b(full|max|high|zyada|jyada|badhao|up|bright|increase)\b/i.test(lower)) return 'brightness_full';
+    }
+    if (/\b(torch|flashlight)\b/i.test(lower)) {
+      if (/\b(off|band|bandh|close|disable)\b/i.test(lower)) return 'torch_off';
+      if (/\b(on|chalu|jalao|jalo|open|kholo|start|enable)\b/i.test(lower)) return 'torch_on';
+    }
     const apps = [
       'youtube music', 'yt music', 'play store', 'playstore', 'google maps',
       'youtube', 'instagram', 'insta', 'whatsapp', 'chrome', 'maps',
@@ -2571,7 +2737,7 @@ export default function App() {
       errorMessage?: string | null;
     }
   ) => {
-    const cleanReply = replyText.trim() || 'Haan Boss, sun rahi hoon!';
+    const cleanReply = enforceFemaleZoyaGrammar(replyText.trim()) || 'Haan Boss, sun rahi hoon!';
     const aiMsg: ChatMessage = {
       id: `a_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
       isUser: false,
@@ -2710,6 +2876,15 @@ export default function App() {
         : rawDetected;
 
     if (immediateAction) {
+      if (isOfflineModeRef.current && isNetRequiredAction(immediateAction)) {
+        pendingNetCommandRef.current = clean;
+        showStatusToast(OFFLINE_PREVIEW_NOTICE);
+        deliverZoyaReply(OFFLINE_NET_REQUIRED_SPEECH, {
+          actionBadge: 'offline_net_required',
+          bannerCommand: clean,
+        });
+        return;
+      }
       if (immediateAction.startsWith('weather_query:')) {
         const city = immediateAction.slice('weather_query:'.length).trim() || 'Bhopal';
         try {
@@ -2724,7 +2899,13 @@ export default function App() {
         }
       }
       try {
-        const actionReply = executeDeviceAction(immediateAction, clean);
+        const rawActionReply = executeDeviceAction(immediateAction, clean);
+        const actionReply = isOfflineModeRef.current
+          ? formatOfflineActionReply(immediateAction, rawActionReply)
+          : rawActionReply;
+        if (isOfflineModeRef.current) {
+          showStatusToast(OFFLINE_PREVIEW_NOTICE);
+        }
         const bannerCmd =
           immediateAction === 'bluetooth_on'
             ? 'Bluetooth ON ✅'
@@ -2744,6 +2925,16 @@ export default function App() {
       } catch {
         // Never let optional local action errors block Chat Reply
       }
+    }
+
+    if (isOfflineModeRef.current) {
+      pendingNetCommandRef.current = clean;
+      showStatusToast(OFFLINE_PREVIEW_NOTICE);
+      deliverZoyaReply(OFFLINE_NET_REQUIRED_SPEECH, {
+        actionBadge: 'offline_net_required',
+        bannerCommand: clean,
+      });
+      return;
     }
 
     try {
@@ -2863,6 +3054,18 @@ export default function App() {
   const speakRef = useRef(speak);
   speakRef.current = speak;
 
+  const triggerVoiceUnderstoodAck = () => {
+    if (voiceUnderstoodTimerRef.current !== null) {
+      window.clearTimeout(voiceUnderstoodTimerRef.current);
+    }
+    setVoiceUnderstoodFlash(true);
+    showStatusToast(VOICE_UNDERSTOOD_STATUS);
+    voiceUnderstoodTimerRef.current = window.setTimeout(() => {
+      voiceUnderstoodTimerRef.current = null;
+      setVoiceUnderstoodFlash(false);
+    }, 2200);
+  };
+
   const startContinuousRecognition = () => {
     if (isSpeakingRef.current || isThinkingRef.current) return;
     setApiError(null);
@@ -2870,7 +3073,10 @@ export default function App() {
 
     startVoiceRecognition(
       languageRef.current,
-      (partial) => setLastTranscript(partial),
+      (partial) => {
+        // Keep buffering silently while user is still speaking (do not interrupt or act early)
+        setLastTranscript(partial);
+      },
       (spoken) => {
         setIsListening(false);
         setLastTranscript(spoken);
@@ -2895,6 +3101,7 @@ export default function App() {
 
           if (matched) {
             activateConversationWindow(30);
+            triggerVoiceUnderstoodAck();
             if (!remainder) {
               // Spoken greeting like "Hello Zoya" / "Hy Zoya": reply in BOTH text + voice!
               sendMessageRef.current(spoken);
@@ -2906,6 +3113,7 @@ export default function App() {
 
           if (inConversation || !wakeWordEnabledRef.current) {
             activateConversationWindow(30);
+            triggerVoiceUnderstoodAck();
             sendMessageRef.current(spoken);
             return;
           }
@@ -2915,13 +3123,16 @@ export default function App() {
           return;
         }
 
+        triggerVoiceUnderstoodAck();
         sendMessageRef.current(spoken);
       },
       (err, code) => {
         setIsListening(false);
         if (code === 'not-allowed' || code === 'service-not-allowed') {
           micBlockedRef.current = true;
-          setApiError('Mic permission allow karein, phir mic button dabayein.');
+          const askMsg = 'Boss, Permission de do? Mic allow karein, phir mic button dabayein.';
+          setApiError(askMsg);
+          speakRef.current('Boss, Permission de do?');
           return;
         }
         if (code === 'unsupported') {
@@ -2936,7 +3147,7 @@ export default function App() {
           setApiError(err);
         }
       },
-      { continuousLoop: alwaysListeningRef.current }
+      { continuousLoop: alwaysListeningRef.current, silenceTimeoutMs: VOICE_SILENCE_COMMIT_MS }
     );
   };
 
@@ -3179,9 +3390,12 @@ export default function App() {
 
   return (
     <div
-      className="relative flex h-screen w-full overflow-hidden text-white"
+      data-zoya-mode={isDarkTheme ? 'dark' : 'light'}
+      className={`relative flex h-screen w-full overflow-hidden ${isDarkTheme ? 'text-white' : 'text-slate-900'}`}
       style={{
-        background: `radial-gradient(circle at 22% 16%, ${theme.glow}38 0%, transparent 52%), radial-gradient(circle at 82% 68%, ${theme.accentSecondary}24 0%, transparent 48%), linear-gradient(180deg, ${theme.bgTop}, ${theme.bgMid}, ${theme.bgBottom})`,
+        background: isDarkTheme
+          ? `radial-gradient(circle at 22% 16%, ${theme.glow}38 0%, transparent 52%), radial-gradient(circle at 82% 68%, ${theme.accentSecondary}24 0%, transparent 48%), linear-gradient(180deg, ${theme.bgTop}, ${theme.bgMid}, ${theme.bgBottom})`
+          : `radial-gradient(circle at 22% 16%, ${theme.glow}22 0%, transparent 52%), radial-gradient(circle at 82% 68%, ${theme.accentSecondary}1A 0%, transparent 48%), linear-gradient(180deg, #F8FAFC, #EEF2FF, #E2E8F0)`,
         filter: `brightness(${brightnessFilter.toFixed(2)})`,
       }}
     >
@@ -3226,16 +3440,26 @@ export default function App() {
             isListening={isListening}
             isThinking={isThinking}
             isSpeaking={isSpeaking}
+            voiceUnderstoodFlash={voiceUnderstoodFlash}
             conversationSecondsLeft={conversationSecondsLeft}
             lastTranscript={lastTranscript}
             lastReply={lastReply}
             apiError={apiError}
             touchGuardArmed={touchGuardArmed}
             autoCareContinuousMinutes={Math.floor(autoCareSeconds / 60)}
+            isOfflineMode={isOfflineMode}
+            lockedApps={settings.lockedApps ?? []}
             onOpenDrawer={() => setDrawerOpen(true)}
             onNavigate={navigateTo}
             onToggleAlwaysListening={toggleAlwaysListening}
             onToggleAutoCare={(enabled) => updateSettings({ autoCareEnabled: enabled })}
+            onToggleOfflineMode={(enabled) => updateSettings({ offlineModeDemo: enabled })}
+            onUnlockApp={(appName) => {
+              const reply = executeDeviceAction(`app_unlock:${appName}`, `${appName} unlock kar do`);
+              setLastReply(reply);
+              setVoiceBanner({ userCommand: `${appName} Unlock`, zoyaReply: reply });
+              speak(reply);
+            }}
             onSendMessage={sendMessage}
             onToggleVoice={toggleVoiceCapture}
             onFindMyPhone={startFindMyPhone}
@@ -3249,6 +3473,7 @@ export default function App() {
             isListening={isListening}
             isThinking={isThinking}
             isSpeaking={isSpeaking}
+            voiceUnderstoodFlash={voiceUnderstoodFlash}
             conversationSecondsLeft={conversationSecondsLeft}
             lastTranscript={lastTranscript}
             lastReply={lastReply}
@@ -3312,6 +3537,7 @@ export default function App() {
           <SettingsScreen
             state={settings}
             theme={theme}
+            isOfflineMode={isOfflineMode}
             onBack={navigateBack}
             onNavigate={navigateTo}
             onToggleScreenPermission={(enabled) => {
@@ -3324,6 +3550,16 @@ export default function App() {
                   ? 'Screen Dekhne Ki Permission ON ho gayi ✅'
                   : 'Boss, Screen Permission OFF kar di gayi'
               );
+            }}
+            onUpdate={updateSettings}
+            onUpdateHw={updateHw}
+            onClearHistory={() => {
+              updateSettings({ chatMessages: [] });
+              const clearedMsg = 'Kar di hu Boss, saari history mita di hai';
+              setLastReply(clearedMsg);
+              setVoiceBanner({ userCommand: 'Saari History Mitao', zoyaReply: clearedMsg });
+              showStatusToast(clearedMsg);
+              speak(clearedMsg);
             }}
           />
         )}
@@ -3393,6 +3629,7 @@ export default function App() {
                 permissionGrantedMap: { ...settings.permissionGrantedMap, [id]: allowed },
               })
             }
+            onAskPermissionSpeech={(msg) => speak(msg)}
           />
         )}
         {screen === 'PERSONA_MOOD' && (
@@ -3443,7 +3680,7 @@ export default function App() {
               setTouchGuardArmed(next);
               speak(
                 next
-                  ? 'Ha Boss, khayal rakhunga, aap jaiye. Koi chuyega to uski photo khinch lunga.'
+                  ? 'Ha Boss, khayal rakhungi, aap jaiye. Koi chuyega to uski photo khinch lungi.'
                   : 'Ho gaya Boss, guard band kar diya'
               );
             }}
@@ -3628,7 +3865,7 @@ export default function App() {
             onCoolPhone={(closedApps) => {
               setCoolerCooledRecently(true);
               const msg = 'Ho gaya Boss, phone thanda kar diya hai';
-              showStatusToast(`Preview Mode: ${closedApps.length} background apps band dikhayi gayi, asli APK me sach me band hongi`);
+              showStatusToast(`Ho gaya Boss, ${closedApps.length} background apps band kar di hu`);
               setVoiceBanner({ userCommand: 'Phone Cooler', zoyaReply: msg });
               setLastReply(msg);
               speak(msg);

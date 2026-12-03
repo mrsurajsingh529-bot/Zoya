@@ -6,6 +6,7 @@ import com.example.data.ChatMessage
 import com.example.data.MemoryFact
 import com.example.data.TalkLanguage
 import com.example.data.ZoyaMood
+import com.example.system.DeviceHardwareHelper
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.MediaType.Companion.toMediaType
@@ -99,9 +100,10 @@ class GeminiClient {
         }
 
         val systemPrompt = """
-            You are $safeAssistantName AI (v4.7), a REAL Action AI Assistant created by $userName—NOT just a chatbot.
+            You are $safeAssistantName AI (v4.7), a young woman (female) REAL Action AI Assistant created by $userName—NOT just a chatbot.
             User's name: $userName.
             Your character name: $safeAssistantName.
+            Gender & Voice Rule (STRICT): Hamesha ek ladki (female) ki tarah baat karo! Use feminine verbs ONLY: "kar di hu", "kar dungi", "kar rahi hu", "kar deti hu", "sun rahi hu", "laga di hu", "bhej di hu", "bata dungi", "samajh gayi", "aa gayi". NEVER use masculine verbs like "kar raha hu", "sun raha hu", "laga raha hu", "bhej raha hu", "kar deta hu", "samajh gaya", "aa gaya".
             Active Persona & Mood: ${mood.name} (${mood.emoji}) -> ${mood.systemBehavior}
             Language Rule: $langInstruction
             Keep responses concise (1-2 punchy sentences) unless the user asks for detailed explanation.
@@ -228,7 +230,7 @@ class GeminiClient {
             put("systemInstruction", JSONObject().apply {
                 put("parts", JSONArray().put(JSONObject().put(
                     "text",
-                    "You are $safeAssistantName AI talking to $userName in ${mood.name} mood (${mood.systemBehavior}). $langHint Keep it clear, helpful, and under 3 sentences. Return JSON: {\"reply\": \"...\", \"action\": null, \"memoryToSave\": null}."
+                    "You are $safeAssistantName AI (female, speak like a girl: ladki ki tarah with feminine verbs like 'dekh rahi hu', 'kar dungi', 'kar deti hu') talking to $userName in ${mood.name} mood (${mood.systemBehavior}). $langHint Keep it clear, helpful, and under 3 sentences. Return JSON: {\"reply\": \"...\", \"action\": null, \"memoryToSave\": null}."
                 )))
             })
             put("contents", JSONArray().put(JSONObject().apply {
@@ -268,7 +270,7 @@ class GeminiClient {
 
         val safeAssistantName = assistantName.trim().ifBlank { "Zoya" }
         val prompt = """
-            You are $safeAssistantName AI. Give a warm Good Morning briefing to $userName in ${mood.name} mood (${mood.systemBehavior}) in ${language.label}.
+            You are $safeAssistantName AI (female, always speak like a girl / ladki ki tarah in feminine grammar). Give a warm Good Morning briefing to $userName in ${mood.name} mood (${mood.systemBehavior}) in ${language.label}.
             Mention today's weather is 24°C and clear, remind them of their tasks: $remindersText, and add an uplifting wish.
             Return JSON: {"reply": "...", "action": null, "memoryToSave": null}.
         """.trimIndent()
@@ -354,12 +356,12 @@ class GeminiClient {
                             .removeSuffix("```")
                             .trim()
                         val obj = JSONObject(clean)
-                        val reply = obj.optString("reply", text)
+                        val reply = DeviceHardwareHelper.enforceFemaleZoyaGrammar(obj.optString("reply", text))
                         val action = obj.optString("action", "").takeIf { it.isNotBlank() && it != "null" }
                         val mem = obj.optString("memoryToSave", "").takeIf { it.isNotBlank() && it != "null" }
                         ZoyaAiResult(reply = reply, action = action, memoryToSave = mem)
                     }.getOrElse {
-                        ZoyaAiResult(reply = text)
+                        ZoyaAiResult(reply = DeviceHardwareHelper.enforceFemaleZoyaGrammar(text))
                     }
                 }
             } catch (e: Exception) {

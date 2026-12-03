@@ -258,7 +258,7 @@ object ZoyaCatalogs {
         PermissionSpec(
             id = "device_admin",
             title = "Device Admin (Phone Lock)",
-            subtitle = "Asli APK me Device Admin se sach me Phone Lock karne ke liye",
+            subtitle = "Device Admin se Phone Lock karne ke liye",
             specialKind = "device_admin"
         )
     )
