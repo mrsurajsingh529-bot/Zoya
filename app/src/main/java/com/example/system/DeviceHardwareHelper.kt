@@ -143,66 +143,37 @@ class DeviceHardwareHelper(private val context: Context) {
     private val audioManager = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
     private val sensorManager = context.getSystemService(Context.SENSOR_SERVICE) as? SensorManager
 
+    companion object {
+        const val DEFAULT_SPEECH_RATE = 1.0f
+        const val DEFAULT_SPEECH_PITCH = 1.0f
+    }
+
     fun initTts(onSpeakingChanged: (Boolean) -> Unit) {
         speakingCallback = onSpeakingChanged
         if (tts != null) return
+        val progressListener = object : UtteranceProgressListener() {
+            override fun onStart(utteranceId: String?) {
+                if (utteranceId?.startsWith("zoya_say_") == true || utteranceId?.startsWith("zoya_end_") == true) {
+                    speakingCallback?.invoke(true)
+                }
+            }
+
+            override fun onDone(utteranceId: String?) {
+                if (utteranceId?.startsWith("zoya_end_") == true) {
+                    speakingCallback?.invoke(false)
+                }
+            }
+
+            @Deprecated("Deprecated in Java")
+            override fun onError(utteranceId: String?) {
+                speakingCallback?.invoke(false)
+            }
+        }
         tts = TextToSpeech(context.applicationContext) { status ->
             ttsReady = status == TextToSpeech.SUCCESS
-            tts?.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
-                override fun onStart(utteranceId: String?) {
-                    if (utteranceId?.startsWith("zoya_say_") == true) {
-                        onSpeakingChanged(true)
-                    }
-                }
-
-                override fun onDone(utteranceId: String?) {
-                    if (utteranceId?.startsWith("zoya_end_") == true) {
-                        onSpeakingChanged(false)
-                    }
-                }
-
-                @Deprecated("Deprecated in Java")
-                override fun onError(utteranceId: String?) = onSpeakingChanged(false)
-            })
-        }
-    }
-
-    private val femaleVoiceHints = listOf(
-        "swara", "heera", "neerja", "meera", "kajal", "isha", "priya", "ananya", "shruti",
-        "divya", "sonia", "hia", "hic", "hie", "female", "lekha", "kalpana",
-        "veena", "aditi", "raveena", "tpf", "tpd", "sfg", "iob", "iom",
-        "samantha", "victoria", "zira", "aria", "jenny", "libby", "clara", "woman", "girl", "natural"
-    )
-
-    private val maleOrRoboticHints = listOf(
-        "male", "hid", "hmd", "madhur", "hemant", "prabhat", "espeak", "david", "mark", "guy"
-    )
-
-    private fun selectCuteFemaleVoice(locale: Locale) {
-        val available = tts?.voices ?: return
-        val langPrefix = locale.language.lowercase(Locale.ROOT)
-        val country = locale.country.uppercase(Locale.ROOT)
-
-        val matchingVoices = available.filter { v ->
-            val vLang = v.locale?.language?.lowercase(Locale.ROOT) == langPrefix
-            val vCountry = v.locale?.country?.uppercase(Locale.ROOT) == country
-            vLang && (country.isBlank() || vCountry)
-        }.ifEmpty {
-            available.filter { it.locale?.language?.lowercase(Locale.ROOT) == langPrefix }
-        }
-
-        val scored = matchingVoices.maxByOrNull { v ->
-            val lower = v.name.lowercase(Locale.ROOT)
-            var score = 0
-            if (maleOrRoboticHints.any { lower.contains(it) }) score -= 100
-            if (femaleVoiceHints.any { lower.contains(it) }) score += 80
-            if (!v.isNetworkConnectionRequired) score += 15
-            score += (v.quality / 50)
-            score
-        }
-
-        if (scored != null) {
-            tts?.voice = scored
+            if (ttsReady) {
+                tts?.setOnUtteranceProgressListener(progressListener)
+            }
         }
     }
 
@@ -210,18 +181,9 @@ class DeviceHardwareHelper(private val context: Context) {
         return enforceFemaleZoyaGrammar(raw)
             .replace(Regex("[*_`~#]"), "")
             .replace(Regex("https?://\\S+"), "")
+            .replace(Regex("[—–]+"), " ")
             .replace(Regex("\\s+"), " ")
             .trim()
-    }
-
-    private fun splitNaturalChunks(raw: String, naturalPause: Boolean): List<String> {
-        val clean = sanitizeForSpeech(raw)
-        if (clean.isBlank()) return emptyList()
-        if (!naturalPause) return listOf(clean)
-        return clean
-            .split(Regex("(?<=[.!?।])\\s+|\\n+"))
-            .map { it.trim() }
-            .filter { it.isNotBlank() }
     }
 
     fun speak(
@@ -230,65 +192,55 @@ class DeviceHardwareHelper(private val context: Context) {
         rate: Float,
         pitch: Float,
         cuteVoiceEnabled: Boolean = true,
-        naturalPauseEnabled: Boolean = true
+        naturalPauseEnabled: Boolean = false
     ) {
         if (text.isBlank()) return
         stopSpeaking()
 
-        val effectiveRate = if (cuteVoiceEnabled) {
-            1.15f
-        } else {
-            rate
-        }
-        val effectivePitch = if (cuteVoiceEnabled) {
-            if (language == TalkLanguage.HINDI || language == TalkLanguage.URDU) 1.06f else 1.10f
-        } else {
-            pitch
-        }
-
-        speakLocalTts(text, language, effectiveRate, effectivePitch, naturalPauseEnabled)
+        val femaleText = enforceFemaleZoyaGrammar(text)
+        val effectiveRate = (if (cuteVoiceEnabled) DEFAULT_SPEECH_RATE else rate).coerceIn(0.65f, 1.5f)
+        val effectivePitch = (if (cuteVoiceEnabled) DEFAULT_SPEECH_PITCH else pitch).coerceIn(0.75f, 1.5f)
+        speakLocalTts(femaleText, language, effectiveRate, effectivePitch)
     }
 
     private fun speakLocalTts(
         text: String,
         language: TalkLanguage,
         rate: Float,
-        pitch: Float,
-        naturalPauseEnabled: Boolean
+        pitch: Float
     ) {
         if (!ttsReady) {
             speakingCallback?.invoke(false)
             return
         }
-        val locale = Locale.forLanguageTag(language.localeTag)
+        runCatching {
+            tts?.setAudioAttributes(
+                AudioAttributes.Builder()
+                    .setUsage(AudioAttributes.USAGE_MEDIA)
+                    .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                    .build()
+            )
+        }
+        val locale = if (language == TalkLanguage.HINDI) Locale("hi", "IN") else Locale.forLanguageTag(language.localeTag)
         val res = tts?.setLanguage(locale)
         if (res == TextToSpeech.LANG_MISSING_DATA || res == TextToSpeech.LANG_NOT_SUPPORTED) {
-            tts?.setLanguage(Locale.US)
+            tts?.setLanguage(Locale.getDefault())
         }
-        selectCuteFemaleVoice(locale)
 
-        tts?.setSpeechRate(rate.coerceIn(0.65f, 1.6f))
-        tts?.setPitch(pitch.coerceIn(0.75f, 1.35f))
+        tts?.setSpeechRate(rate.coerceIn(0.65f, 1.5f))
+        tts?.setPitch(pitch.coerceIn(0.75f, 1.5f))
 
-        val chunks = splitNaturalChunks(text, naturalPauseEnabled)
-        if (chunks.isEmpty()) {
+        val cleanText = sanitizeForSpeech(text)
+        if (cleanText.isBlank()) {
             speakingCallback?.invoke(false)
             return
         }
 
         val stamp = System.currentTimeMillis()
-        chunks.forEachIndexed { idx, chunk ->
-            val isFirst = idx == 0
-            val isLast = idx == chunks.lastIndex
-            val queueMode = if (isFirst) TextToSpeech.QUEUE_FLUSH else TextToSpeech.QUEUE_ADD
-            val utterId = if (isLast) "zoya_end_$stamp" else "zoya_say_${stamp}_$idx"
-            if (isFirst) {
-                speakingCallback?.invoke(true)
-            }
-            tts?.speak(chunk, queueMode, null, utterId)
-            if (!isLast && naturalPauseEnabled) {
-                tts?.playSilentUtterance(180L, TextToSpeech.QUEUE_ADD, "zoya_pause_${stamp}_$idx")
-            }
+        speakingCallback?.invoke(true)
+        val speakResult = tts?.speak(cleanText, TextToSpeech.QUEUE_FLUSH, null, "zoya_end_$stamp")
+        if (speakResult == TextToSpeech.ERROR) {
+            speakingCallback?.invoke(false)
         }
     }
 
@@ -308,59 +260,44 @@ class DeviceHardwareHelper(private val context: Context) {
             return
         }
 
-        val effectiveRate = if (cuteVoiceEnabled) {
-            1.15f
+        val effectiveRate = if (cuteVoiceEnabled) DEFAULT_SPEECH_RATE else rate
+        val effectivePitch = if (cuteVoiceEnabled) DEFAULT_SPEECH_PITCH else pitch
+        val locale = if (language == TalkLanguage.HINDI) {
+            Locale("hi", "IN")
         } else {
-            rate
+            Locale.forLanguageTag(language.localeTag)
         }
-        val effectivePitch = if (cuteVoiceEnabled) {
-            if (language == TalkLanguage.HINDI || language == TalkLanguage.URDU) 1.06f else 1.10f
-        } else {
-            pitch
-        }
-
-        val locale = Locale.forLanguageTag(language.localeTag)
         val res = tts?.setLanguage(locale)
         if (res == TextToSpeech.LANG_MISSING_DATA || res == TextToSpeech.LANG_NOT_SUPPORTED) {
-            tts?.setLanguage(Locale.US)
+            tts?.setLanguage(Locale.getDefault())
         }
-        selectCuteFemaleVoice(locale)
-        tts?.setSpeechRate(effectiveRate.coerceIn(0.65f, 1.6f))
-        tts?.setPitch(effectivePitch.coerceIn(0.75f, 1.35f))
+        tts?.setSpeechRate(effectiveRate.coerceIn(0.65f, 1.5f))
+        tts?.setPitch(effectivePitch.coerceIn(0.75f, 1.5f))
 
+        val combinedText = segments.joinToString(". ") { it.text.trim() }.trim()
+        if (combinedText.isBlank()) {
+            speakingCallback?.invoke(false)
+            return
+        }
         val stamp = System.currentTimeMillis()
-        segments.forEachIndexed { idx, seg ->
-            val isFirst = idx == 0
-            val isLast = idx == segments.lastIndex
-            val queueMode = if (isFirst) TextToSpeech.QUEUE_FLUSH else TextToSpeech.QUEUE_ADD
-            val utterId = if (isLast) "zoya_end_$stamp" else "zoya_say_${stamp}_$idx"
-            if (isFirst) {
-                speakingCallback?.invoke(true)
-            }
-            tts?.speak(seg.text, queueMode, null, utterId)
-            if (seg.pauseAfterMs > 0L && !isLast) {
-                tts?.playSilentUtterance(seg.pauseAfterMs, TextToSpeech.QUEUE_ADD, "zoya_pause_${stamp}_$idx")
-            }
+        speakingCallback?.invoke(true)
+        val speakResult = tts?.speak(combinedText, TextToSpeech.QUEUE_FLUSH, null, "zoya_end_$stamp")
+        if (speakResult == TextToSpeech.ERROR) {
+            speakingCallback?.invoke(false)
         }
     }
 
     fun speakCute(
         text: String,
         lang: String,
-        naturalPauseEnabled: Boolean = true
+        naturalPauseEnabled: Boolean = false
     ) {
-        val talkLang = when (lang.lowercase(Locale.ROOT)) {
-            "hindi" -> TalkLanguage.HINDI
-            "urdu" -> TalkLanguage.URDU
-            else -> TalkLanguage.ENGLISH
-        }
-        val rate = 1.15f
-        val pitch = if (talkLang == TalkLanguage.ENGLISH) 1.10f else 1.06f
+        val talkLang = if (lang.equals("english", ignoreCase = true)) TalkLanguage.ENGLISH else TalkLanguage.HINDI
         speak(
             text = text,
             language = talkLang,
-            rate = rate,
-            pitch = pitch,
+            rate = DEFAULT_SPEECH_RATE,
+            pitch = DEFAULT_SPEECH_PITCH,
             cuteVoiceEnabled = true,
             naturalPauseEnabled = naturalPauseEnabled
         )
@@ -797,10 +734,10 @@ class DeviceHardwareHelper(private val context: Context) {
             val camCaptureIntent = Intent(MediaStore.ACTION_IMAGE_CAPTURE).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             val camOk = launchIntent(camIntent, activity) || launchIntent(camCaptureIntent, activity)
             return if (camOk) {
-                ActionExecutionResult(true, "Ho gaya Boss, Camera khol diya")
+                ActionExecutionResult(true, "Abhi kholti hu Mere Babu, Camera khul gaya")
             } else {
                 openPlayStoreSearch("Camera", activity)
-                ActionExecutionResult(false, "Boss, ye app phone me installed nahi hai")
+                ActionExecutionResult(false, "Babu, ye app phone me installed nahi hai")
             }
         }
 
@@ -818,33 +755,41 @@ class DeviceHardwareHelper(private val context: Context) {
                 ),
                 activity = activity
             )
-            if (nativeGalleryOk) return ActionExecutionResult(true, "Ho gaya Boss, Gallery khol diya")
+            if (nativeGalleryOk) return ActionExecutionResult(true, "Lijiye, Gallery khul gayi Meri Jaan")
             val mediaOk = launchIntent(
                 Intent(Intent.ACTION_VIEW, MediaStore.Images.Media.EXTERNAL_CONTENT_URI)
                     .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
                 activity
             )
             return if (mediaOk) {
-                ActionExecutionResult(true, "Ho gaya Boss, Gallery khol diya")
+                ActionExecutionResult(true, "Lijiye, Gallery khul gayi Meri Jaan")
             } else {
                 openPlayStoreSearch("Gallery", activity)
-                ActionExecutionResult(false, "Boss, ye app phone me installed nahi hai")
+                ActionExecutionResult(false, "Babu, ye app phone me installed nahi hai")
             }
         }
 
         if (key == "settings" || key == "setting") {
             val ok = launchIntent(Intent(Settings.ACTION_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK), activity)
             return if (ok) {
-                ActionExecutionResult(true, "Ho gaya Boss, Settings khol diya")
+                ActionExecutionResult(true, "Abhi kholti hu Mere Babu, Settings khul gayi")
             } else {
-                ActionExecutionResult(false, "Boss, ye app phone me installed nahi hai")
+                ActionExecutionResult(false, "Babu, ye app phone me installed nahi hai")
+            }
+        }
+
+        fun liaOpenReply(displayName: String): String {
+            return when {
+                key == "youtube" || key == "yt" -> "Abhi kholti hu Mere Babu"
+                key == "instagram" || key == "insta" -> "Lijiye, Instagram khul gaya Meri Jaan"
+                else -> "Lijiye, $displayName khul gaya Meri Jaan"
             }
         }
 
         val known = knownApps[key]
         if (known != null) {
             if (launchPackageOnly(known.packages, activity)) {
-                return ActionExecutionResult(true, "Ho gaya Boss, ${known.displayName} khol diya")
+                return ActionExecutionResult(true, liaOpenReply(known.displayName))
             }
             // Try dynamic label match before concluding not installed
             val mainIntent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
@@ -857,12 +802,12 @@ class DeviceHardwareHelper(private val context: Context) {
                 val launch = pm.getLaunchIntentForPackage(labelMatched.activityInfo.packageName)
                     ?.apply { addFlags(Intent.FLAG_ACTIVITY_NEW_TASK) }
                 if (launch != null && launchIntent(launch, activity)) {
-                    return ActionExecutionResult(true, "Ho gaya Boss, ${known.displayName} khol diya")
+                    return ActionExecutionResult(true, liaOpenReply(known.displayName))
                 }
             }
             // Package not installed -> try Play Store search and say installed nahi hai
             openPlayStoreSearch(known.displayName, activity)
-            return ActionExecutionResult(false, "Boss, ye app phone me installed nahi hai")
+            return ActionExecutionResult(false, "Babu, ye app phone me installed nahi hai")
         }
 
         // Direct package name support if provided
@@ -871,7 +816,7 @@ class DeviceHardwareHelper(private val context: Context) {
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             }
             if (directLaunch != null && launchIntent(directLaunch, activity)) {
-                return ActionExecutionResult(true, "Ho gaya Boss, $cleaned khol diya")
+                return ActionExecutionResult(true, liaOpenReply(cleaned))
             }
         }
 
@@ -889,13 +834,13 @@ class DeviceHardwareHelper(private val context: Context) {
             }
             if (launch != null && launchIntent(launch, activity)) {
                 val label = matched.loadLabel(pm).toString()
-                return ActionExecutionResult(true, "Ho gaya Boss, $label khol diya")
+                return ActionExecutionResult(true, liaOpenReply(label))
             }
         }
 
         // Package not found -> try Play Store search instead of refusing
         openPlayStoreSearch(cleaned, activity)
-        return ActionExecutionResult(false, "Boss, ye app phone me installed nahi hai")
+        return ActionExecutionResult(false, "Babu, ye app phone me installed nahi hai")
     }
 
     private fun resolveContactNumber(nameOrNumber: String): Pair<String?, String?> {
@@ -2137,14 +2082,13 @@ class DeviceHardwareHelper(private val context: Context) {
                     .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
                     .build()
             )
-            val locale = Locale.forLanguageTag(language.localeTag)
+            val locale = if (language == TalkLanguage.HINDI) Locale("hi", "IN") else Locale.forLanguageTag(language.localeTag)
             val res = tts?.setLanguage(locale)
             if (res == TextToSpeech.LANG_MISSING_DATA || res == TextToSpeech.LANG_NOT_SUPPORTED) {
-                tts?.setLanguage(Locale.US)
+                tts?.setLanguage(Locale.getDefault())
             }
-            selectCuteFemaleVoice(locale)
-            tts?.setSpeechRate(if (language == TalkLanguage.ENGLISH) 0.96f else 0.92f)
-            tts?.setPitch(1.08f)
+            tts?.setSpeechRate(DEFAULT_SPEECH_RATE)
+            tts?.setPitch(DEFAULT_SPEECH_PITCH)
             val params = Bundle().apply {
                 putString(TextToSpeech.Engine.KEY_PARAM_STREAM, AudioManager.STREAM_ALARM.toString())
                 putFloat(TextToSpeech.Engine.KEY_PARAM_VOLUME, 1.0f)

@@ -164,22 +164,88 @@ object ZoyaCommandEngine {
             action == "sos_emergency"
     }
 
+    private val liaSmileClosers = listOf(
+        "... haha, aur kuch Mere Babu?",
+        "... hehe 😊",
+        "... haha, bolte raho Meri Jaan!"
+    )
+    private var liaCloserIdx = 0
+
+    fun decorateLiaWarmReply(raw: String, action: String? = null): String {
+        val trimmed = raw.trim()
+        if (trimmed.isBlank()) return "Haan Mere Babu, main sun rahi hu... haha 😊"
+        if (Regex("(?i)^(?:Error:|Net nahi hai Boss|Boss,\\s*Permission de do\\?)").containsMatchIn(trimmed)) {
+            return trimmed
+        }
+        if (action == "find_my_phone" || action == "offline_net_required") {
+            return trimmed
+        }
+
+        var warm = DeviceHardwareHelper.enforceFemaleZoyaGrammar(trimmed)
+            .replace(Regex("\\bHo gaya Boss\\b", RegexOption.IGNORE_CASE), "Ho gaya Mere Babu")
+            .replace(Regex("\\bKhol di hu Boss\\b", RegexOption.IGNORE_CASE), "Khol di hu Mere Babu")
+            .replace(Regex("\\bChala di hu Boss\\b", RegexOption.IGNORE_CASE), "Chala di hu Meri Jaan")
+            .replace(Regex("\\bLaga di hu Boss\\b", RegexOption.IGNORE_CASE), "Laga di hu Mere Babu")
+            .replace(Regex("\\bBhej di hu Boss\\b", RegexOption.IGNORE_CASE), "Bhej di hu Meri Jaan")
+            .replace(Regex("\\bKar di hu Boss\\b", RegexOption.IGNORE_CASE), "Kar di hu Mere Babu")
+            .replace(Regex("\\bDekhti hu Boss\\b", RegexOption.IGNORE_CASE), "Dekhti hu Mere Babu")
+            .replace(Regex("\\bTheek hai Boss\\b", RegexOption.IGNORE_CASE), "Theek hai Mere Babu")
+            .replace(Regex("\\bMil gaya na Boss\\b", RegexOption.IGNORE_CASE), "Mil gaya na Mere Babu")
+            .replace(Regex("\\bAre Boss,", RegexOption.IGNORE_CASE), "Are Mere Babu,")
+            .replace(Regex("\\bShant ho jao Boss,", RegexOption.IGNORE_CASE), "Shant ho jao Mere Babu,")
+            .replace(Regex("(?<!(?:haha|hehe|hihi)[,.\\s]*)\\bChalo Boss\\b", RegexOption.IGNORE_CASE), "Haha, Chalo Boss")
+            .replace(Regex("\\bYes Boss,", RegexOption.IGNORE_CASE), "Yes Mere Babu,")
+            .replace(Regex("\\bBoliye Boss\\b", RegexOption.IGNORE_CASE), "Bolo Mere Babu")
+            .replace(Regex("\\bBoss,", RegexOption.IGNORE_CASE), "Babu,")
+            .replace(Regex("\\bBoss\\b(?![\\s\\w]*(?:Ready Hai|!|,))", RegexOption.IGNORE_CASE), "Mere Babu")
+
+        val isExactAppLaunch =
+            warm == "Abhi kholti hu Mere Babu" ||
+                warm == "Lijiye, Instagram khul gaya Meri Jaan"
+        val isSensitiveMood =
+            action == "mood_udaas" || action == "mood_neend" || action == "mood_gussa"
+        val alreadySmiling = Regex(
+            "(?i)(?:haha|hehe|hihi|😊|😄|❤️|😘|✨|meri jaan|mere babu|babu\\b)"
+        ).containsMatchIn(warm)
+
+        if (!isExactAppLaunch && !isSensitiveMood && !alreadySmiling) {
+            val closer = liaSmileClosers[liaCloserIdx % liaSmileClosers.size]
+            liaCloserIdx += 1
+            warm = "${warm.trimEnd('.', '!')} $closer"
+        } else if (
+            !isExactAppLaunch &&
+            !isSensitiveMood &&
+            action != null &&
+            !action.startsWith("mood_") &&
+            !Regex("(?i)(?:haha|hehe|hihi|😊|😄|❤️)").containsMatchIn(warm) &&
+            warm.length < 90
+        ) {
+            warm = "$warm ... haha 😊"
+        }
+        return warm
+    }
+
     fun formatOfflineReply(action: String, onlineReply: String): String {
+        if (action.startsWith("mood_")) return onlineReply
         return when {
             action.startsWith("open_app:") ||
                 action == "global_home" ||
                 action == "open_camera" ||
                 action == "open_live_camera" ||
                 action == "open_whiteboard" -> {
-                if (Regex("(?i)(lock\\s*hai|installed\\s*nahi)").containsMatchIn(onlineReply)) onlineReply else "Khol di hu Boss"
+                if (Regex("(?i)(lock\\s*hai|installed\\s*nahi|Mere\\s*Babu|Meri\\s*Jaan)").containsMatchIn(onlineReply)) {
+                    onlineReply
+                } else {
+                    "Abhi kholti hu Mere Babu"
+                }
             }
             action.startsWith("play_music:") ||
                 action.startsWith("vidmate_local:") ||
                 action == "next_song" -> {
-                if (Regex("(?i)nahi\\s*mila").containsMatchIn(onlineReply)) onlineReply else "Chala di hu Boss"
+                if (Regex("(?i)nahi\\s*mila").containsMatchIn(onlineReply)) onlineReply else "Chala di hu Meri Jaan"
             }
-            action.startsWith("call:") || action.startsWith("call_direct:") -> "Laga di hu Boss"
-            action.startsWith("alarm:") || action.startsWith("timer:") || action.startsWith("reminder:") -> "Laga di hu Boss"
+            action.startsWith("call:") || action.startsWith("call_direct:") -> "Laga di hu Mere Babu"
+            action.startsWith("alarm:") || action.startsWith("timer:") || action.startsWith("reminder:") -> "Laga di hu Mere Babu"
             action.startsWith("app_lock:") ||
                 action.startsWith("app_unlock:") ||
                 action == "wifi_on" ||
@@ -192,7 +258,7 @@ object ZoyaCommandEngine {
                 action == "brightness_low" ||
                 action == "open_notifications_panel" ||
                 action == "location_on" ||
-                action == "location_off" -> "Kar di hu Boss"
+                action == "location_off" -> "Kar di hu Mere Babu"
             else -> onlineReply
         }
     }
@@ -325,6 +391,7 @@ object ZoyaCommandEngine {
             if (Regex("(?i)\\b(phone\\s*(?:bahut\\s*)?(?:garam|gram|heat|heating|hot)|garam\\s*ho\\s*raha|heat\\s*ho\\s*raha|thanda\\s*karo|cool\\s*down|phone\\s*cooler|cooler\\s*(?:kholo|open|chalao))\\b").containsMatchIn(lower)) {
                 return "open_phone_cooler"
             }
+            detectMoodSupportCommand(raw)?.let { return it }
             if (Regex("(?i)\\b(joke|jokes|chutkula|chutkule|hasao|funny)\\b").containsMatchIn(lower)) {
                 return "tell_joke"
             }
@@ -959,10 +1026,57 @@ object ZoyaCommandEngine {
                 ActionExecutionResult(true, snap.spokenStatus)
             }
             action == "tell_joke" -> {
-                ActionExecutionResult(true, com.example.data.ZoyaCatalogs.pickFreshHindiJoke())
+                ActionExecutionResult(
+                    true,
+                    "Sunna Babu... ${com.example.data.ZoyaCatalogs.pickFreshHindiJoke()} ... haha, kaisa laga Meri Jaan? 😊"
+                )
             }
             action == "tell_shayari" -> {
                 ActionExecutionResult(true, com.example.data.ZoyaCatalogs.pickFreshCuteShayari())
+            }
+            action == "mood_udaas" -> {
+                val song = com.example.data.ZoyaCatalogs.pickFreshMoodSong()
+                val tracks = hardware.searchVidmateDownloads("")
+                if (!hardware.isNetworkAvailable() && tracks.isNotEmpty()) {
+                    val idx = com.example.data.ZoyaCatalogs.pickFreshVidmateTrackIndex(tracks.size)
+                    val chosen = tracks[idx]
+                    hardware.playLocalTrack(chosen)
+                    ActionExecutionResult(
+                        true,
+                        "Are Boss, kya hua? Main hu na yaha... chalo ek pyara sa gaana sunati hu, man halka ho jayega. Abhi ${chosen.title} chala rahi hu ❤️"
+                    )
+                } else {
+                    hardware.openYouTubeSearch(song, activity, isVideo = false)
+                    ActionExecutionResult(
+                        true,
+                        "Are Boss, kya hua? Main hu na yaha... chalo ek pyara sa gaana sunati hu, man halka ho jayega. Abhi $song chala rahi hu ❤️"
+                    )
+                }
+            }
+            action == "mood_gussa" -> {
+                val joke = com.example.data.ZoyaCatalogs.pickFreshHindiJoke()
+                ActionExecutionResult(
+                    true,
+                    "Shant ho jao Boss, gussa sehat ke liye achha nahi... Ek deep saans lo, main ek funny joke sunati hu... $joke"
+                )
+            }
+            action == "mood_neend" -> {
+                val story = com.example.data.ZoyaCatalogs.pickFreshBedtimeStory()
+                ActionExecutionResult(
+                    true,
+                    "Chalo Boss, main aapko neend wali pyari si kahani sunati hu... aaram se so jaiye... $story"
+                )
+            }
+            action == "mood_bore" -> {
+                val act = com.example.data.ZoyaCatalogs.pickFreshBoreActivity()
+                ActionExecutionResult(
+                    true,
+                    "Bore? Main hote hue? Chalo ek mast wala game khelte hai... ya gaana sunte hai! $act"
+                )
+            }
+            action == "mood_game_play" -> {
+                val act = com.example.data.ZoyaCatalogs.pickFreshBoreActivity()
+                ActionExecutionResult(true, "Chalo Boss, maza aayega! $act")
             }
             action == "open_screen_scanner" -> {
                 if (onNavigateScreen != null) {
@@ -1017,5 +1131,43 @@ object ZoyaCommandEngine {
             .replace(Regex("\\s+"), " ")
             .trim()
         return if (cleanedTarget.isNotBlank()) "open_app:$cleanedTarget" else "global_home"
+    }
+
+    fun detectMoodSupportCommand(raw: String): String? {
+        val lower = raw.lowercase(Locale.ROOT).trim()
+        if (lower.isBlank()) return null
+
+        if (Regex("(?i)\\b(?:man|mann|dil)\\s*(?:nahi|nhi|na)\\s*(?:lag\\s*raha|lag\\s*rha|lag\\s*rahi|lagta|lagti)\\b").containsMatchIn(lower) ||
+            Regex("(?i)\\b(?:udaas|udas|udasi|lonely|akela|akeli|depressed|mood\\s*(?:off|kharab|down)|dil\\s*bura|feeling\\s*sad|bahut\\s*sad|sad\\s*hu|sad\\s*hoon)\\b").containsMatchIn(lower) ||
+            Regex("(?i)\\b(?:thak\\s*gaya|thak\\s*gayi|thak\\s*gyi|thak\\s*sa\\s*gaya|thakan|thaka\\s*hua|bahut\\s*thak|tired|exhausted)\\b").containsMatchIn(lower)
+        ) {
+            return "mood_udaas"
+        }
+
+        if (Regex("(?i)\\b(?:gussa|gusa|angry|anger|frustrated|irritated|chidh|dimag\\s*(?:kharab|garam)|bhadak|bahut\\s*gussa)\\b").containsMatchIn(lower) &&
+            !Regex("(?i)\\b(?:alarm|phone|charge|battery|garam\\s*ho\\s*raha|phone\\s*garam)\\b").containsMatchIn(lower)
+        ) {
+            return "mood_gussa"
+        }
+
+        if (Regex("(?i)\\b(?:neend|nind)\\s*(?:nahi|nhi|na)\\s*(?:aa\\s*rahi|aa\\s*rhi|aa\\s*raha|aati|ati)\\b").containsMatchIn(lower) ||
+            Regex("(?i)\\b(?:so\\s*nahi\\s*(?:pa\\s*raha|pa\\s*rahi|paa\\s*raha|paa\\s*rahi)|insomnia|can'?t\\s*sleep|sone\\s*ka\\s*man\\s*nahi|neend\\s*wali\\s*kahani|lori\\s*sunao|kahani\\s*sunao)\\b").containsMatchIn(lower)
+        ) {
+            return "mood_neend"
+        }
+
+        if (Regex("(?i)\\b(?:bore\\s*ho|bored|boriyat|boring\\s*lag|kuch\\s*karne\\s*ko\\s*nahi|time\\s*pass\\s*nahi|maza\\s*nahi\\s*aa\\s*raha)\\b").containsMatchIn(lower) ||
+            Regex("(?i)^(?:hey\\s+|zoya[,:\\s]+)*bore(?:\\s+hu|\\s+hoon)?$").matches(lower)
+        ) {
+            return "mood_bore"
+        }
+
+        if (Regex("(?i)\\b(?:game\\s*khel|khelte\\s*hai|paheli|riddle|antakshari)\\b").containsMatchIn(lower) &&
+            !Regex("(?i)\\b(?:open|kholo|download|install)\\b").containsMatchIn(lower)
+        ) {
+            return "mood_game_play"
+        }
+
+        return null
     }
 }

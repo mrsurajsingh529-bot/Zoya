@@ -314,7 +314,11 @@ object ZoyaCatalogs {
         "Pappu dukaan pe gaya: Bhaiya ek aisa lock do jo koi na tod sake. Dukaandar: Ye lo bhaiya, ghar ke Wi-Fi ka password badal do, sab line pe aa jayenge!",
         "Boss: Tum office late kyun aaye? Employee: Sir, raste mein board likha tha Aage School Hai Dheere Chalen, to main dheere-dheere aaya!",
         "Chintu ne Google se pucha: Success ka raaz kya hai? Google bola: Pehle phone band karo aur kaam pe lago!",
-        "Dost: Bhai aaj party tu dega na? Main: Bilkul dunga bhai... bas agli salary pe, aur pichli 5 tarikh se wahi chal raha hai!"
+        "Dost: Bhai aaj party tu dega na? Main: Bilkul dunga bhai... bas agli salary pe, aur pichli 5 tarikh se wahi chal raha hai!",
+        "Patni: Suno ji, main kaisi lag rahi hu? Pati: Ekdum Apsara! Patni: Sach? Pati: Haan, bas thoda gussa kam kar do to poori pari lagogi!",
+        "Raju ne exam mein likha: Bhagwan sab janta hai. Teacher ne zero dekar likha: Bhagwan ko full marks, tumhe zero!",
+        "Dost: Yaar gussa bahut aa raha hai. Zoya: Ek kaam karo, thanda paani piyo aur apni purani selfie dekho — hansi aa jayegi!",
+        "Dukaan wala: Bhaiya yeh mirror special hai, ismein dekhne par tension kam hoti hai. Grahak: Kaise? Dukaan wala: Bas aankh band karke dekho!"
     )
 
     val cuteShayari: List<String> = listOf(
@@ -336,25 +340,106 @@ object ZoyaCatalogs {
         "Hawaon ne bhi aaj aapka zikr chhed diya, lagta hai mausam ne bhi aapke mood ka hisaab le liya."
     )
 
+    val moodFavoriteSongs: List<String> = listOf(
+        "Kesariya - Arijit Singh",
+        "Apna Bana Le - Bhediya",
+        "Shayad - Love Aaj Kal",
+        "Agar Tum Saath Ho - Tamasha",
+        "Raataan Lambiyan - Shershaah",
+        "Kun Faya Kun - Rockstar",
+        "Tum Hi Ho - Aashiqui 2",
+        "Dil Diyan Gallan - Atif Aslam",
+        "Tera Ban Jaunga - Kabir Singh",
+        "Channa Mereya - Ae Dil Hai Mushkil",
+        "Ilahi - Yeh Jawaani Hai Deewani",
+        "Phir Le Aaya Dil - Barfi"
+    )
+
+    val bedtimeStories: List<String> = listOf(
+        "Ek chhote se pahadi gaon mein chandni raat ko sab taare aapas mein baatein karte the ki aaj kis thake hue dost ko meethi neend bhejni hai. Hawa ne dheere se khidki par dastak di, aur sukoon ki chadar oodh kar wo dost gehri neend mein kho gaya.",
+        "Ek baar ek chhota sa jugnu tha jo raat ke andhere mein sabko pyara sa rasta dikhata tha. Jab sab so gaye, to jugnu bhi ek phool ki patti par aaram se so gaya aur chand ne uspar apni thandi roshni rakh di.",
+        "Samundar ke kinare ek shaant si naav lehron par dheere-dheere jhool rahi thi. Har lehar ek lori jaisi lagti thi — shhh... ab saari thakaan bhool jao aur meethi neend mein so jao.",
+        "Baadalon ke upar ek Neend Ki Pari rehti thi, jiske paas ek chhoti si shishi mein pyare sapne the. Har raat wo apne sabse pyare doston ke takiye ke paas ek khushnuma sapna rakh kar chali jaati hai.",
+        "Ek ghane jungle mein raat hote hi sab pedon ke patte thandi hawa ke saath dheemi si dhun bajate the. Us dhun ko sunte hi sab panchi aankhein band karke sukoon se so jaate the.",
+        "Ek barf wale pahad ke neeche ek garam chhoti si jhopdi thi, jahan bahar halki boonda-baandi ho rahi thi. Boondon ki tap-tap awaaz sunte hi aankhein apne aap bhaari ho gayi aur neend aa gayi.",
+        "Chanda mama ne ek din sab sitaron se kaha: Aaj mere Boss bahut thake hain, sab milkar aasmaan mein shaant si roshni phailao. Tab se raat aur bhi sukoon bhari ho gayi.",
+        "Ek nadi kinare ek chhota sa bagicha tha jahan raat ki rani ke phool khilte the. Unki halki meethi khushboo hawa mein ghul kar har pareshani ko door le jaati hai aur pyari neend le aati hai."
+    )
+
+    val boreActivities: List<String> = listOf(
+        "Chalo Paheli khelte hain! Bolo: Aisi kaun si cheez hai jo jitni zyada badhti hai, utni hi kam dikhai deti hai? Socho aur batao Boss, ya bolo gaana chalao!",
+        "Antakshari khelte hain Boss! Mera shabd hai DIL — ab aap L se koi gaana ya shabd bolo, ya bol do Zoya gaana chalao!",
+        "Rapid Fire Sach ya Jhoot! Bolo: Kya aapne kabhi bina alarm sune subah time par uthne ka record banaya hai? Haan ya Naa?",
+        "Tongue Twister Challenge Boss! Bina atke 3 baar bolo: Kacha papad, pakka papad! Dekhte hain kitni fast bolte ho!",
+        "Word Chain Game! Main bolti hu ZOYA — ab aakhiri akshar A se koi naya shabd bolo, dekhte hain kaun jeet-ta hai!",
+        "Emoji Movie Guess Boss! Yeh kaun si movie hai: Train, Dil, Violin aur Khet? Hint: Shah Rukh Khan ki classic movie!",
+        "Ek aur Paheli! Woh kya hai jo aapke paas hamesha rehta hai, par log use aapse zyada use karte hain? Hint: Aapka pyaara Naam!",
+        "Chalo music mood banate hain! Bolo kaunsa gaana sunna hai — Arijit Singh, Old Classics, ya Punjabi Beats? Bas naam lo, main abhi bajati hu!"
+    )
+
     private val usedJokeIndices = mutableSetOf<Int>()
+    private var lastJokeIndex = -1
     private val usedShayariIndices = mutableSetOf<Int>()
+    private var lastShayariIndex = -1
+    private val usedMoodSongIndices = mutableSetOf<Int>()
+    private var lastMoodSongIndex = -1
+    private val usedVidmateTrackIndices = mutableSetOf<Int>()
+    private var lastVidmateTrackIndex = -1
+    private val usedStoryIndices = mutableSetOf<Int>()
+    private var lastStoryIndex = -1
+    private val usedBoreIndices = mutableSetOf<Int>()
+    private var lastBoreIndex = -1
+
+    private fun pickNonRepeatingIndex(size: Int, usedSet: MutableSet<Int>, lastIndex: Int): Int {
+        if (size <= 1) return 0
+        if (usedSet.size >= size) usedSet.clear()
+        val available = (0 until size).filter { !usedSet.contains(it) && it != lastIndex }
+            .ifEmpty { (0 until size).filter { it != lastIndex } }
+        val chosen = available.randomOrNull() ?: 0
+        usedSet.add(chosen)
+        return chosen
+    }
 
     @Synchronized
     fun pickFreshHindiJoke(): String {
-        if (usedJokeIndices.size >= hindiJokes.size) usedJokeIndices.clear()
-        val available = hindiJokes.indices.filter { !usedJokeIndices.contains(it) }
-        val chosen = available.randomOrNull() ?: 0
-        usedJokeIndices.add(chosen)
+        val chosen = pickNonRepeatingIndex(hindiJokes.size, usedJokeIndices, lastJokeIndex)
+        lastJokeIndex = chosen
         return hindiJokes[chosen]
     }
 
     @Synchronized
     fun pickFreshCuteShayari(): String {
-        if (usedShayariIndices.size >= cuteShayari.size) usedShayariIndices.clear()
-        val available = cuteShayari.indices.filter { !usedShayariIndices.contains(it) }
-        val chosen = available.randomOrNull() ?: 0
-        usedShayariIndices.add(chosen)
+        val chosen = pickNonRepeatingIndex(cuteShayari.size, usedShayariIndices, lastShayariIndex)
+        lastShayariIndex = chosen
         return cuteShayari[chosen]
+    }
+
+    @Synchronized
+    fun pickFreshMoodSong(): String {
+        val chosen = pickNonRepeatingIndex(moodFavoriteSongs.size, usedMoodSongIndices, lastMoodSongIndex)
+        lastMoodSongIndex = chosen
+        return moodFavoriteSongs[chosen]
+    }
+
+    @Synchronized
+    fun pickFreshVidmateTrackIndex(total: Int): Int {
+        val chosen = pickNonRepeatingIndex(total, usedVidmateTrackIndices, lastVidmateTrackIndex)
+        lastVidmateTrackIndex = chosen
+        return chosen
+    }
+
+    @Synchronized
+    fun pickFreshBedtimeStory(): String {
+        val chosen = pickNonRepeatingIndex(bedtimeStories.size, usedStoryIndices, lastStoryIndex)
+        lastStoryIndex = chosen
+        return bedtimeStories[chosen]
+    }
+
+    @Synchronized
+    fun pickFreshBoreActivity(): String {
+        val chosen = pickNonRepeatingIndex(boreActivities.size, usedBoreIndices, lastBoreIndex)
+        lastBoreIndex = chosen
+        return boreActivities[chosen]
     }
 
     fun getTheme(id: String): ZoyaTheme = themes.find { it.id == id } ?: themes.first()

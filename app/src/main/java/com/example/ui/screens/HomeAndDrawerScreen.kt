@@ -34,12 +34,15 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Chat
+import androidx.compose.material.icons.automirrored.rounded.Message
 import androidx.compose.material.icons.automirrored.rounded.Send
 import androidx.compose.material.icons.rounded.AcUnit
+import androidx.compose.material.icons.rounded.Alarm
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.BatteryChargingFull
 import androidx.compose.material.icons.rounded.Bluetooth
 import androidx.compose.material.icons.rounded.Brush
+import androidx.compose.material.icons.rounded.Call
 import androidx.compose.material.icons.rounded.CameraAlt
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.DarkMode
@@ -52,6 +55,7 @@ import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.LockOpen
 import androidx.compose.material.icons.rounded.Menu
 import androidx.compose.material.icons.rounded.Mic
+import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.material.icons.rounded.NotificationsActive
 import androidx.compose.material.icons.rounded.Palette
 import androidx.compose.material.icons.rounded.RecordVoiceOver
@@ -490,117 +494,338 @@ fun ZoyaHomeScreen(
             }
         }
 
-        Spacer(modifier = Modifier.weight(0.55f))
-
-        // Central Hero Avatar Orb with Equalizer Bars
-        ZoyaAvatarOrb(
-            avatar = avatar,
-            theme = theme,
-            isActive = state.alwaysListeningEnabled || state.isListening || state.isThinking || state.isSpeaking,
-            orb3DEnabled = state.orb3DEnabled,
-            showSideEqualizer = true,
-            orbSize = 166.dp,
-            onClick = { viewModel.navigateTo(AppScreen.LIVE_TALK) }
-        )
-
-        // Optional live reply / error preview bubble
-        if (!state.apiErrorBanner.isNullOrBlank()) {
+        // Middle scrollable section: Hero Orb + All Feature Cards
+        Column(
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxWidth()
+                .verticalScroll(rememberScrollState()),
+            horizontalAlignment = Alignment.CenterHorizontally
+        ) {
             Spacer(modifier = Modifier.height(10.dp))
-            Surface(
-                color = Color(0xFF451212).copy(alpha = 0.9f),
-                shape = RoundedCornerShape(14.dp),
-                border = BorderStroke(1.dp, Color(0xFFEF4444).copy(alpha = 0.6f))
-            ) {
-                Text(
-                    text = state.apiErrorBanner,
-                    color = Color(0xFFFCA5A5),
-                    fontSize = 12.sp,
-                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis
-                )
+
+            // Central Hero Avatar Orb with Equalizer Bars
+            ZoyaAvatarOrb(
+                avatar = avatar,
+                theme = theme,
+                isActive = state.alwaysListeningEnabled || state.isListening || state.isThinking || state.isSpeaking,
+                orb3DEnabled = state.orb3DEnabled,
+                showSideEqualizer = true,
+                orbSize = 156.dp,
+                onClick = { viewModel.navigateTo(AppScreen.LIVE_TALK) }
+            )
+
+            // Optional live reply / error preview bubble
+            if (!state.apiErrorBanner.isNullOrBlank()) {
+                Spacer(modifier = Modifier.height(10.dp))
+                Surface(
+                    color = Color(0xFF451212).copy(alpha = 0.9f),
+                    shape = RoundedCornerShape(14.dp),
+                    border = BorderStroke(1.dp, Color(0xFFEF4444).copy(alpha = 0.6f))
+                ) {
+                    Text(
+                        text = state.apiErrorBanner,
+                        color = Color(0xFFFCA5A5),
+                        fontSize = 12.sp,
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            } else if (state.lastLiveReply.isNotBlank()) {
+                Spacer(modifier = Modifier.height(10.dp))
+                Surface(
+                    color = theme.surface.copy(alpha = 0.85f),
+                    shape = RoundedCornerShape(16.dp),
+                    border = BorderStroke(1.dp, theme.accent.copy(alpha = 0.35f)),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable { viewModel.navigateTo(AppScreen.CHAT_HISTORY) }
+                ) {
+                    Text(
+                        text = state.lastLiveReply,
+                        color = Color.White.copy(alpha = 0.92f),
+                        fontSize = 13.sp,
+                        maxLines = 3,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)
+                    )
+                }
             }
-        } else if (state.lastLiveReply.isNotBlank()) {
-            Spacer(modifier = Modifier.height(10.dp))
-            Surface(
-                color = theme.surface.copy(alpha = 0.85f),
-                shape = RoundedCornerShape(16.dp),
-                border = BorderStroke(1.dp, theme.accent.copy(alpha = 0.35f)),
+
+            Spacer(modifier = Modifier.height(12.dp))
+
+            // 6 Core Feature Cards Grid: Call, Message, App Lock, Music, Offline Mode, Alarm
+            val isOfflineEffective = !state.isDeviceOnline || state.offlineModeDemo
+            val hasGalleryLock = state.lockedApps.any { it.equals("Gallery", ignoreCase = true) }
+            val featureRows = listOf(
+                listOf(
+                    Triple("Call", "Ammi ko call lagao", Icons.Rounded.Call) to Pair(false) { viewModel.navigateTo(AppScreen.CALL_ASSISTANT) },
+                    Triple("Message", "Padho & reply karo", Icons.AutoMirrored.Rounded.Message) to Pair(false) { viewModel.navigateTo(AppScreen.MESSAGE_ANNOUNCER) }
+                ),
+                listOf(
+                    Triple(
+                        "App Lock",
+                        if (state.lockedApps.isNotEmpty()) "${state.lockedApps.size} App Locked" else "Gallery Lock karo",
+                        Icons.Rounded.Lock
+                    ) to Pair(state.lockedApps.isNotEmpty()) {
+                        viewModel.sendMessage(if (hasGalleryLock) "Gallery unlock kar do" else "Gallery lock kar do", activity)
+                    },
+                    Triple("Music", "Gaana chalao", Icons.Rounded.MusicNote) to Pair(false) {
+                        viewModel.sendMessage("Gaana chalao", activity)
+                    }
+                ),
+                listOf(
+                    Triple(
+                        "Offline Mode",
+                        if (isOfflineEffective) "ON • Bina net chalegi" else "OFF • Tap to ON",
+                        if (isOfflineEffective) Icons.Rounded.WifiOff else Icons.Rounded.Wifi
+                    ) to Pair(isOfflineEffective) {
+                        viewModel.setOfflineModeDemo(!state.offlineModeDemo)
+                    },
+                    Triple("Alarm", "7 baje alarm lagao", Icons.Rounded.Alarm) to Pair(false) {
+                        viewModel.navigateTo(AppScreen.REMINDERS)
+                    }
+                )
+            )
+            Column(
+                verticalArrangement = Arrangement.spacedBy(8.dp),
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clickable { viewModel.navigateTo(AppScreen.CHAT_HISTORY) }
+                    .padding(bottom = 8.dp)
             ) {
-                Text(
-                    text = state.lastLiveReply,
-                    color = Color.White.copy(alpha = 0.92f),
-                    fontSize = 13.sp,
-                    maxLines = 3,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)
-                )
+                featureRows.forEach { pairRow ->
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        pairRow.forEach { (meta, actionInfo) ->
+                            val (title, subtitle, icon) = meta
+                            val (highlighted, onCardClick) = actionInfo
+                            Surface(
+                                color = if (highlighted) theme.accent.copy(alpha = 0.22f) else theme.surface.copy(alpha = 0.88f),
+                                shape = RoundedCornerShape(16.dp),
+                                border = BorderStroke(
+                                    1.dp,
+                                    if (highlighted) theme.accent else theme.surfaceBorder.copy(alpha = 0.6f)
+                                ),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .clickable(onClick = onCardClick)
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 10.dp)
+                                ) {
+                                    Box(
+                                        contentAlignment = Alignment.Center,
+                                        modifier = Modifier
+                                            .size(32.dp)
+                                            .clip(RoundedCornerShape(10.dp))
+                                            .background(if (highlighted) theme.accent else theme.accent.copy(alpha = 0.18f))
+                                    ) {
+                                        Icon(
+                                            imageVector = icon,
+                                            contentDescription = title,
+                                            tint = if (highlighted) Color.White else theme.accent,
+                                            modifier = Modifier.size(17.dp)
+                                        )
+                                    }
+                                    Spacer(modifier = Modifier.width(8.dp))
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = title,
+                                            color = Color.White,
+                                            fontSize = 12.5.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        Text(
+                                            text = subtitle,
+                                            color = Color.White.copy(alpha = 0.65f),
+                                            fontSize = 10.sp,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
             }
-        }
 
-        Spacer(modifier = Modifier.weight(0.45f))
+            // Offline FULL Mode Card + App Lock Chips on Home Screen
+            Surface(
+                color = if (isOfflineEffective) Color(0xFF3E2212).copy(alpha = 0.88f) else theme.surface.copy(alpha = 0.72f),
+                shape = RoundedCornerShape(18.dp),
+                border = BorderStroke(
+                    1.dp,
+                    if (isOfflineEffective) Color(0xFFFFB74D).copy(alpha = 0.7f) else theme.surfaceBorder.copy(alpha = 0.5f)
+                ),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(bottom = 8.dp)
+            ) {
+                Column(modifier = Modifier.padding(horizontal = 14.dp, vertical = 9.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Box(
+                            contentAlignment = Alignment.Center,
+                            modifier = Modifier
+                                .size(34.dp)
+                                .clip(CircleShape)
+                                .background(
+                                    if (isOfflineEffective) Color(0xFFFFB74D).copy(alpha = 0.22f)
+                                    else Color.White.copy(alpha = 0.08f)
+                                )
+                        ) {
+                            Icon(
+                                imageVector = if (isOfflineEffective) Icons.Rounded.WifiOff else Icons.Rounded.Wifi,
+                                contentDescription = "Offline FULL Mode",
+                                tint = if (isOfflineEffective) Color(0xFFFFB74D) else Color(0xFF4ADE80),
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
+                        Spacer(modifier = Modifier.width(10.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = if (isOfflineEffective) "Offline FULL Mode Active" else "Offline FULL Mode Ready",
+                                color = Color.White,
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                            Text(
+                                text = if (isOfflineEffective) {
+                                    "Net nahi hai Boss, phir bhi sab kar dungi"
+                                } else {
+                                    "Net bina bhi Apps, Music, Call, Alarm & App Lock ON"
+                                },
+                                color = Color.White.copy(alpha = 0.72f),
+                                fontSize = 11.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        Switch(
+                            checked = isOfflineEffective,
+                            onCheckedChange = { viewModel.setOfflineModeDemo(it) },
+                            colors = SwitchDefaults.colors(
+                                checkedThumbColor = Color.White,
+                                checkedTrackColor = Color(0xFFFF9800),
+                                uncheckedThumbColor = Color.White.copy(alpha = 0.75f),
+                                uncheckedTrackColor = Color.White.copy(alpha = 0.2f),
+                                uncheckedBorderColor = Color.Transparent
+                            ),
+                            modifier = Modifier.height(28.dp)
+                        )
+                    }
+                    if (state.lockedApps.isNotEmpty()) {
+                        Spacer(modifier = Modifier.height(7.dp))
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState())
+                        ) {
+                            state.lockedApps.forEach { lockedApp ->
+                                Surface(
+                                    color = Color(0xFFEF4444).copy(alpha = 0.2f),
+                                    shape = RoundedCornerShape(10.dp),
+                                    border = BorderStroke(1.dp, Color(0xFFEF4444).copy(alpha = 0.45f)),
+                                    modifier = Modifier.clickable { viewModel.unlockAppFromCard(lockedApp) }
+                                ) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.Lock,
+                                            contentDescription = null,
+                                            tint = Color(0xFFFCA5A5),
+                                            modifier = Modifier.size(12.dp)
+                                        )
+                                        Spacer(modifier = Modifier.width(4.dp))
+                                        Text(
+                                            text = "$lockedApp Locked",
+                                            color = Color(0xFFFECACA),
+                                            fontSize = 10.sp,
+                                            fontWeight = FontWeight.SemiBold
+                                        )
+                                        Spacer(modifier = Modifier.width(4.dp))
+                                        Icon(
+                                            imageVector = Icons.Rounded.LockOpen,
+                                            contentDescription = "Unlock",
+                                            tint = Color(0xFF86EFAC),
+                                            modifier = Modifier.size(12.dp)
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
 
-        // Offline FULL Mode Card + App Lock Chips on Home Screen
-        val isOfflineEffective = !state.isDeviceOnline || state.offlineModeDemo
-        Surface(
-            color = if (isOfflineEffective) Color(0xFF3E2212).copy(alpha = 0.88f) else theme.surface.copy(alpha = 0.72f),
-            shape = RoundedCornerShape(18.dp),
-            border = BorderStroke(
-                1.dp,
-                if (isOfflineEffective) Color(0xFFFFB74D).copy(alpha = 0.7f) else theme.surfaceBorder.copy(alpha = 0.5f)
-            ),
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(bottom = 8.dp)
-        ) {
-            Column(modifier = Modifier.padding(horizontal = 14.dp, vertical = 9.dp)) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
+            // Auto Care ON/OFF Quick Card on Home Screen
+            Surface(
+                color = if (state.autoCareEnabled) theme.surface.copy(alpha = 0.92f) else theme.surface.copy(alpha = 0.65f),
+                shape = RoundedCornerShape(18.dp),
+                border = BorderStroke(
+                    1.dp,
+                    if (state.autoCareEnabled) theme.accent.copy(alpha = 0.7f) else theme.surfaceBorder.copy(alpha = 0.5f)
+                ),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(bottom = 8.dp)
+                    .clickable { viewModel.navigateTo(AppScreen.AUTO_CARE) }
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 9.dp)
+                ) {
                     Box(
                         contentAlignment = Alignment.Center,
                         modifier = Modifier
                             .size(34.dp)
                             .clip(CircleShape)
-                            .background(
-                                if (isOfflineEffective) Color(0xFFFFB74D).copy(alpha = 0.22f)
-                                else Color.White.copy(alpha = 0.08f)
-                            )
+                            .background(if (state.autoCareEnabled) theme.accent.copy(alpha = 0.22f) else Color.White.copy(alpha = 0.08f))
                     ) {
                         Icon(
-                            imageVector = if (isOfflineEffective) Icons.Rounded.WifiOff else Icons.Rounded.Wifi,
-                            contentDescription = "Offline FULL Mode",
-                            tint = if (isOfflineEffective) Color(0xFFFFB74D) else Color(0xFF4ADE80),
-                            modifier = Modifier.size(18.dp)
+                            imageVector = Icons.Rounded.HealthAndSafety,
+                            contentDescription = "Auto Care",
+                            tint = if (state.autoCareEnabled) theme.accent else Color.White.copy(alpha = 0.55f),
+                            modifier = Modifier.size(19.dp)
                         )
                     }
                     Spacer(modifier = Modifier.width(10.dp))
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            text = if (isOfflineEffective) "Offline FULL Mode Active" else "Offline FULL Mode Ready",
+                            text = if (state.autoCareEnabled) "Auto Care ON" else "Auto Care OFF",
                             color = Color.White,
                             fontSize = 13.sp,
                             fontWeight = FontWeight.Bold
                         )
+                        val thresholdText = if (state.autoCareThresholdMinutes == 60) "1h" else "${state.autoCareThresholdMinutes}m"
+                        val careSubtitle = if (state.autoCareEnabled) {
+                            "${state.autoCareContinuousMinutes}m / $thresholdText • ${mood.emoji} ${mood.name}"
+                        } else {
+                            "Tap to configure break & night care"
+                        }
                         Text(
-                            text = if (isOfflineEffective) {
-                                "Net nahi hai Boss, phir bhi sab kar dungi"
-                            } else {
-                                "Net bina bhi Apps, Music, Call, Alarm & App Lock ON"
-                            },
-                            color = Color.White.copy(alpha = 0.72f),
+                            text = careSubtitle,
+                            color = Color.White.copy(alpha = 0.65f),
                             fontSize = 11.sp,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
                     }
                     Switch(
-                        checked = isOfflineEffective,
-                        onCheckedChange = { viewModel.setOfflineModeDemo(it) },
+                        checked = state.autoCareEnabled,
+                        onCheckedChange = { viewModel.setAutoCareEnabled(it, speakFeedback = false) },
                         colors = SwitchDefaults.colors(
                             checkedThumbColor = Color.White,
-                            checkedTrackColor = Color(0xFFFF9800),
+                            checkedTrackColor = theme.accent,
                             uncheckedThumbColor = Color.White.copy(alpha = 0.75f),
                             uncheckedTrackColor = Color.White.copy(alpha = 0.2f),
                             uncheckedBorderColor = Color.Transparent
@@ -608,258 +833,149 @@ fun ZoyaHomeScreen(
                         modifier = Modifier.height(28.dp)
                     )
                 }
-                if (state.lockedApps.isNotEmpty()) {
-                    Spacer(modifier = Modifier.height(7.dp))
-                    Row(
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .horizontalScroll(rememberScrollState())
-                    ) {
-                        state.lockedApps.forEach { lockedApp ->
-                            Surface(
-                                color = Color(0xFFEF4444).copy(alpha = 0.2f),
-                                shape = RoundedCornerShape(10.dp),
-                                border = BorderStroke(1.dp, Color(0xFFEF4444).copy(alpha = 0.45f)),
-                                modifier = Modifier.clickable { viewModel.unlockAppFromCard(lockedApp) }
-                            ) {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp)
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Rounded.Lock,
-                                        contentDescription = null,
-                                        tint = Color(0xFFFCA5A5),
-                                        modifier = Modifier.size(12.dp)
-                                    )
-                                    Spacer(modifier = Modifier.width(4.dp))
-                                    Text(
-                                        text = "$lockedApp Locked",
-                                        color = Color(0xFFFECACA),
-                                        fontSize = 10.sp,
-                                        fontWeight = FontWeight.SemiBold
-                                    )
-                                    Spacer(modifier = Modifier.width(4.dp))
-                                    Icon(
-                                        imageVector = Icons.Rounded.LockOpen,
-                                        contentDescription = "Unlock",
-                                        tint = Color(0xFF86EFAC),
-                                        modifier = Modifier.size(12.dp)
-                                    )
-                                }
-                            }
-                        }
-                    }
-                }
             }
-        }
 
-        // Auto Care ON/OFF Quick Card on Home Screen
-        Surface(
-            color = if (state.autoCareEnabled) theme.surface.copy(alpha = 0.92f) else theme.surface.copy(alpha = 0.65f),
-            shape = RoundedCornerShape(18.dp),
-            border = BorderStroke(
-                1.dp,
-                if (state.autoCareEnabled) theme.accent.copy(alpha = 0.7f) else theme.surfaceBorder.copy(alpha = 0.5f)
-            ),
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(bottom = 8.dp)
-                .clickable { viewModel.navigateTo(AppScreen.AUTO_CARE) }
-        ) {
+            // Orange Gradient "Phone Dhoondo 📱" Quick Trigger on Home Screen
+            FindMyPhoneOrangeButton(
+                onClick = {
+                    (activity as? com.example.MainActivity)?.ensureFindPhonePermissions()
+                    viewModel.startFindMyPhone(activity)
+                },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(bottom = 10.dp)
+            )
+
+            // Quick Action Chips Row
             Row(
-                verticalAlignment = Alignment.CenterVertically,
-                modifier = Modifier.padding(horizontal = 14.dp, vertical = 9.dp)
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState())
             ) {
-                Box(
-                    contentAlignment = Alignment.Center,
-                    modifier = Modifier
-                        .size(34.dp)
-                        .clip(CircleShape)
-                        .background(if (state.autoCareEnabled) theme.accent.copy(alpha = 0.22f) else Color.White.copy(alpha = 0.08f))
+                QuickHomeChip(
+                    icon = Icons.Rounded.Shield,
+                    label = if (state.touchGuardArmed) "Guard ON" else "Touch Guard",
+                    highlighted = state.touchGuardArmed,
+                    theme = theme,
+                    onClick = { viewModel.navigateTo(AppScreen.TOUCH_GUARD) }
+                )
+                QuickHomeChip(
+                    icon = Icons.Rounded.Brush,
+                    label = "Whiteboard",
+                    highlighted = false,
+                    theme = theme,
+                    onClick = { viewModel.navigateTo(AppScreen.WHITEBOARD) }
+                )
+                QuickHomeChip(
+                    icon = Icons.Rounded.AutoAwesome,
+                    label = "Edge Lighting",
+                    highlighted = state.edgeLightingEnabled,
+                    theme = theme,
+                    onClick = { viewModel.navigateTo(AppScreen.EDGE_LIGHTING) }
+                )
+                QuickHomeChip(
+                    icon = Icons.Rounded.GraphicEq,
+                    label = "Live Talk",
+                    highlighted = false,
+                    theme = theme,
+                    onClick = { viewModel.navigateTo(AppScreen.LIVE_TALK) }
+                )
+                QuickHomeChip(
+                    icon = Icons.Rounded.Tune,
+                    label = "Controls",
+                    highlighted = false,
+                    theme = theme,
+                    onClick = { viewModel.navigateTo(AppScreen.DEVICE_CONTROLS) }
+                )
+                QuickHomeChip(
+                    icon = Icons.Rounded.BatteryChargingFull,
+                    label = "Battery ${state.batteryLevel}%",
+                    highlighted = state.isCharging,
+                    theme = theme,
+                    onClick = { viewModel.navigateTo(AppScreen.BATTERY_ANNOUNCER) }
+                )
+                QuickHomeChip(
+                    icon = Icons.Rounded.AcUnit,
+                    label = "Cooler",
+                    highlighted = false,
+                    theme = theme,
+                    onClick = { viewModel.navigateTo(AppScreen.PHONE_COOLER) }
+                )
+                QuickHomeChip(
+                    icon = Icons.Rounded.WbSunny,
+                    label = "Briefing",
+                    highlighted = false,
+                    theme = theme,
+                    onClick = { viewModel.navigateTo(AppScreen.GOOD_MORNING) }
+                )
+            }
+
+            Spacer(modifier = Modifier.height(10.dp))
+
+            // Status & Mood Pill
+            Surface(
+                color = theme.surface.copy(alpha = 0.85f),
+                shape = CircleShape,
+                border = BorderStroke(1.dp, theme.surfaceBorder.copy(alpha = 0.7f)),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable { viewModel.navigateTo(AppScreen.PERSONA_MOOD) }
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 9.dp)
                 ) {
-                    Icon(
-                        imageVector = Icons.Rounded.HealthAndSafety,
-                        contentDescription = "Auto Care",
-                        tint = if (state.autoCareEnabled) theme.accent else Color.White.copy(alpha = 0.55f),
-                        modifier = Modifier.size(19.dp)
+                    Box(
+                        modifier = Modifier
+                            .size(7.dp)
+                            .clip(CircleShape)
+                            .background(if (state.alwaysListeningEnabled || state.isListening) Color(0xFF10B981) else theme.accent)
                     )
-                }
-                Spacer(modifier = Modifier.width(10.dp))
-                Column(modifier = Modifier.weight(1f)) {
+                    Spacer(modifier = Modifier.width(8.dp))
                     Text(
-                        text = if (state.autoCareEnabled) "Auto Care ON" else "Auto Care OFF",
-                        color = Color.White,
-                        fontSize = 13.sp,
-                        fontWeight = FontWeight.Bold
-                    )
-                    val thresholdText = if (state.autoCareThresholdMinutes == 60) "1h" else "${state.autoCareThresholdMinutes}m"
-                    val careSubtitle = if (state.autoCareEnabled) {
-                        "${state.autoCareContinuousMinutes}m / $thresholdText • ${mood.emoji} ${mood.name}"
-                    } else {
-                        "Tap to configure break & night care"
-                    }
-                    Text(
-                        text = careSubtitle,
-                        color = Color.White.copy(alpha = 0.65f),
-                        fontSize = 11.sp,
+                        text = when {
+                            state.voiceUnderstoodFlash -> "Samajh gayi Mere Babu, abhi kar deti hu"
+                            state.isThinking -> "Zoya soch rahi hai..."
+                            state.isSpeaking -> "Zoya bol rahi hai..."
+                            state.conversationModeActive -> if (
+                                state.lastLiveTranscript.isNotBlank() &&
+                                state.lastLiveTranscript != "Aur bolo Babu, main sun rahi hu" &&
+                                state.lastLiveTranscript != "Sun rahi hu Boss... bolte raho" &&
+                                state.lastLiveTranscript != "Listening..."
+                            ) "Aur bolo Babu, main sun rahi hu • ${state.lastLiveTranscript}" else "Aur bolo Babu, main sun rahi hu (${state.conversationSecondsLeft}s)"
+                            state.alwaysListeningEnabled -> if (
+                                state.lastLiveTranscript.isNotBlank() &&
+                                state.lastLiveTranscript != "Aur bolo Babu, main sun rahi hu" &&
+                                state.lastLiveTranscript != "Sun rahi hu Boss... bolte raho" &&
+                                state.lastLiveTranscript != "Listening..."
+                            ) "Aur bolo Babu, main sun rahi hu • ${state.lastLiveTranscript}" else "Aur bolo Babu, main sun rahi hu"
+                            state.isListening -> if (
+                                state.lastLiveTranscript.isNotBlank() &&
+                                state.lastLiveTranscript != "Aur bolo Babu, main sun rahi hu" &&
+                                state.lastLiveTranscript != "Sun rahi hu Boss... bolte raho" &&
+                                state.lastLiveTranscript != "Listening..."
+                            ) "Aur bolo Babu, main sun rahi hu • ${state.lastLiveTranscript}" else "Aur bolo Babu, main sun rahi hu"
+                            else -> "\"Hey ${state.assistantName.ifBlank { "Zoya" }}\" bolo..."
+                        },
+                        color = Color.White.copy(alpha = 0.85f),
+                        fontSize = 12.sp,
                         maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f)
+                    )
+                    Text(
+                        text = "${mood.emoji} ${mood.name}",
+                        color = theme.accent,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1
                     )
                 }
-                Switch(
-                    checked = state.autoCareEnabled,
-                    onCheckedChange = { viewModel.setAutoCareEnabled(it, speakFeedback = false) },
-                    colors = SwitchDefaults.colors(
-                        checkedThumbColor = Color.White,
-                        checkedTrackColor = theme.accent,
-                        uncheckedThumbColor = Color.White.copy(alpha = 0.75f),
-                        uncheckedTrackColor = Color.White.copy(alpha = 0.2f),
-                        uncheckedBorderColor = Color.Transparent
-                    ),
-                    modifier = Modifier.height(28.dp)
-                )
             }
+
+            Spacer(modifier = Modifier.height(10.dp))
         }
-
-        // Orange Gradient "Phone Dhoondo 📱" Quick Trigger on Home Screen
-        FindMyPhoneOrangeButton(
-            onClick = {
-                (activity as? com.example.MainActivity)?.ensureFindPhonePermissions()
-                viewModel.startFindMyPhone(activity)
-            },
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(bottom = 10.dp)
-        )
-
-        // Quick Action Chips Row (Touch Guard, Whiteboard, Edge Lighting, Live Talk, Controls)
-        Row(
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            modifier = Modifier
-                .fillMaxWidth()
-                .horizontalScroll(rememberScrollState())
-        ) {
-            QuickHomeChip(
-                icon = Icons.Rounded.Shield,
-                label = if (state.touchGuardArmed) "Guard ON" else "Touch Guard",
-                highlighted = state.touchGuardArmed,
-                theme = theme,
-                onClick = { viewModel.navigateTo(AppScreen.TOUCH_GUARD) }
-            )
-            QuickHomeChip(
-                icon = Icons.Rounded.Brush,
-                label = "Whiteboard",
-                highlighted = false,
-                theme = theme,
-                onClick = { viewModel.navigateTo(AppScreen.WHITEBOARD) }
-            )
-            QuickHomeChip(
-                icon = Icons.Rounded.AutoAwesome,
-                label = "Edge Lighting",
-                highlighted = state.edgeLightingEnabled,
-                theme = theme,
-                onClick = { viewModel.navigateTo(AppScreen.EDGE_LIGHTING) }
-            )
-            QuickHomeChip(
-                icon = Icons.Rounded.GraphicEq,
-                label = "Live Talk",
-                highlighted = false,
-                theme = theme,
-                onClick = { viewModel.navigateTo(AppScreen.LIVE_TALK) }
-            )
-            QuickHomeChip(
-                icon = Icons.Rounded.Tune,
-                label = "Controls",
-                highlighted = false,
-                theme = theme,
-                onClick = { viewModel.navigateTo(AppScreen.DEVICE_CONTROLS) }
-            )
-            QuickHomeChip(
-                icon = Icons.Rounded.BatteryChargingFull,
-                label = "Battery ${state.batteryLevel}%",
-                highlighted = state.isCharging,
-                theme = theme,
-                onClick = { viewModel.navigateTo(AppScreen.BATTERY_ANNOUNCER) }
-            )
-            QuickHomeChip(
-                icon = Icons.Rounded.AcUnit,
-                label = "Cooler",
-                highlighted = false,
-                theme = theme,
-                onClick = { viewModel.navigateTo(AppScreen.PHONE_COOLER) }
-            )
-            QuickHomeChip(
-                icon = Icons.Rounded.WbSunny,
-                label = "Briefing",
-                highlighted = false,
-                theme = theme,
-                onClick = { viewModel.navigateTo(AppScreen.GOOD_MORNING) }
-            )
-        }
-
-        Spacer(modifier = Modifier.height(10.dp))
-
-        // Status & Mood Pill ("Hey Zoya bolo...  Bestie / Dost")
-        Surface(
-            color = theme.surface.copy(alpha = 0.85f),
-            shape = CircleShape,
-            border = BorderStroke(1.dp, theme.surfaceBorder.copy(alpha = 0.7f)),
-            modifier = Modifier
-                .fillMaxWidth()
-                .clickable { viewModel.navigateTo(AppScreen.PERSONA_MOOD) }
-        ) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                modifier = Modifier.padding(horizontal = 14.dp, vertical = 9.dp)
-            ) {
-                Box(
-                    modifier = Modifier
-                        .size(7.dp)
-                        .clip(CircleShape)
-                        .background(if (state.alwaysListeningEnabled || state.isListening) Color(0xFF10B981) else theme.accent)
-                )
-                Spacer(modifier = Modifier.width(8.dp))
-                Text(
-                    text = when {
-                        state.voiceUnderstoodFlash -> "Ho gaya Boss, samajh gayi, ab kar deti hu"
-                        state.isThinking -> "Zoya soch rahi hai..."
-                        state.isSpeaking -> "Zoya bol rahi hai..."
-                        state.conversationModeActive -> if (
-                            state.lastLiveTranscript.isNotBlank() &&
-                            state.lastLiveTranscript != "Sun rahi hu Boss... bolte raho" &&
-                            state.lastLiveTranscript != "Listening..."
-                        ) "Sun rahi hu Boss... bolte raho • ${state.lastLiveTranscript}" else "Sun rahi hu Boss... bolte raho (${state.conversationSecondsLeft}s)"
-                        state.alwaysListeningEnabled -> if (
-                            state.lastLiveTranscript.isNotBlank() &&
-                            state.lastLiveTranscript != "Sun rahi hu Boss... bolte raho" &&
-                            state.lastLiveTranscript != "Listening..."
-                        ) "Sun rahi hu Boss... bolte raho • ${state.lastLiveTranscript}" else "Sun rahi hu Boss... bolte raho"
-                        state.isListening -> if (
-                            state.lastLiveTranscript.isNotBlank() &&
-                            state.lastLiveTranscript != "Sun rahi hu Boss... bolte raho" &&
-                            state.lastLiveTranscript != "Listening..."
-                        ) "Sun rahi hu Boss... bolte raho • ${state.lastLiveTranscript}" else "Sun rahi hu Boss... bolte raho"
-                        else -> "\"Hey ${state.assistantName.ifBlank { "Zoya" }}\" bolo..."
-                    },
-                    color = Color.White.copy(alpha = 0.85f),
-                    fontSize = 12.sp,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f)
-                )
-                Text(
-                    text = "${mood.emoji} ${mood.name}",
-                    color = theme.accent,
-                    fontSize = 12.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    maxLines = 1
-                )
-            }
-        }
-
-        Spacer(modifier = Modifier.height(10.dp))
 
         // Type a message... Input Bar
         Surface(
@@ -985,9 +1101,9 @@ fun ZoyaHomeScreen(
         Spacer(modifier = Modifier.height(6.dp))
         Text(
             text = when {
-                state.voiceUnderstoodFlash -> "Ho gaya Boss, samajh gayi, ab kar deti hu"
-                state.conversationModeActive -> "Sun rahi hu Boss... bolte raho (${state.conversationSecondsLeft}s)"
-                state.alwaysListeningEnabled || state.isListening -> "Sun rahi hu Boss... bolte raho"
+                state.voiceUnderstoodFlash -> "Samajh gayi Mere Babu, abhi kar deti hu"
+                state.conversationModeActive -> "Aur bolo Babu, main sun rahi hu (${state.conversationSecondsLeft}s)"
+                state.alwaysListeningEnabled || state.isListening -> "Aur bolo Babu, main sun rahi hu"
                 else -> "Always Listening OFF"
             },
             color = if (state.alwaysListeningEnabled || state.isListening) {

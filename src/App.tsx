@@ -66,11 +66,13 @@ import {
   buildScreenScanSummary,
   buildYouTubeQueueForQuery,
   capturePreviewViewportPngDataUrl,
+  decorateLiaWarmReply,
   detectAppLockCommand,
-  enforceFemaleZoyaGrammar,
   detectFeatureLastCommand,
+  detectMoodSupportCommand,
   detectPhoneLockIntent,
   estimateBatteryDoctorInfo,
+  VOICE_LISTENING_PROMPT,
   fetchLiveWeatherHindi,
   formatNaturalReminder,
   formatOfflineActionReply,
@@ -85,8 +87,12 @@ import {
   openExternalLink,
   openWhatsAppShare,
   parseReminderSchedule,
+  pickFreshBedtimeStory,
+  pickFreshBoreActivity,
   pickFreshCuteShayari,
   pickFreshHindiJoke,
+  pickFreshMoodSong,
+  pickFreshVidmateTrackIndex,
   pickNaturalAlertSpeech,
   playGentleReminderChime,
   resolvePlayStoreAppMeta,
@@ -207,9 +213,22 @@ function loadInitialSettings(): ZoyaPersistentSettings {
       cuteVoiceEnabled: parsed.cuteVoiceEnabled ?? true,
       naturalPauseEnabled: parsed.naturalPauseEnabled ?? true,
       speechRate:
-        parsed.speechRate === undefined || parsed.speechRate === 0.88 || parsed.speechRate === 0.94
-          ? 1.15
+        parsed.speechRate === undefined ||
+        parsed.speechRate === 0.85 ||
+        parsed.speechRate === 0.88 ||
+        parsed.speechRate === 0.9 ||
+        parsed.speechRate === 0.94 ||
+        parsed.speechRate === 1.15
+          ? 1.0
           : parsed.speechRate,
+      speechPitch:
+        parsed.speechPitch === undefined ||
+        parsed.speechPitch === 1.06 ||
+        parsed.speechPitch === 1.12 ||
+        parsed.speechPitch === 1.14 ||
+        parsed.speechPitch === 1.3
+          ? 1.0
+          : parsed.speechPitch,
       hardwareState: {
         ...DEFAULT_PERSISTENT_STATE.hardwareState,
         ...(parsed.hardwareState ?? {}),
@@ -860,9 +879,11 @@ export default function App() {
       () => {
         isSpeakingRef.current = false;
         setIsSpeaking(false);
-        // LIA continuous loop: auto-restart listening 1 second after reply finishes
+        // LIA continuous loop: never stop after speaking — immediately keep listening!
         if (alwaysListeningRef.current) {
-          scheduleContinuousMic(1000);
+          activateConversationWindow(120);
+          setLastTranscript(VOICE_LISTENING_PROMPT);
+          scheduleContinuousMic(400);
         }
       },
       settings.cuteVoiceEnabled ?? true,
@@ -1646,21 +1667,21 @@ export default function App() {
       );
       if (lockedMatch) {
         showStatusToast(`${lockedMatch} Lock hai 🔒`);
-        return `Boss, ${lockedMatch} abhi lock hai! Kholne ke liye bolo: ${lockedMatch} unlock kar do`;
+        return `Babu, ${lockedMatch} abhi lock hai! Kholne ke liye bolo: ${lockedMatch} unlock kar do`;
       }
       if (key === 'home' || key === 'home screen' || key === 'homescreen') {
         navigateTo('HOME');
-        return isOfflineModeRef.current ? 'Khol di hu Boss' : 'Ho gaya Boss, Home Screen pe aa gayi';
+        return 'Lijiye, Home Screen aa gayi Meri Jaan';
       }
       if (key === 'orb' || key === 'floating orb') {
         updateSettings({ floatingOrbOverlay: true, alwaysListeningEnabled: true, wakeWordEnabled: true });
-        return 'Ho gaya Boss, Floating Orb active kar diya';
+        return 'Ho gaya Mere Babu, Floating Orb active kar di hu';
       }
       if (key === 'gallery' || key === 'photos') {
         navigateTo('SCREEN_SCANNER');
         setScreenScannerScene('GALLERY');
-        showStatusToast(isOfflineModeRef.current ? OFFLINE_PREVIEW_NOTICE : 'Gallery khol di hu Boss');
-        return isOfflineModeRef.current ? 'Khol di hu Boss' : 'Ho gaya Boss, Gallery khol di!';
+        showStatusToast(isOfflineModeRef.current ? OFFLINE_PREVIEW_NOTICE : 'Gallery khul gayi Meri Jaan');
+        return 'Lijiye, Gallery khul gayi Meri Jaan';
       }
       const webMap: Record<string, { label: string; url: string }> = {
         youtube: { label: 'YouTube', url: 'https://www.youtube.com' },
@@ -1681,11 +1702,11 @@ export default function App() {
       };
       if (key === 'settings' || key === 'setting') {
         navigateTo('SETTINGS');
-        return isOfflineModeRef.current ? 'Khol di hu Boss' : 'Ho gaya Boss, Settings khol di';
+        return 'Abhi kholti hu Mere Babu, Settings khul gayi';
       }
       if (key === 'camera') {
         navigateTo('LIVE_CAMERA');
-        return isOfflineModeRef.current ? 'Khol di hu Boss' : 'Ho gaya Boss, Camera khol diya';
+        return 'Abhi kholti hu Mere Babu, Camera khul gaya';
       }
       const target = webMap[key];
       if (target) {
@@ -1694,14 +1715,20 @@ export default function App() {
         } else {
           showStatusToast(`${target.label} Offline Launch · ${OFFLINE_PREVIEW_NOTICE}`);
         }
-        return isOfflineModeRef.current ? 'Khol di hu Boss' : `Ho gaya Boss, ${target.label} khol diya`;
+        if (key === 'youtube' || key === 'yt') {
+          return 'Abhi kholti hu Mere Babu';
+        }
+        if (key === 'instagram' || key === 'insta') {
+          return 'Lijiye, Instagram khul gaya Meri Jaan';
+        }
+        return `Lijiye, ${target.label} khul gaya Meri Jaan`;
       }
       if (!isOfflineModeRef.current) {
         openExternalLink(`https://play.google.com/store/search?q=${encodeURIComponent(appName)}&c=apps`);
-        return 'Boss, ye app phone me installed nahi hai';
+        return 'Babu, ye app phone me installed nahi hai';
       }
       showStatusToast(`${appName} Offline Launch · ${OFFLINE_PREVIEW_NOTICE}`);
-      return 'Khol di hu Boss';
+      return 'Abhi kholti hu Mere Babu';
     }
     if (action.startsWith('vidmate_local:')) {
       const q = action.slice('vidmate_local:'.length).trim();
@@ -1927,10 +1954,39 @@ export default function App() {
       return 'Dekhti hu Boss';
     }
     if (action === 'tell_joke') {
-      return pickFreshHindiJoke();
+      return `Sunna Babu... ${pickFreshHindiJoke()} ... haha, kaisa laga Meri Jaan? 😊`;
     }
     if (action === 'tell_shayari') {
       return pickFreshCuteShayari();
+    }
+    if (action === 'mood_udaas') {
+      const song = pickFreshMoodSong();
+      if (isOfflineModeRef.current) {
+        const idx = pickFreshVidmateTrackIndex(PREVIEW_VIDMATE_TRACKS.length);
+        const track = PREVIEW_VIDMATE_TRACKS[idx] ?? PREVIEW_VIDMATE_TRACKS[0];
+        startMiniPlayerPlaylist(PREVIEW_VIDMATE_TRACKS, idx);
+        showStatusToast(`Vidmate downloaded gaana "${track.title}" chala di hu Boss 🎵`);
+        return `Are Boss, kya hua? Main hu na yaha... chalo ek pyara sa gaana sunati hu, man halka ho jayega. Abhi ${track.title} chala rahi hu ❤️`;
+      }
+      startYouTubePlayer(song, 'music');
+      showStatusToast(`YouTube / Vidmate par "${song}" chala di hu Boss 🎵`);
+      return `Are Boss, kya hua? Main hu na yaha... chalo ek pyara sa gaana sunati hu, man halka ho jayega. Abhi ${song} chala rahi hu ❤️`;
+    }
+    if (action === 'mood_gussa') {
+      const joke = pickFreshHindiJoke();
+      return `Shant ho jao Boss, gussa sehat ke liye achha nahi... Ek deep saans lo, main ek funny joke sunati hu... ${joke}`;
+    }
+    if (action === 'mood_neend') {
+      const story = pickFreshBedtimeStory();
+      return `Chalo Boss, main aapko neend wali pyari si kahani sunati hu... aaram se so jaiye... ${story}`;
+    }
+    if (action === 'mood_bore') {
+      const activity = pickFreshBoreActivity();
+      return `Bore? Main hote hue? Chalo ek mast wala game khelte hai... ya gaana sunte hai! ${activity}`;
+    }
+    if (action === 'mood_game_play') {
+      const activity = pickFreshBoreActivity();
+      return `Haha, Chalo Boss, maza aayega! ${activity}`;
     }
     if (action.startsWith('save_user_name:')) {
       const cleanName = action.slice('save_user_name:'.length).trim();
@@ -2276,6 +2332,11 @@ export default function App() {
         )
       ) {
         return 'open_phone_cooler';
+      }
+      // Mood Feature: Udaas / Gussa / Neend / Bore
+      const moodAction = detectMoodSupportCommand(raw);
+      if (moodAction) {
+        return moodAction;
       }
       // Feature 8B: Masti Option C (Joke, Shayari, Name Memory, Weather)
       if (/\b(joke|jokes|chutkula|chutkule|hasao|funny)\b/i.test(lower)) {
@@ -2737,7 +2798,9 @@ export default function App() {
       errorMessage?: string | null;
     }
   ) => {
-    const cleanReply = enforceFemaleZoyaGrammar(replyText.trim()) || 'Haan Boss, sun rahi hoon!';
+    const cleanReply =
+      decorateLiaWarmReply(replyText.trim(), options?.actionBadge) ||
+      'Haan Mere Babu, main sun rahi hu!';
     const aiMsg: ChatMessage = {
       id: `a_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
       isUser: false,
@@ -2756,11 +2819,15 @@ export default function App() {
     }
     isThinkingRef.current = false;
     setIsThinking(false);
-    // Reply format: write text to state/UI first, then speak the exact same text aloud
+    if (alwaysListeningRef.current) {
+      activateConversationWindow(120);
+    }
+    // Reply format: write text to state/UI first, then speak the exact same text immediately
     if (!options?.skipSpeech) {
-      window.setTimeout(() => {
-        speakRef.current(cleanReply);
-      }, 30);
+      speakRef.current(cleanReply);
+    } else if (alwaysListeningRef.current) {
+      setLastTranscript(VOICE_LISTENING_PROMPT);
+      scheduleContinuousMic(400);
     }
   };
 
@@ -3100,7 +3167,7 @@ export default function App() {
           const inConversation = conversationDeadlineRef.current > Date.now();
 
           if (matched) {
-            activateConversationWindow(30);
+            activateConversationWindow(120);
             triggerVoiceUnderstoodAck();
             if (!remainder) {
               // Spoken greeting like "Hello Zoya" / "Hy Zoya": reply in BOTH text + voice!
@@ -3112,14 +3179,14 @@ export default function App() {
           }
 
           if (inConversation || !wakeWordEnabledRef.current) {
-            activateConversationWindow(30);
+            activateConversationWindow(120);
             triggerVoiceUnderstoodAck();
             sendMessageRef.current(spoken);
             return;
           }
 
-          // Background wake-word waiting: restart listening cleanly in 500ms
-          scheduleContinuousMic(500);
+          // Background wake-word waiting: restart listening cleanly in 400ms
+          scheduleContinuousMic(400);
           return;
         }
 
@@ -3183,8 +3250,8 @@ export default function App() {
       wakeWordEnabled: next ? true : settings.wakeWordEnabled,
     });
     if (next) {
-      activateConversationWindow(30);
-      speak('Always listening ab on hai. Ab tap ki zaroorat nahi, seedha boliye.');
+      activateConversationWindow(120);
+      speak('Always listening ab ON hai Mere Babu... haha, ab tap ki zaroorat nahi, Aur bolo Babu, main sun rahi hu!');
     } else {
       clearMicRestartTimer();
       stopVoiceRecognition();
@@ -3560,6 +3627,20 @@ export default function App() {
               setVoiceBanner({ userCommand: 'Saari History Mitao', zoyaReply: clearedMsg });
               showStatusToast(clearedMsg);
               speak(clearedMsg);
+            }}
+            onTriggerMood={(moodKey) => {
+              const cmdMap = {
+                udaas: 'Zoya, udaas hu',
+                gussa: 'Zoya, gussa aa raha hai',
+                neend: 'Zoya, neend nahi aa rahi',
+                bore: 'Zoya, bore ho raha hu',
+              } as const;
+              const cmd = cmdMap[moodKey];
+              const reply = executeDeviceAction(`mood_${moodKey}`, cmd);
+              setLastReply(reply);
+              setVoiceBanner({ userCommand: cmd, zoyaReply: reply });
+              speak(reply);
+              return reply;
             }}
           />
         )}

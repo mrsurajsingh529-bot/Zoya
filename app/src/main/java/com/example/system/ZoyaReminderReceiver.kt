@@ -134,18 +134,13 @@ class ZoyaReminderReceiver : BroadcastReceiver() {
         // Safety timeout so BroadcastReceiver never leaks ANR window
         handler.postDelayed({ finishOnce() }, 9500L)
 
-        ttsRef = TextToSpeech(appContext) { status ->
-            if (status != TextToSpeech.SUCCESS) {
-                finishOnce()
-                return@TextToSpeech
+        fun configureAndSpeak(tts: TextToSpeech) {
+            val resLang = tts.setLanguage(Locale("hi", "IN"))
+            if (resLang == TextToSpeech.LANG_MISSING_DATA || resLang == TextToSpeech.LANG_NOT_SUPPORTED) {
+                tts.setLanguage(Locale.getDefault())
             }
-            val tts = ttsRef ?: run {
-                finishOnce()
-                return@TextToSpeech
-            }
-            tts.language = Locale("hi", "IN")
-            tts.setPitch(1.06f)
-            tts.setSpeechRate(0.90f)
+            tts.setPitch(1.0f)
+            tts.setSpeechRate(1.0f)
             tts.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
                 override fun onStart(utteranceId: String?) {}
                 override fun onDone(utteranceId: String?) {
@@ -159,6 +154,15 @@ class ZoyaReminderReceiver : BroadcastReceiver() {
             })
             val res = tts.speak(spokenText, TextToSpeech.QUEUE_FLUSH, null, "zoya_rem_${System.currentTimeMillis()}")
             if (res == TextToSpeech.ERROR) {
+                finishOnce()
+            }
+        }
+
+        ttsRef = TextToSpeech(appContext) { status ->
+            val current = ttsRef
+            if (status == TextToSpeech.SUCCESS && current != null) {
+                configureAndSpeak(current)
+            } else {
                 finishOnce()
             }
         }

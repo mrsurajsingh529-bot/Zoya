@@ -161,7 +161,7 @@ class ZoyaVoiceService : Service() {
                 val charName = state.assistantName.ifBlank { "Zoya" }
                 updateNotification(
                     "$charName is listening - Tap orb to open",
-                    if (state.alwaysListeningEnabled) "Continuous listening active" else "Say Hey $charName to talk"
+                    if (state.alwaysListeningEnabled) "Aur bolo Babu, main sun rahi hu" else "Say Hey $charName to talk"
                 )
             }
         }
@@ -413,7 +413,7 @@ class ZoyaVoiceService : Service() {
 
         stopRecognizerInternal()
         if (speakPrompt) {
-            speakBg("Haan Boss, boliye?")
+            speakBg("Haan Mere Babu, Aur bolo Babu, main sun rahi hu!")
         } else {
             scheduleRestart(150L)
         }
@@ -805,11 +805,12 @@ class ZoyaVoiceService : Service() {
                 return
             }
             val outcome = executeServiceOrEngineAction(immediateAction)
-            val replyText = if (offlineEffective) {
+            val baseReply = if (offlineEffective) {
                 ZoyaCommandEngine.formatOfflineReply(immediateAction, outcome.reply)
             } else {
                 outcome.reply
             }
+            val replyText = ZoyaCommandEngine.decorateLiaWarmReply(baseReply, immediateAction)
             saveChatTurn(clean, replyText, immediateAction)
             isProcessingCommand = false
             val charName = currentState.assistantName.ifBlank { "Zoya" }
@@ -854,20 +855,20 @@ class ZoyaVoiceService : Service() {
                 apiKeyOverride = currentState.geminiApiKey
             )
 
-            var finalReply = result.reply
+            var finalReply = ZoyaCommandEngine.decorateLiaWarmReply(result.reply, result.action)
             var actionTag = result.action ?: ZoyaCommandEngine.detectLocalCommand(clean)
             if (actionTag == null && ZoyaCommandEngine.isRefusalReply(finalReply)) {
                 actionTag = ZoyaCommandEngine.fallbackActionForRefusal(clean)
             }
             if (actionTag != null) {
                 val outcome = executeServiceOrEngineAction(actionTag)
-                finalReply = outcome.reply
+                finalReply = ZoyaCommandEngine.decorateLiaWarmReply(outcome.reply, actionTag)
             } else if (result.error != null) {
                 finalReply = result.error
             }
 
             if (finalReply.isBlank()) {
-                finalReply = "Boliye Boss?"
+                finalReply = "Aur bolo Babu, main sun rahi hu!"
             }
 
             saveChatTurn(clean, finalReply, actionTag)
@@ -957,7 +958,10 @@ class ZoyaVoiceService : Service() {
                 return ActionExecutionResult(true, "Dekhti hu Boss")
             }
             "tell_joke" -> {
-                return ActionExecutionResult(true, ZoyaCatalogs.pickFreshHindiJoke())
+                return ActionExecutionResult(
+                    true,
+                    "Sunna Babu... ${ZoyaCatalogs.pickFreshHindiJoke()} ... haha, kaisa laga Meri Jaan? 😊"
+                )
             }
             "tell_shayari" -> {
                 return ActionExecutionResult(true, ZoyaCatalogs.pickFreshCuteShayari())
@@ -1359,9 +1363,9 @@ class ZoyaVoiceService : Service() {
         const val CHANNEL_ID = "zoya_voice_channel"
         const val NOTIFICATION_ID = 4701
 
-        private const val CONVERSATION_WINDOW_MS = 30_000L
-        private const val RESTART_AFTER_TTS_MS = 1000L
-        private const val RESTART_AFTER_ERROR_MS = 500L
+        private const val CONVERSATION_WINDOW_MS = 120_000L
+        private const val RESTART_AFTER_TTS_MS = 450L
+        private const val RESTART_AFTER_ERROR_MS = 400L
 
         const val EXTRA_OPEN_CONVERSATION = "extra_open_conversation"
         const val EXTRA_CONVERSATION_REMAINING_MS = "extra_conversation_remaining_ms"

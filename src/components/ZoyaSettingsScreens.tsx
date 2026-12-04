@@ -158,6 +158,7 @@ export const SettingsScreen: React.FC<{
   onUpdate: (patch: Partial<ZoyaPersistentSettings>) => void;
   onUpdateHw: (patch: Partial<DeviceHardwareState>) => void;
   onClearHistory: () => void;
+  onTriggerMood?: (moodKey: 'udaas' | 'gussa' | 'neend' | 'bore') => string;
 }> = ({
   state,
   theme,
@@ -168,11 +169,15 @@ export const SettingsScreen: React.FC<{
   onUpdate,
   onUpdateHw,
   onClearHistory,
+  onTriggerMood,
 }) => {
   const allowedCount = ZOYA_PERMISSIONS.filter((p) => state.permissionGrantedMap[p.id]).length;
   const activeMood = getMoodById(state.selectedMoodId);
   const kbUsed = Math.round((state.memories.reduce((a, m) => a + m.fact.length, 0) + 280) / 25) + 8;
   const [historyClearedConfirm, setHistoryClearedConfirm] = useState(false);
+  const [moodCardOpen, setMoodCardOpen] = useState(false);
+  const [moodCardReply, setMoodCardReply] = useState<string | null>(null);
+  const [selectedQuickMood, setSelectedQuickMood] = useState<'udaas' | 'gussa' | 'neend' | 'bore' | null>(null);
 
   const entries: Array<{ title: string; subtitle: string; icon: React.ReactNode; target: AppScreen }> = [
     {
@@ -249,14 +254,18 @@ export const SettingsScreen: React.FC<{
           <ToggleRow
             icon={<Volume2 className="w-5 h-5" />}
             title="Voice: Ladki ki Awaaz ON"
-            subtitle={state.cuteVoiceEnabled ? 'Ladki ki Awaaz ON hai' : 'Default Voice Active'}
+            subtitle={
+              state.cuteVoiceEnabled
+                ? 'Default Voice Active · Speed 1.0 · Pitch 1.0'
+                : 'Custom Voice Speed Active'
+            }
             checked={state.cuteVoiceEnabled}
             theme={theme}
             onChange={(next) =>
               onUpdate({
                 cuteVoiceEnabled: next,
-                speechRate: next ? 1.15 : state.speechRate,
-                speechPitch: next ? 1.06 : state.speechPitch,
+                speechRate: next ? 1.0 : state.speechRate,
+                speechPitch: next ? 1.0 : state.speechPitch,
               })
             }
           />
@@ -368,6 +377,86 @@ export const SettingsScreen: React.FC<{
             <span className="text-xs font-semibold text-white/70">About</span>
             <span className="text-xs font-extrabold text-white">Zoya - Banayi Suraj Ne</span>
           </div>
+        </div>
+
+        {/* Mood - Kaisa Lag Raha Hai? */}
+        <div
+          className="rounded-2xl p-3.5 border space-y-3"
+          style={{
+            backgroundColor: theme.surface,
+            borderColor: moodCardOpen ? `${theme.accent}99` : theme.surfaceBorder,
+          }}
+        >
+          <button
+            type="button"
+            onClick={() => setMoodCardOpen((prev) => !prev)}
+            className="w-full flex items-center gap-3 text-left cursor-pointer"
+          >
+            <span
+              className="w-10 h-10 rounded-xl flex items-center justify-center text-white shrink-0"
+              style={{ backgroundColor: theme.accent }}
+            >
+              <Heart className="w-5 h-5" />
+            </span>
+            <div className="flex-1 min-w-0">
+              <div className="text-sm font-bold text-white truncate">Mood - Kaisa Lag Raha Hai?</div>
+              <div className="text-xs text-white/60 truncate">
+                {moodCardOpen ? 'Apna mood chuno Boss, Zoya saath hai ❤️' : 'Click karo: Udaas / Gussa / Neend / Bore'}
+              </div>
+            </div>
+            <ChevronDown
+              className={`w-5 h-5 text-white/60 shrink-0 transition-transform ${moodCardOpen ? 'rotate-180' : ''}`}
+            />
+          </button>
+
+          {moodCardOpen && (
+            <div className="space-y-2.5 pt-1">
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                {(
+                  [
+                    { key: 'udaas', label: 'Udaas', emoji: '😔', color: '#EC4899' },
+                    { key: 'gussa', label: 'Gussa', emoji: '😤', color: '#F97316' },
+                    { key: 'neend', label: 'Neend', emoji: '😴', color: '#6366F1' },
+                    { key: 'bore', label: 'Bore', emoji: '🥱', color: '#10B981' },
+                  ] as const
+                ).map((item) => {
+                  const active = selectedQuickMood === item.key;
+                  return (
+                    <button
+                      key={item.key}
+                      type="button"
+                      onClick={() => {
+                        setSelectedQuickMood(item.key);
+                        const reply = onTriggerMood?.(item.key) ?? null;
+                        if (reply) setMoodCardReply(reply);
+                      }}
+                      className="py-2.5 px-3 rounded-xl border text-xs font-extrabold text-white flex items-center justify-center gap-1.5 transition-all cursor-pointer active:scale-95"
+                      style={{
+                        backgroundColor: active ? item.color : `${item.color}28`,
+                        borderColor: active ? item.color : `${item.color}66`,
+                      }}
+                    >
+                      <span>{item.emoji}</span>
+                      <span>{item.label}</span>
+                    </button>
+                  );
+                })}
+              </div>
+
+              {moodCardReply && (
+                <div
+                  className="rounded-xl p-3 border text-xs leading-relaxed text-white/95"
+                  style={{
+                    backgroundColor: 'rgba(255,255,255,0.06)',
+                    borderColor: `${theme.accent}55`,
+                  }}
+                >
+                  <span className="font-bold text-pink-300">Zoya: </span>
+                  {moodCardReply}
+                </div>
+              )}
+            </div>
+          )}
         </div>
 
         <div
@@ -2348,12 +2437,12 @@ export const VoiceSpeedOverlayScreen: React.FC<{
 
   return (
     <div className="flex flex-col h-full w-full max-w-2xl mx-auto">
-      <ZoyaSubScreenTopBar title="Awaaz, Speed & Overlay" subtitle="Natural female voice & pauses" onBack={onBack} />
+      <ZoyaSubScreenTopBar title="Awaaz, Speed & Overlay" subtitle="Default device voice • instant reply" onBack={onBack} />
       <div className="flex-1 overflow-y-auto p-4 space-y-3">
         <ToggleRow
           icon={<Heart className="w-5 h-5" />}
-          title="Natural Hindi Female Voice"
-          subtitle="Real human tone · Hindi: 1.06 pitch, 1.15x (natural speed)"
+          title="Default Voice (Normal)"
+          subtitle="Device Default Voice · Speed 1.0, Pitch 1.0 (sab voice allow)"
           checked={cuteEnabled}
           theme={theme}
           onChange={(enabled) => {
@@ -2373,7 +2462,7 @@ export const VoiceSpeedOverlayScreen: React.FC<{
         <ToggleRow
           icon={<AudioLines className="w-5 h-5" />}
           title="Natural Sentence Pauses"
-          subtitle="Har sentence ke baad halka sa ruk kar bolegi"
+          subtitle="Turant bina rukawat bolegi"
           checked={naturalPause}
           theme={theme}
           onChange={(v) => onUpdate({ naturalPauseEnabled: v })}
@@ -2388,7 +2477,7 @@ export const VoiceSpeedOverlayScreen: React.FC<{
             type="range"
             min={0.7}
             max={1.5}
-            step={0.02}
+            step={0.01}
             value={displayRate}
             onChange={(e) => onUpdate({ cuteVoiceEnabled: false, speechRate: Number(e.target.value) })}
             className="w-full accent-[#FF6A1A] cursor-pointer"
@@ -2400,7 +2489,7 @@ export const VoiceSpeedOverlayScreen: React.FC<{
           <input
             type="range"
             min={0.8}
-            max={1.35}
+            max={1.5}
             step={0.02}
             value={displayPitch}
             onChange={(e) => onUpdate({ cuteVoiceEnabled: false, speechPitch: Number(e.target.value) })}

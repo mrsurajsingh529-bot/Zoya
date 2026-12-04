@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
+  AlarmClock,
   AudioLines,
   BatteryCharging,
   BellRing,
@@ -13,8 +14,10 @@ import {
   Menu,
   MessageSquare,
   Mic,
+  Music,
   Palette,
   Paintbrush,
+  Phone,
   ScanEye,
   Send,
   Settings,
@@ -323,232 +326,308 @@ export const HomeScreen: React.FC<{
         Zoya Ready Hai Boss - Sab Check Ho Gaya
       </div>
 
-      {/* Center Hero Orb */}
-      <div className="flex-1 flex flex-col items-center justify-center py-4 min-h-0">
-        <ZoyaAvatarOrb
-          avatar={avatar}
-          theme={theme}
-          isActive={alwaysOn || isListening || isThinking || isSpeaking}
-          orb3DEnabled={state.orb3DEnabled}
-          showSideEqualizer={true}
-          sizePx={164}
-          onClick={() => onNavigate('LIVE_TALK')}
-        />
+      {/* Middle Scrollable Hero + Cards */}
+      <div className="flex-1 overflow-y-auto no-scrollbar min-h-0 flex flex-col">
+        {/* Center Hero Orb */}
+        <div className="flex flex-col items-center justify-center py-3 shrink-0">
+          <ZoyaAvatarOrb
+            avatar={avatar}
+            theme={theme}
+            isActive={alwaysOn || isListening || isThinking || isSpeaking}
+            orb3DEnabled={state.orb3DEnabled}
+            showSideEqualizer={true}
+            sizePx={154}
+            onClick={() => onNavigate('LIVE_TALK')}
+          />
 
-        {apiError ? (
-          <div className="mt-4 w-full rounded-2xl px-4 py-2.5 text-xs text-red-200 bg-red-950/70 border border-red-500/40">
-            {apiError}
-          </div>
-        ) : lastReply ? (
-          <button
-            type="button"
-            onClick={() => onNavigate('CHAT_HISTORY')}
-            className="mt-4 w-full text-left rounded-2xl px-4 py-3 text-sm text-white/90 border transition-colors cursor-pointer"
-            style={{
-              backgroundColor: `${theme.surface}DD`,
-              borderColor: `${theme.accent}55`,
-            }}
-          >
-            <p className="line-clamp-3">{lastReply}</p>
-          </button>
-        ) : null}
-      </div>
-
-      {/* Offline FULL Mode Card */}
-      <div
-        className="w-full mb-2 px-3.5 py-2 rounded-2xl border shrink-0"
-        style={{
-          backgroundColor: isOfflineMode ? 'rgba(245, 158, 11, 0.14)' : `${theme.surface}AA`,
-          borderColor: isOfflineMode ? 'rgba(245, 158, 11, 0.5)' : theme.surfaceBorder,
-        }}
-      >
-        <div className="flex items-center justify-between gap-2.5">
-          <div className="flex items-center gap-2.5 min-w-0 flex-1">
-            <span
-              className="w-8 h-8 rounded-full flex items-center justify-center shrink-0"
+          {apiError ? (
+            <div className="mt-3 w-full rounded-2xl px-4 py-2.5 text-xs text-red-200 bg-red-950/70 border border-red-500/40">
+              {apiError}
+            </div>
+          ) : lastReply ? (
+            <button
+              type="button"
+              onClick={() => onNavigate('CHAT_HISTORY')}
+              className="mt-3 w-full text-left rounded-2xl px-4 py-2.5 text-sm text-white/90 border transition-colors cursor-pointer"
               style={{
-                backgroundColor: isOfflineMode ? 'rgba(245, 158, 11, 0.25)' : 'rgba(16, 185, 129, 0.18)',
-                color: isOfflineMode ? '#FBBF24' : '#34D399',
+                backgroundColor: `${theme.surface}DD`,
+                borderColor: `${theme.accent}55`,
               }}
             >
-              {isOfflineMode ? <WifiOff className="w-4 h-4" /> : <Wifi className="w-4 h-4" />}
+              <p className="line-clamp-3">{lastReply}</p>
+            </button>
+          ) : null}
+        </div>
+
+        {/* 6 Main Feature Cards Grid (Call, Message, App Lock, Music, Offline Mode, Alarm) */}
+        <div className="grid grid-cols-2 sm:grid-cols-3 gap-2 mb-2.5 shrink-0">
+          {[
+            {
+              title: 'Call',
+              subtitle: 'Ammi ko call lagao',
+              icon: <Phone className="w-4 h-4" />,
+              active: false,
+              onClick: () => onNavigate('CALL_ASSISTANT'),
+            },
+            {
+              title: 'Message',
+              subtitle: 'Padho & reply karo',
+              icon: <MessageSquare className="w-4 h-4" />,
+              active: false,
+              onClick: () => onNavigate('MESSAGE_ANNOUNCER'),
+            },
+            {
+              title: 'App Lock',
+              subtitle: lockedApps.length > 0 ? `${lockedApps.length} App Locked` : 'Gallery Lock karo',
+              icon: <Lock className="w-4 h-4" />,
+              active: lockedApps.length > 0,
+              onClick: () => onSendMessage(lockedApps.includes('Gallery') ? 'Gallery unlock kar do' : 'Gallery lock kar do'),
+            },
+            {
+              title: 'Music',
+              subtitle: 'Gaana chalao',
+              icon: <Music className="w-4 h-4" />,
+              active: false,
+              onClick: () => onSendMessage('Gaana chalao'),
+            },
+            {
+              title: 'Offline Mode',
+              subtitle: isOfflineMode ? 'ON • Bina net chalegi' : 'OFF • Tap to ON',
+              icon: isOfflineMode ? <WifiOff className="w-4 h-4" /> : <Wifi className="w-4 h-4" />,
+              active: isOfflineMode,
+              onClick: () => onToggleOfflineMode(!Boolean(state.offlineModeDemo)),
+            },
+            {
+              title: 'Alarm',
+              subtitle: '7 baje alarm lagao',
+              icon: <AlarmClock className="w-4 h-4" />,
+              active: false,
+              onClick: () => onNavigate('REMINDERS'),
+            },
+          ].map((card) => (
+            <button
+              key={card.title}
+              type="button"
+              onClick={card.onClick}
+              className="flex items-center gap-2.5 px-3 py-2.5 rounded-2xl border text-left transition-transform active:scale-[0.98] cursor-pointer"
+              style={{
+                backgroundColor: card.active ? `${theme.accent}26` : `${theme.surface}DD`,
+                borderColor: card.active ? `${theme.accent}AA` : theme.surfaceBorder,
+              }}
+            >
+              <span
+                className="w-8 h-8 rounded-xl flex items-center justify-center shrink-0"
+                style={{
+                  backgroundColor: card.active ? theme.accent : `${theme.accent}24`,
+                  color: card.active ? '#FFFFFF' : theme.accent,
+                }}
+              >
+                {card.icon}
+              </span>
+              <div className="min-w-0 flex-1">
+                <div className="text-xs font-bold text-white truncate">{card.title}</div>
+                <div className="text-[10px] text-white/65 truncate">{card.subtitle}</div>
+              </div>
+            </button>
+          ))}
+        </div>
+
+        {/* Offline FULL Mode Card */}
+        <div
+          className="w-full mb-2 px-3.5 py-2 rounded-2xl border shrink-0"
+          style={{
+            backgroundColor: isOfflineMode ? 'rgba(245, 158, 11, 0.14)' : `${theme.surface}AA`,
+            borderColor: isOfflineMode ? 'rgba(245, 158, 11, 0.5)' : theme.surfaceBorder,
+          }}
+        >
+          <div className="flex items-center justify-between gap-2.5">
+            <div className="flex items-center gap-2.5 min-w-0 flex-1">
+              <span
+                className="w-8 h-8 rounded-full flex items-center justify-center shrink-0"
+                style={{
+                  backgroundColor: isOfflineMode ? 'rgba(245, 158, 11, 0.25)' : 'rgba(16, 185, 129, 0.18)',
+                  color: isOfflineMode ? '#FBBF24' : '#34D399',
+                }}
+              >
+                {isOfflineMode ? <WifiOff className="w-4 h-4" /> : <Wifi className="w-4 h-4" />}
+              </span>
+              <div className="min-w-0">
+                <div className="text-xs font-bold text-white truncate">
+                  {isOfflineMode ? 'Offline FULL Mode ACTIVE' : 'Offline FULL Mode Ready'}
+                </div>
+                <div className="text-[10px] text-white/65 truncate">{OFFLINE_PREVIEW_NOTICE}</div>
+              </div>
+            </div>
+            <button
+              type="button"
+              role="switch"
+              aria-checked={isOfflineMode}
+              aria-label="Toggle Offline FULL Mode"
+              onClick={() => onToggleOfflineMode(!Boolean(state.offlineModeDemo))}
+              className="w-11 h-6 rounded-full p-0.5 flex items-center transition-colors cursor-pointer shrink-0"
+              style={{ backgroundColor: isOfflineMode ? '#F59E0B' : 'rgba(255,255,255,0.2)' }}
+            >
+              <span
+                className="w-5 h-5 rounded-full bg-white shadow transition-transform"
+                style={{ transform: isOfflineMode ? 'translateX(20px)' : 'translateX(0px)' }}
+              />
+            </button>
+          </div>
+          {lockedApps.length > 0 && (
+            <div className="mt-2 pt-1.5 border-t border-white/10 flex items-center gap-1.5 flex-wrap">
+              <span className="inline-flex items-center gap-1 text-[10px] font-semibold text-amber-200/90">
+                <Lock className="w-3 h-3" /> Locked:
+              </span>
+              {lockedApps.map((app) => (
+                <button
+                  key={app}
+                  type="button"
+                  onClick={() => onUnlockApp(app)}
+                  className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-white/10 hover:bg-white/20 text-[10px] font-medium text-white cursor-pointer"
+                  title={`Tap to unlock ${app}`}
+                >
+                  {app} <Unlock className="w-2.5 h-2.5 text-emerald-300" />
+                </button>
+              ))}
+            </div>
+          )}
+        </div>
+
+        {/* Auto Care ON/OFF Quick Card */}
+        <div
+          className="w-full mb-2 px-3.5 py-2.5 rounded-2xl border flex items-center justify-between gap-3 shrink-0"
+          style={{
+            backgroundColor: state.autoCareEnabled ? `${theme.surface}EE` : `${theme.surface}99`,
+            borderColor: state.autoCareEnabled ? `${theme.accent}AA` : theme.surfaceBorder,
+          }}
+        >
+          <button
+            type="button"
+            onClick={() => onNavigate('AUTO_CARE')}
+            className="flex items-center gap-2.5 min-w-0 flex-1 text-left cursor-pointer"
+          >
+            <span
+              className="w-9 h-9 rounded-full flex items-center justify-center shrink-0"
+              style={{
+                backgroundColor: state.autoCareEnabled ? `${theme.accent}30` : 'rgba(255,255,255,0.08)',
+                color: state.autoCareEnabled ? theme.accent : 'rgba(255,255,255,0.55)',
+              }}
+            >
+              <HeartPulse className="w-4 h-4" />
             </span>
             <div className="min-w-0">
               <div className="text-xs font-bold text-white truncate">
-                {isOfflineMode ? 'Offline FULL Mode ACTIVE' : 'Offline FULL Mode Ready'}
+                {state.autoCareEnabled ? 'Auto Care ON' : 'Auto Care OFF'}
               </div>
-              <div className="text-[10px] text-white/65 truncate">{OFFLINE_PREVIEW_NOTICE}</div>
+              <div className="text-[11px] text-white/65 truncate">
+                {state.autoCareEnabled
+                  ? `${autoCareContinuousMinutes}m / ${state.autoCareThresholdMinutes === 60 ? '1h' : `${state.autoCareThresholdMinutes}m`} · ${mood.emoji} ${mood.name}`
+                  : 'Tap to configure break & night care'}
+              </div>
             </div>
-          </div>
+          </button>
           <button
             type="button"
             role="switch"
-            aria-checked={isOfflineMode}
-            aria-label="Toggle Offline FULL Mode"
-            onClick={() => onToggleOfflineMode(!Boolean(state.offlineModeDemo))}
+            aria-checked={state.autoCareEnabled}
+            aria-label="Toggle Auto Care"
+            onClick={() => onToggleAutoCare(!state.autoCareEnabled)}
             className="w-11 h-6 rounded-full p-0.5 flex items-center transition-colors cursor-pointer shrink-0"
-            style={{ backgroundColor: isOfflineMode ? '#F59E0B' : 'rgba(255,255,255,0.2)' }}
+            style={{ backgroundColor: state.autoCareEnabled ? theme.accent : 'rgba(255,255,255,0.2)' }}
           >
             <span
               className="w-5 h-5 rounded-full bg-white shadow transition-transform"
-              style={{ transform: isOfflineMode ? 'translateX(20px)' : 'translateX(0px)' }}
+              style={{ transform: state.autoCareEnabled ? 'translateX(20px)' : 'translateX(0px)' }}
             />
           </button>
         </div>
-        {lockedApps.length > 0 && (
-          <div className="mt-2 pt-1.5 border-t border-white/10 flex items-center gap-1.5 flex-wrap">
-            <span className="inline-flex items-center gap-1 text-[10px] font-semibold text-amber-200/90">
-              <Lock className="w-3 h-3" /> Locked:
+
+        {/* Orange Gradient "Phone Dhoondo 📱" Quick Trigger */}
+        <button
+          type="button"
+          onClick={onFindMyPhone}
+          className="w-full mb-2.5 px-4 py-3 rounded-2xl border border-white/25 flex items-center justify-between gap-3 text-left shadow-lg active:scale-[0.99] transition-transform cursor-pointer shrink-0"
+          style={{
+            background: 'linear-gradient(90deg, #FF4D00 0%, #FF7A18 55%, #FFA53B 100%)',
+          }}
+        >
+          <div className="flex items-center gap-3 min-w-0">
+            <span className="w-9 h-9 rounded-full bg-white/20 flex items-center justify-center shrink-0">
+              <BellRing className="w-5 h-5 text-white" />
             </span>
-            {lockedApps.map((app) => (
-              <button
-                key={app}
-                type="button"
-                onClick={() => onUnlockApp(app)}
-                className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-white/10 hover:bg-white/20 text-[10px] font-medium text-white cursor-pointer"
-                title={`Tap to unlock ${app}`}
-              >
-                {app} <Unlock className="w-2.5 h-2.5 text-emerald-300" />
-              </button>
-            ))}
-          </div>
-        )}
-      </div>
-
-      {/* Auto Care ON/OFF Quick Card */}
-      <div
-        className="w-full mb-2 px-3.5 py-2.5 rounded-2xl border flex items-center justify-between gap-3 shrink-0"
-        style={{
-          backgroundColor: state.autoCareEnabled ? `${theme.surface}EE` : `${theme.surface}99`,
-          borderColor: state.autoCareEnabled ? `${theme.accent}AA` : theme.surfaceBorder,
-        }}
-      >
-        <button
-          type="button"
-          onClick={() => onNavigate('AUTO_CARE')}
-          className="flex items-center gap-2.5 min-w-0 flex-1 text-left cursor-pointer"
-        >
-          <span
-            className="w-9 h-9 rounded-full flex items-center justify-center shrink-0"
-            style={{
-              backgroundColor: state.autoCareEnabled ? `${theme.accent}30` : 'rgba(255,255,255,0.08)',
-              color: state.autoCareEnabled ? theme.accent : 'rgba(255,255,255,0.55)',
-            }}
-          >
-            <HeartPulse className="w-4 h-4" />
-          </span>
-          <div className="min-w-0">
-            <div className="text-xs font-bold text-white truncate">
-              {state.autoCareEnabled ? 'Auto Care ON' : 'Auto Care OFF'}
-            </div>
-            <div className="text-[11px] text-white/65 truncate">
-              {state.autoCareEnabled
-                ? `${autoCareContinuousMinutes}m / ${state.autoCareThresholdMinutes === 60 ? '1h' : `${state.autoCareThresholdMinutes}m`} · ${mood.emoji} ${mood.name}`
-                : 'Tap to configure break & night care'}
+            <div className="min-w-0">
+              <div className="text-sm font-bold text-white truncate">Phone Dhoondo 📱</div>
+              <div className="text-[11px] text-white/90 truncate">Full Alarm · Flash 5x · Vibrate 3x</div>
             </div>
           </div>
-        </button>
-        <button
-          type="button"
-          role="switch"
-          aria-checked={state.autoCareEnabled}
-          aria-label="Toggle Auto Care"
-          onClick={() => onToggleAutoCare(!state.autoCareEnabled)}
-          className="w-11 h-6 rounded-full p-0.5 flex items-center transition-colors cursor-pointer shrink-0"
-          style={{ backgroundColor: state.autoCareEnabled ? theme.accent : 'rgba(255,255,255,0.2)' }}
-        >
-          <span
-            className="w-5 h-5 rounded-full bg-white shadow transition-transform"
-            style={{ transform: state.autoCareEnabled ? 'translateX(20px)' : 'translateX(0px)' }}
-          />
-        </button>
-      </div>
-
-      {/* Orange Gradient "Phone Dhoondo 📱" Quick Trigger */}
-      <button
-        type="button"
-        onClick={onFindMyPhone}
-        className="w-full mb-2.5 px-4 py-3 rounded-2xl border border-white/25 flex items-center justify-between gap-3 text-left shadow-lg active:scale-[0.99] transition-transform cursor-pointer shrink-0"
-        style={{
-          background: 'linear-gradient(90deg, #FF4D00 0%, #FF7A18 55%, #FFA53B 100%)',
-        }}
-      >
-        <div className="flex items-center gap-3 min-w-0">
-          <span className="w-9 h-9 rounded-full bg-white/20 flex items-center justify-center shrink-0">
-            <BellRing className="w-5 h-5 text-white" />
+          <span className="px-2.5 py-1 rounded-lg bg-white text-[#7C2D12] text-[11px] font-extrabold shrink-0">
+            RING
           </span>
-          <div className="min-w-0">
-            <div className="text-sm font-bold text-white truncate">Phone Dhoondo 📱</div>
-            <div className="text-[11px] text-white/90 truncate">Full Alarm · Flash 5x · Vibrate 3x</div>
-          </div>
+        </button>
+
+        {/* Quick Action Row */}
+        <div className="flex items-center gap-2 overflow-x-auto pb-2 shrink-0 no-scrollbar">
+          {[
+            { label: touchGuardArmed ? 'Guard ON' : 'Touch Guard', icon: <Shield className="w-3.5 h-3.5" />, screen: 'TOUCH_GUARD' as AppScreen, active: touchGuardArmed },
+            { label: 'Whiteboard', icon: <Paintbrush className="w-3.5 h-3.5" />, screen: 'WHITEBOARD' as AppScreen, active: false },
+            { label: 'Edge Lighting', icon: <Sparkles className="w-3.5 h-3.5" />, screen: 'EDGE_LIGHTING' as AppScreen, active: state.edgeLightingEnabled },
+            { label: 'Live Talk', icon: <AudioLines className="w-3.5 h-3.5" />, screen: 'LIVE_TALK' as AppScreen, active: false },
+            { label: 'Controls', icon: <SlidersHorizontal className="w-3.5 h-3.5" />, screen: 'DEVICE_CONTROLS' as AppScreen, active: false },
+            { label: 'Briefing', icon: <Sun className="w-3.5 h-3.5" />, screen: 'GOOD_MORNING' as AppScreen, active: false },
+          ].map((chip) => (
+            <button
+              key={chip.label}
+              type="button"
+              onClick={() => onNavigate(chip.screen)}
+              className="min-h-[38px] inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-medium border whitespace-nowrap shrink-0 transition-colors cursor-pointer"
+              style={{
+                backgroundColor: chip.active ? `${theme.accent}33` : `${theme.surface}E6`,
+                borderColor: chip.active ? theme.accent : theme.surfaceBorder,
+                color: '#FFFFFF',
+              }}
+            >
+              <span style={{ color: theme.accent }}>{chip.icon}</span>
+              {chip.label}
+            </button>
+          ))}
         </div>
-        <span className="px-2.5 py-1 rounded-lg bg-white text-[#7C2D12] text-[11px] font-extrabold shrink-0">
-          RING
-        </span>
-      </button>
 
-      {/* Quick Action Row */}
-      <div className="flex items-center gap-2 overflow-x-auto pb-2 shrink-0 no-scrollbar">
-        {[
-          { label: touchGuardArmed ? 'Guard ON' : 'Touch Guard', icon: <Shield className="w-3.5 h-3.5" />, screen: 'TOUCH_GUARD' as AppScreen, active: touchGuardArmed },
-          { label: 'Whiteboard', icon: <Paintbrush className="w-3.5 h-3.5" />, screen: 'WHITEBOARD' as AppScreen, active: false },
-          { label: 'Edge Lighting', icon: <Sparkles className="w-3.5 h-3.5" />, screen: 'EDGE_LIGHTING' as AppScreen, active: state.edgeLightingEnabled },
-          { label: 'Live Talk', icon: <AudioLines className="w-3.5 h-3.5" />, screen: 'LIVE_TALK' as AppScreen, active: false },
-          { label: 'Controls', icon: <SlidersHorizontal className="w-3.5 h-3.5" />, screen: 'DEVICE_CONTROLS' as AppScreen, active: false },
-          { label: 'Briefing', icon: <Sun className="w-3.5 h-3.5" />, screen: 'GOOD_MORNING' as AppScreen, active: false },
-        ].map((chip) => (
-          <button
-            key={chip.label}
-            type="button"
-            onClick={() => onNavigate(chip.screen)}
-            className="min-h-[38px] inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-medium border whitespace-nowrap shrink-0 transition-colors cursor-pointer"
-            style={{
-              backgroundColor: chip.active ? `${theme.accent}33` : `${theme.surface}E6`,
-              borderColor: chip.active ? theme.accent : theme.surfaceBorder,
-              color: '#FFFFFF',
-            }}
-          >
-            <span style={{ color: theme.accent }}>{chip.icon}</span>
-            {chip.label}
-          </button>
-        ))}
-      </div>
-
-      {/* Status + Mood Selector Bar */}
-      <button
-        type="button"
-        onClick={() => onNavigate('PERSONA_MOOD')}
-        className="w-full min-h-[42px] flex items-center justify-between gap-3 px-4 py-2 rounded-full border mb-2.5 text-xs transition-colors cursor-pointer shrink-0"
-        style={{
-          backgroundColor: `${theme.surface}DD`,
-          borderColor: conversationSecondsLeft > 0 ? '#10B981' : theme.surfaceBorder,
-        }}
-      >
-        <span className="truncate text-white/85 flex items-center gap-2">
-          {alwaysOn && (
-            <span
-              className="w-2 h-2 rounded-full shrink-0"
-              style={{ backgroundColor: conversationSecondsLeft > 0 ? '#10B981' : theme.accent }}
-            />
-          )}
-          <span className="truncate">
-            {isThinking
-              ? `${assistantName} soch rahi hai...`
-              : isSpeaking
-              ? `${assistantName} bol rahi hai...`
-              : voiceUnderstoodFlash
-              ? VOICE_UNDERSTOOD_STATUS
-              : alwaysOn || isListening
-              ? lastTranscript
-                ? `${VOICE_LISTENING_PROMPT} · "${lastTranscript}"`
-                : VOICE_LISTENING_PROMPT
-              : 'Always Listening OFF · Tap mic'}
+        {/* Status + Mood Selector Bar */}
+        <button
+          type="button"
+          onClick={() => onNavigate('PERSONA_MOOD')}
+          className="w-full min-h-[42px] flex items-center justify-between gap-3 px-4 py-2 rounded-full border mb-2.5 text-xs transition-colors cursor-pointer shrink-0"
+          style={{
+            backgroundColor: `${theme.surface}DD`,
+            borderColor: conversationSecondsLeft > 0 ? '#10B981' : theme.surfaceBorder,
+          }}
+        >
+          <span className="truncate text-white/85 flex items-center gap-2">
+            {alwaysOn && (
+              <span
+                className="w-2 h-2 rounded-full shrink-0"
+                style={{ backgroundColor: conversationSecondsLeft > 0 ? '#10B981' : theme.accent }}
+              />
+            )}
+            <span className="truncate">
+              {isThinking
+                ? `${assistantName} soch rahi hai...`
+                : isSpeaking
+                ? `${assistantName} bol rahi hai...`
+                : voiceUnderstoodFlash
+                ? VOICE_UNDERSTOOD_STATUS
+                : alwaysOn || isListening
+                ? lastTranscript
+                  ? `${VOICE_LISTENING_PROMPT} · "${lastTranscript}"`
+                  : VOICE_LISTENING_PROMPT
+                : 'Always Listening OFF · Tap mic'}
+            </span>
           </span>
-        </span>
-        <span className="font-semibold shrink-0 whitespace-nowrap" style={{ color: theme.accent }}>
-          {mood.emoji} {mood.name}
-        </span>
-      </button>
+          <span className="font-semibold shrink-0 whitespace-nowrap" style={{ color: theme.accent }}>
+            {mood.emoji} {mood.name}
+          </span>
+        </button>
+      </div>
 
       {/* Type a message input */}
       <form
@@ -621,14 +700,14 @@ export const HomeScreen: React.FC<{
             <MessageSquare className="w-5 h-5" />
           </button>
         </div>
-        <p className="text-xs font-semibold text-white/85 mt-1.5 text-center">
+        <p className="zoya-home-subtitle text-xs font-semibold text-white/85 mt-1.5 text-center">
           {voiceUnderstoodFlash
             ? VOICE_UNDERSTOOD_STATUS
             : alwaysOn || isListening
             ? `${VOICE_LISTENING_PROMPT}${conversationSecondsLeft > 0 ? ` (${conversationSecondsLeft}s)` : ''}`
             : 'Always Listening OFF'}
         </p>
-        <p className="text-[11px] text-amber-200/85 text-center">
+        <p className="zoya-home-subtitle text-[11px] text-amber-200/85 text-center">
           {VOICE_MIC_PREVIEW_NOTICE}
         </p>
       </div>

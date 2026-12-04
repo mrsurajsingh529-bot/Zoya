@@ -83,9 +83,13 @@ class ZoyaPreferences(private val context: Context) {
             selectedModel = prefs[Keys.MODEL] ?: "gemini-4-hydrogen",
             geminiApiKey = prefs[Keys.GEMINI_API_KEY] ?: "",
             cuteVoiceEnabled = prefs[Keys.CUTE_VOICE] ?: true,
-            naturalPauseEnabled = prefs[Keys.NATURAL_PAUSE] ?: true,
-            speechRate = (prefs[Keys.SPEECH_RATE] ?: 1.15f).let { if (it == 0.88f || it == 0.94f) 1.15f else it },
-            speechPitch = prefs[Keys.SPEECH_PITCH] ?: 1.06f,
+            naturalPauseEnabled = prefs[Keys.NATURAL_PAUSE] ?: false,
+            speechRate = (prefs[Keys.SPEECH_RATE] ?: 1.0f).let {
+                if (it == 0.85f || it == 0.88f || it == 0.90f || it == 0.94f || it == 1.15f) 1.0f else it
+            },
+            speechPitch = (prefs[Keys.SPEECH_PITCH] ?: 1.0f).let {
+                if (it == 1.06f || it == 1.12f || it == 1.14f || it == 1.30f) 1.0f else it
+            },
             orb3DEnabled = prefs[Keys.ORB_3D] ?: true,
             floatingOrbOverlay = prefs[Keys.FLOATING_ORB] ?: true,
             edgeLightingEnabled = prefs[Keys.EDGE_ENABLED] ?: true,

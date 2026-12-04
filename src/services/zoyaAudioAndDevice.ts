@@ -6,58 +6,6 @@ let sirenTimer: number | null = null;
 let activeSpeechSession = 0;
 let activePauseTimer: number | null = null;
 
-const FEMALE_VOICE_PRIORITY = [
-  'microsoft swara',
-  'google हिन्दी',
-  'google hindi',
-  'microsoft heera',
-  'neerja',
-  'meera',
-  'kajal',
-  'isha',
-  'priya',
-  'ananya',
-  'shruti',
-  'divya',
-  'sonia',
-  'swara',
-  'heera',
-  'lekha',
-  'aditi',
-  'raveena',
-  'kalpana',
-  'veena',
-  'natural',
-  'aria',
-  'jenny',
-  'ava',
-  'samantha',
-  'victoria',
-  'zira',
-  'libby',
-  'clara',
-  'female',
-  'woman',
-  'girl',
-];
-
-const EXCLUDED_ROBOT_OR_MALE_HINTS = [
-  'espeak',
-  'madhur',
-  'hemant',
-  'prabhat',
-  'male',
-  'david',
-  'mark',
-  'guy',
-  'ryan',
-  'george',
-  'daniel',
-  'alex',
-  'hid',
-  'hmd',
-];
-
 function warmVoices() {
   if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
     window.speechSynthesis.getVoices();
@@ -69,68 +17,14 @@ if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
   window.speechSynthesis.onvoiceschanged = warmVoices;
 }
 
-function scoreVoice(v: SpeechSynthesisVoice, targetLang: 'hi-IN' | 'en-US' | 'ur-PK'): number {
-  const lowerName = v.name.toLowerCase();
-  const lowerLang = v.lang.toLowerCase();
-  const prefix = targetLang.split('-')[0].toLowerCase();
-
-  let score = 0;
-  if (v.lang === targetLang) score += 120;
-  else if (lowerLang.startsWith(prefix)) score += 70;
-  else if (targetLang === 'ur-PK' && lowerLang.startsWith('hi')) score += 55;
-  else return -1000;
-
-  if (EXCLUDED_ROBOT_OR_MALE_HINTS.some((bad) => lowerName.includes(bad))) {
-    score -= 200;
-  }
-
-  for (let i = 0; i < FEMALE_VOICE_PRIORITY.length; i++) {
-    if (lowerName.includes(FEMALE_VOICE_PRIORITY[i])) {
-      score += 100 - i * 3;
-      break;
-    }
-  }
-
-  if (lowerName.includes('online') || lowerName.includes('neural') || lowerName.includes('natural')) {
-    score += 45;
-  }
-  if (!v.localService) {
-    score += 15;
-  }
-  return score;
-}
-
-function pickNaturalFemaleVoice(
-  voices: SpeechSynthesisVoice[],
-  targetLang: 'hi-IN' | 'en-US' | 'ur-PK'
-): SpeechSynthesisVoice | undefined {
-  if (!voices.length) return undefined;
-  let best: SpeechSynthesisVoice | undefined;
-  let bestScore = -999;
-
-  for (const v of voices) {
-    const s = scoreVoice(v, targetLang);
-    if (s > bestScore) {
-      bestScore = s;
-      best = v;
-    }
-  }
-  return bestScore > -500 ? best : undefined;
-}
-
 export function getCuteVoicePreset(language: TalkLanguage | 'hindi' | 'english' | 'urdu') {
   const key = language.toLowerCase();
-  if (key === 'hindi' || key === 'urdu') {
-    return {
-      langTag: (key === 'urdu' ? 'ur-PK' : 'hi-IN') as 'hi-IN' | 'ur-PK',
-      pitch: 1.06,
-      rate: 1.15,
-    };
-  }
+  const langTag: 'hi-IN' | 'en-US' | 'ur-PK' =
+    key === 'english' ? 'en-US' : key === 'urdu' ? 'ur-PK' : 'hi-IN';
   return {
-    langTag: 'en-US' as const,
-    pitch: 1.1,
-    rate: 1.15,
+    langTag,
+    pitch: 1.0,
+    rate: 1.0,
   };
 }
 
@@ -166,11 +60,73 @@ export function enforceFemaleZoyaGrammar(raw: string): string {
     .replace(/\blunga\b/gi, (m) => matchLeadCase(m, 'lungi'));
 }
 
+const LIA_SMILE_CLOSERS = [
+  '... haha, aur kuch Mere Babu?',
+  '... hehe 😊',
+  '... haha, bolte raho Meri Jaan!',
+];
+let liaCloserCursor = 0;
+
+export function decorateLiaWarmReply(raw: string, action?: string | null): string {
+  const trimmed = raw.trim();
+  if (!trimmed) return 'Haan Mere Babu, main sun rahi hu... haha 😊';
+  if (/^(?:Error:|Net nahi hai Boss|Boss,\s*Permission de do\?)/i.test(trimmed)) {
+    return trimmed;
+  }
+  if (action === 'find_my_phone' || action === 'offline_net_required') {
+    return trimmed;
+  }
+
+  let warm = enforceFemaleZoyaGrammar(trimmed)
+    .replace(/\bHo gaya Boss\b/gi, 'Ho gaya Mere Babu')
+    .replace(/\bKhol di hu Boss\b/gi, 'Khol di hu Mere Babu')
+    .replace(/\bChala di hu Boss\b/gi, 'Chala di hu Meri Jaan')
+    .replace(/\bLaga di hu Boss\b/gi, 'Laga di hu Mere Babu')
+    .replace(/\bBhej di hu Boss\b/gi, 'Bhej di hu Meri Jaan')
+    .replace(/\bKar di hu Boss\b/gi, 'Kar di hu Mere Babu')
+    .replace(/\bDekhti hu Boss\b/gi, 'Dekhti hu Mere Babu')
+    .replace(/\bTheek hai Boss\b/gi, 'Theek hai Mere Babu')
+    .replace(/\bMil gaya na Boss\b/gi, 'Mil gaya na Mere Babu')
+    .replace(/\bAre Boss,/gi, 'Are Mere Babu,')
+    .replace(/\bShant ho jao Boss,/gi, 'Shant ho jao Mere Babu,')
+    .replace(/(?<!(?:haha|hehe|hihi)[,\s.]*)\bChalo Boss\b/gi, 'Haha, Chalo Boss')
+    .replace(/\bYes Boss,/gi, 'Yes Mere Babu,')
+    .replace(/\bBoliye Boss\b/gi, 'Bolo Mere Babu')
+    .replace(/\bBoss,/gi, 'Babu,')
+    .replace(/\bBoss\b(?![\s\w]*(?:Ready Hai|!|,))/gi, 'Mere Babu');
+
+  const isExactAppLaunch =
+    warm === 'Abhi kholti hu Mere Babu' ||
+    warm === 'Lijiye, Instagram khul gaya Meri Jaan';
+  const isSensitiveMood =
+    action === 'mood_udaas' || action === 'mood_neend' || action === 'mood_gussa';
+  const alreadySmiling =
+    /(?:haha|hehe|hihi|😊|😄|❤️|😘|✨|meri jaan|mere babu|babu\b)/i.test(warm);
+
+  if (!isExactAppLaunch && !isSensitiveMood && !alreadySmiling) {
+    const closer = LIA_SMILE_CLOSERS[liaCloserCursor % LIA_SMILE_CLOSERS.length];
+    liaCloserCursor += 1;
+    warm = `${warm.replace(/[.!]+$/, '')} ${closer}`;
+  } else if (
+    !isExactAppLaunch &&
+    !isSensitiveMood &&
+    action &&
+    !action.startsWith('mood_') &&
+    !/(?:haha|hehe|hihi|😊|😄|❤️)/i.test(warm) &&
+    warm.length < 90
+  ) {
+    warm = `${warm} ... haha 😊`;
+  }
+
+  return warm;
+}
+
 function sanitizeForSpeech(raw: string): string {
   return enforceFemaleZoyaGrammar(raw)
     .replace(/[*_`~#]/g, '')
     .replace(/https?:\/\/\S+/g, '')
-    .replace(/[\u{1F300}-\u{1FAFF}]/gu, '')
+    .replace(/[\u{1F300}-\u{1FAFF}\u2600-\u27BF]/gu, '')
+    .replace(/[—–]+/g, ' ')
     .replace(/\s+/g, ' ')
     .trim();
 }
@@ -179,45 +135,6 @@ interface SpeechChunk {
   text: string;
   pauseAfterMs: number;
   isQuestion: boolean;
-}
-
-function splitIntoNaturalChunks(raw: string, naturalPauseEnabled: boolean): SpeechChunk[] {
-  const cleaned = sanitizeForSpeech(raw);
-  if (!cleaned) return [];
-  if (!naturalPauseEnabled) {
-    return [{ text: cleaned, pauseAfterMs: 0, isQuestion: cleaned.endsWith('?') }];
-  }
-
-  // Split at sentence endings first, keeping punctuation for natural intonation
-  const sentenceParts = cleaned
-    .split(/(?<=[.!?।])\s+|\n+/)
-    .map((s) => s.trim())
-    .filter(Boolean);
-
-  const chunks: SpeechChunk[] = [];
-  for (const sentence of sentenceParts) {
-    if (sentence.length > 90 && sentence.includes(',')) {
-      const clauses = sentence
-        .split(/(?<=,)\s+/)
-        .map((c) => c.trim())
-        .filter(Boolean);
-      clauses.forEach((clause, idx) => {
-        const isLastClause = idx === clauses.length - 1;
-        chunks.push({
-          text: clause,
-          pauseAfterMs: isLastClause ? 180 : 90,
-          isQuestion: isLastClause && clause.endsWith('?'),
-        });
-      });
-    } else {
-      chunks.push({
-        text: sentence,
-        pauseAfterMs: 180,
-        isQuestion: sentence.endsWith('?'),
-      });
-    }
-  }
-  return chunks;
 }
 
 let activeSpeakWatchdog: number | null = null;
@@ -260,32 +177,72 @@ export function speakCute(
     onEnd?: () => void;
   }
 ) {
-  if (typeof window === 'undefined' || !text.trim()) {
+  if (typeof window === 'undefined' || !('speechSynthesis' in window) || !text.trim()) {
     options?.onEnd?.();
     return;
   }
 
   activeSpeechSession += 1;
   const sessionId = activeSpeechSession;
-  const wasBusy =
-    'speechSynthesis' in window &&
-    (window.speechSynthesis.speaking || window.speechSynthesis.pending);
   clearPlaybackHandles();
 
-  const femaleSafeText = enforceFemaleZoyaGrammar(text);
-  const preset = getCuteVoicePreset(lang);
-  const baseRate = Math.max(0.65, Math.min(1.6, options?.rate ?? preset.rate));
-  const basePitch = Math.max(0.75, Math.min(1.4, options?.pitch ?? preset.pitch));
+  const cleaned = sanitizeForSpeech(text);
+  if (!cleaned) {
+    options?.onEnd?.();
+    return;
+  }
 
-  if (wasBusy) {
-    // Brief yield after speechSynthesis.cancel() avoids Chrome dropping the next utterance
-    activePauseTimer = window.setTimeout(() => {
-      activePauseTimer = null;
-      if (sessionId !== activeSpeechSession) return;
-      speakWithBrowserChunks(femaleSafeText, preset.langTag, baseRate, basePitch, options, sessionId);
-    }, 60);
-  } else {
-    speakWithBrowserChunks(femaleSafeText, preset.langTag, baseRate, basePitch, options, sessionId);
+  const preset = getCuteVoicePreset(lang);
+  const effectiveRate = Math.max(0.5, Math.min(2.0, options?.rate ?? preset.rate));
+  const effectivePitch = Math.max(0.5, Math.min(2.0, options?.pitch ?? preset.pitch));
+
+  const msg = new SpeechSynthesisUtterance(cleaned);
+  msg.lang = preset.langTag;
+  msg.rate = effectiveRate;
+  msg.pitch = effectivePitch;
+  msg.volume = Math.max(0.5, Math.min(1, options?.volume ?? 1));
+
+  let settled = false;
+  let started = false;
+  const finishAll = () => {
+    if (settled) return;
+    settled = true;
+    if (activeSpeakWatchdog !== null) {
+      window.clearTimeout(activeSpeakWatchdog);
+      activeSpeakWatchdog = null;
+    }
+    if (sessionId === activeSpeechSession) {
+      options?.onEnd?.();
+    }
+  };
+
+  msg.onstart = () => {
+    if (sessionId !== activeSpeechSession) return;
+    if (!started) {
+      started = true;
+      options?.onStart?.();
+    }
+  };
+  msg.onend = finishAll;
+  msg.onerror = finishAll;
+
+  const maxMs = Math.max(6000, Math.min(35000, cleaned.length * 160));
+  activeSpeakWatchdog = window.setTimeout(() => {
+    activeSpeakWatchdog = null;
+    finishAll();
+  }, maxMs);
+
+  try {
+    if (window.speechSynthesis.paused) {
+      window.speechSynthesis.resume();
+    }
+    window.speechSynthesis.speak(msg);
+    if (!started) {
+      started = true;
+      options?.onStart?.();
+    }
+  } catch {
+    finishAll();
   }
 }
 
@@ -304,21 +261,23 @@ function playBrowserChunkList(
     | undefined,
   sessionId: number
 ) {
-  if (!('speechSynthesis' in window) || !chunks.length) {
+  const combined = chunks.map((c) => c.text).filter(Boolean).join('. ').trim();
+  if (!combined || !('speechSynthesis' in window)) {
     options?.onEnd?.();
     return;
   }
 
-  try {
-    if (window.speechSynthesis.paused) {
-      window.speechSynthesis.resume();
-    }
-  } catch {
-    // ignore
-  }
+  const msg = new SpeechSynthesisUtterance(combined);
+  msg.lang = langTag;
+  msg.rate = Math.max(0.5, Math.min(2.0, baseRate));
+  msg.pitch = Math.max(0.5, Math.min(2.0, basePitch));
+  msg.volume = Math.max(0.5, Math.min(1, options?.volume ?? 1));
 
+  let settled = false;
   let started = false;
   const finishAll = () => {
+    if (settled) return;
+    settled = true;
     if (activeSpeakWatchdog !== null) {
       window.clearTimeout(activeSpeakWatchdog);
       activeSpeakWatchdog = null;
@@ -328,118 +287,33 @@ function playBrowserChunkList(
     }
   };
 
-  const speakIndex = (idx: number) => {
+  msg.onstart = () => {
     if (sessionId !== activeSpeechSession) return;
-    if (idx >= chunks.length) {
-      finishAll();
-      return;
-    }
-
-    const chunk = chunks[idx];
-    const msg = new SpeechSynthesisUtterance(chunk.text);
-    const voices = window.speechSynthesis.getVoices();
-    const chosenVoice = pickNaturalFemaleVoice(voices, langTag);
-
-    msg.lang = chosenVoice?.lang || langTag;
-    if (chosenVoice) {
-      msg.voice = chosenVoice;
-    }
-    msg.pitch = Math.min(1.3, basePitch + (chunk.isQuestion ? 0.04 : 0));
-    msg.rate = baseRate;
-    msg.volume = Math.max(0.8, Math.min(1, options?.volume ?? 1));
-
-    let settled = false;
-    const settleNext = () => {
-      if (settled) return;
-      settled = true;
-      if (activeSpeakWatchdog !== null) {
-        window.clearTimeout(activeSpeakWatchdog);
-        activeSpeakWatchdog = null;
-      }
-      if (sessionId !== activeSpeechSession) return;
-      const isLast = idx === chunks.length - 1;
-      if (isLast) {
-        finishAll();
-        return;
-      }
-      activePauseTimer = window.setTimeout(() => {
-        activePauseTimer = null;
-        speakIndex(idx + 1);
-      }, chunk.pauseAfterMs);
-    };
-
-    msg.onstart = () => {
-      if (sessionId !== activeSpeechSession) return;
-      if (!started) {
-        started = true;
-        options?.onStart?.();
-      }
-    };
-
-    msg.onend = () => {
-      settleNext();
-    };
-
-    msg.onerror = () => {
-      if (settled) return;
-      settled = true;
-      if (activeSpeakWatchdog !== null) {
-        window.clearTimeout(activeSpeakWatchdog);
-        activeSpeakWatchdog = null;
-      }
-      if (sessionId === activeSpeechSession) {
-        options?.onEnd?.();
-      }
-    };
-
-    if (activeSpeakWatchdog !== null) {
-      window.clearTimeout(activeSpeakWatchdog);
-    }
-    const maxChunkMs = Math.max(5000, Math.min(25000, chunk.text.length * 140));
-    activeSpeakWatchdog = window.setTimeout(() => {
-      activeSpeakWatchdog = null;
-      settleNext();
-    }, maxChunkMs);
-
-    try {
-      if (window.speechSynthesis.paused) {
-        window.speechSynthesis.resume();
-      }
-      window.speechSynthesis.speak(msg);
-      if (!started) {
-        started = true;
-        options?.onStart?.();
-      }
-    } catch {
-      finishAll();
+    if (!started) {
+      started = true;
+      options?.onStart?.();
     }
   };
+  msg.onend = finishAll;
+  msg.onerror = finishAll;
 
-  speakIndex(0);
-}
+  activeSpeakWatchdog = window.setTimeout(() => {
+    activeSpeakWatchdog = null;
+    finishAll();
+  }, Math.max(6000, Math.min(35000, combined.length * 160)));
 
-function speakWithBrowserChunks(
-  text: string,
-  langTag: 'hi-IN' | 'en-US' | 'ur-PK',
-  baseRate: number,
-  basePitch: number,
-  options:
-    | {
-        volume?: number;
-        naturalPause?: boolean;
-        onStart?: () => void;
-        onEnd?: () => void;
-      }
-    | undefined,
-  sessionId: number
-) {
-  if (!('speechSynthesis' in window)) {
-    options?.onEnd?.();
-    return;
+  try {
+    if (window.speechSynthesis.paused) {
+      window.speechSynthesis.resume();
+    }
+    window.speechSynthesis.speak(msg);
+    if (!started) {
+      started = true;
+      options?.onStart?.();
+    }
+  } catch {
+    finishAll();
   }
-
-  const chunks = splitIntoNaturalChunks(text, options?.naturalPause ?? true);
-  playBrowserChunkList(chunks, langTag, baseRate, basePitch, options, sessionId);
 }
 
 export function speakZoya(
@@ -454,19 +328,11 @@ export function speakZoya(
     naturalPause?: boolean;
   }
 ) {
-  if (cuteVoiceEnabled) {
-    speakCute(text, language, {
-      naturalPause: extra?.naturalPause ?? true,
-      onStart,
-      onEnd,
-    });
-    return;
-  }
   speakCute(text, language, {
-    rate,
-    pitch,
+    rate: cuteVoiceEnabled ? 1.0 : rate,
+    pitch: cuteVoiceEnabled ? 1.0 : pitch,
     volume: 1,
-    naturalPause: extra?.naturalPause ?? true,
+    naturalPause: extra?.naturalPause ?? false,
     onStart,
     onEnd,
   });
@@ -523,8 +389,8 @@ export function buildCallerAnnouncement(
       effectiveNumber: callerNumber || '+91 98765 43210',
       displayText: firstLine,
       chunks: [
-        { text: firstLine, pauseAfterMs: 350, isQuestion: false },
-        { text: repeatLine, pauseAfterMs: 350, isQuestion: false },
+        { text: firstLine, pauseAfterMs: 0, isQuestion: false },
+        { text: repeatLine, pauseAfterMs: 0, isQuestion: false },
         { text: repeatLine, pauseAfterMs: 0, isQuestion: false },
       ],
     };
@@ -550,7 +416,7 @@ export function buildCallerAnnouncement(
       effectiveNumber,
       displayText: firstLine,
       chunks: [
-        { text: firstLine, pauseAfterMs: 350, isQuestion: false },
+        { text: firstLine, pauseAfterMs: 0, isQuestion: false },
         { text: secondLine, pauseAfterMs: 0, isQuestion: false },
       ],
     };
@@ -636,8 +502,8 @@ export function stopZoyaSpeech() {
   clearPlaybackHandles();
 }
 
-export const VOICE_LISTENING_PROMPT = 'Sun rahi hu Boss... bolte raho';
-export const VOICE_UNDERSTOOD_STATUS = 'Ho gaya Boss, samajh gayi, ab kar deti hu';
+export const VOICE_LISTENING_PROMPT = 'Aur bolo Babu, main sun rahi hu';
+export const VOICE_UNDERSTOOD_STATUS = 'Samajh gayi Mere Babu, abhi kar deti hu';
 export const VOICE_MIC_PREVIEW_NOTICE = 'Google-style Smart Mic active · Bolne ke 2s baad command chalegi';
 export const VOICE_SILENCE_COMMIT_MS = 2000;
 
@@ -1748,6 +1614,10 @@ const HINDI_JOKES: string[] = [
   'Boss: Tum office late kyun aaye? Employee: Sir, raste mein board likha tha "Aage School Hai, Dheere Chalen", to main dheere-dheere aaya!',
   'Chintu ne Google se pucha: "Success ka raaz kya hai?" Google bola: "Pehle phone band karo aur kaam pe lago!"',
   'Dost: Bhai aaj party tu dega na? Main: Bilkul dunga bhai... bas agli salary pe, aur pichli 5 tarikh se wahi chal raha hai!',
+  'Patni: Suno ji, main kaisi lag rahi hu? Pati: Ekdum Apsara! Patni: Sach? Pati: Haan, bas thoda gussa kam kar do to poori pari lagogi!',
+  'Raju ne exam mein likha: "Bhagwan sab janta hai." Teacher ne zero dekar likha: "Bhagwan ko full marks, tumhe zero!"',
+  'Dost: Yaar gussa bahut aa raha hai. Zoya: Ek kaam karo, thanda paani piyo aur apni purani selfie dekho — hansi aa jayegi!',
+  'Dukaan wala: Bhaiya yeh mirror special hai, ismein dekhne par tension kam hoti hai. Grahak: Kaise? Dukaan wala: Bas aankh band karke dekho!',
 ];
 
 const CUTE_SHAYARI: string[] = [
@@ -1769,27 +1639,169 @@ const CUTE_SHAYARI: string[] = [
   'Hawaon ne bhi aaj aapka zikr chhed diya, lagta hai mausam ne bhi aapke mood ka hisaab le liya.',
 ];
 
+const MOOD_FAVORITE_SONGS: string[] = [
+  'Kesariya - Arijit Singh',
+  'Apna Bana Le - Bhediya',
+  'Shayad - Love Aaj Kal',
+  'Agar Tum Saath Ho - Tamasha',
+  'Raataan Lambiyan - Shershaah',
+  'Kun Faya Kun - Rockstar',
+  'Tum Hi Ho - Aashiqui 2',
+  'Dil Diyan Gallan - Atif Aslam',
+  'Tera Ban Jaunga - Kabir Singh',
+  'Channa Mereya - Ae Dil Hai Mushkil',
+  'Ilahi - Yeh Jawaani Hai Deewani',
+  'Phir Le Aaya Dil - Barfi',
+];
+
+const BEDTIME_STORIES: string[] = [
+  'Ek chhote se pahadi gaon mein chandni raat ko sab taare aapas mein baatein karte the ki aaj kis thake hue dost ko meethi neend bhejni hai. Hawa ne dheere se khidki par dastak di, aur sukoon ki chadar oodh kar wo dost gehri neend mein kho gaya.',
+  'Ek baar ek chhota sa jugnu tha jo raat ke andhere mein sabko pyara sa rasta dikhata tha. Jab sab so gaye, to jugnu bhi ek phool ki patti par aaram se so gaya aur chand ne uspar apni thandi roshni rakh di.',
+  'Samundar ke kinare ek shaant si naav lehron par dheere-dheere jhool rahi thi. Har lehar ek lori jaisi lagti thi — shhh... ab saari thakaan bhool jao aur meethi neend mein so jao.',
+  'Baadalon ke upar ek Neend Ki Pari rehti thi, jiske paas ek chhoti si shishi mein pyare sapne the. Har raat wo apne sabse pyare doston ke takiye ke paas ek khushnuma sapna rakh kar chali jaati hai.',
+  'Ek ghane jungle mein raat hote hi sab pedon ke patte thandi hawa ke saath dheemi si dhun bajate the. Us dhun ko sunte hi sab panchi aankhein band karke sukoon se so jaate the.',
+  'Ek barf wale pahad ke neeche ek garam chhoti si jhopdi thi, jahan bahar halki boonda-baandi ho rahi thi. Boondon ki tap-tap awaaz sunte hi aankhein apne aap bhaari ho gayi aur neend aa gayi.',
+  'Chanda mama ne ek din sab sitaron se kaha: Aaj mere Boss bahut thake hain, sab milkar aasmaan mein shaant si roshni phailao. Tab se raat aur bhi sukoon bhari ho gayi.',
+  'Ek nadi kinare ek chhota sa bagicha tha jahan raat ki rani ke phool khilte the. Unki halki meethi khushboo hawa mein ghul kar har pareshani ko door le jaati hai aur pyari neend le aati hai.',
+];
+
+const BORE_ACTIVITY_GAMES: string[] = [
+  'Chalo Paheli khelte hain! Bolo: Aisi kaun si cheez hai jo jitni zyada badhti hai, utni hi kam dikhai deti hai? (Socho aur batao Boss, ya bolo "gaana chalao"!)',
+  'Antakshari khelte hain Boss! Mera shabd hai "DIL" — ab aap "L" se koi gaana ya shabd bolo, ya bol do "Zoya gaana chalao"!',
+  'Rapid Fire Sach ya Jhoot! Bolo: Kya aapne kabhi bina alarm sune subah time par uthne ka record banaya hai? Haan ya Naa?',
+  'Tongue Twister Challenge Boss! Bina atke 3 baar bolo: "Kacha papad, pakka papad!" Dekhte hain kitni fast bolte ho!',
+  'Word Chain Game! Main bolti hu "ZOYA" — ab aakhiri akshar "A" se koi naya shabd bolo, dekhte hain kaun jeet-ta hai!',
+  'Emoji Movie Guess Boss! Yeh kaun si movie hai: "🚂 ❤️ 🎻 🌾"? Hint: Shah Rukh Khan ki classic movie!',
+  'Ek aur Paheli! Woh kya hai jo aapke paas hamesha rehta hai, par log use aapse zyada use karte hain? (Hint: Aapka pyaara Naam ya koi aur cheez?)',
+  'Chalo music mood banate hain! Bolo kaunsa gaana sunna hai — Arijit Singh, Old Classics, ya Punjabi Beats? Bas naam lo, main abhi bajati hu!',
+];
+
 const usedJokeIndices = new Set<number>();
+let lastJokeIndex = -1;
 const usedShayariIndices = new Set<number>();
+let lastShayariIndex = -1;
+const usedMoodSongIndices = new Set<number>();
+let lastMoodSongIndex = -1;
+const usedVidmateTrackIndices = new Set<number>();
+let lastVidmateTrackIndex = -1;
+const usedStoryIndices = new Set<number>();
+let lastStoryIndex = -1;
+const usedBoreIndices = new Set<number>();
+let lastBoreIndex = -1;
+
+function pickNonRepeatingIndex(
+  length: number,
+  usedSet: Set<number>,
+  lastIndex: number
+): number {
+  if (length <= 1) return 0;
+  if (usedSet.size >= length) {
+    usedSet.clear();
+  }
+  let available = Array.from({ length }, (_, idx) => idx).filter(
+    (idx) => !usedSet.has(idx) && idx !== lastIndex
+  );
+  if (available.length === 0) {
+    available = Array.from({ length }, (_, idx) => idx).filter((idx) => idx !== lastIndex);
+  }
+  const pickedIdx = available[Math.floor(Math.random() * available.length)] ?? 0;
+  usedSet.add(pickedIdx);
+  return pickedIdx;
+}
 
 export function pickFreshHindiJoke(): string {
-  if (usedJokeIndices.size >= HINDI_JOKES.length) {
-    usedJokeIndices.clear();
-  }
-  const available = HINDI_JOKES.map((_, idx) => idx).filter((idx) => !usedJokeIndices.has(idx));
-  const pickedIdx = available[Math.floor(Math.random() * available.length)] ?? 0;
-  usedJokeIndices.add(pickedIdx);
-  return HINDI_JOKES[pickedIdx];
+  const idx = pickNonRepeatingIndex(HINDI_JOKES.length, usedJokeIndices, lastJokeIndex);
+  lastJokeIndex = idx;
+  return HINDI_JOKES[idx];
 }
 
 export function pickFreshCuteShayari(): string {
-  if (usedShayariIndices.size >= CUTE_SHAYARI.length) {
-    usedShayariIndices.clear();
+  const idx = pickNonRepeatingIndex(CUTE_SHAYARI.length, usedShayariIndices, lastShayariIndex);
+  lastShayariIndex = idx;
+  return CUTE_SHAYARI[idx];
+}
+
+export function pickFreshMoodSong(): string {
+  const idx = pickNonRepeatingIndex(
+    MOOD_FAVORITE_SONGS.length,
+    usedMoodSongIndices,
+    lastMoodSongIndex
+  );
+  lastMoodSongIndex = idx;
+  return MOOD_FAVORITE_SONGS[idx];
+}
+
+export function pickFreshVidmateTrackIndex(total: number): number {
+  const idx = pickNonRepeatingIndex(total, usedVidmateTrackIndices, lastVidmateTrackIndex);
+  lastVidmateTrackIndex = idx;
+  return idx;
+}
+
+export function pickFreshBedtimeStory(): string {
+  const idx = pickNonRepeatingIndex(BEDTIME_STORIES.length, usedStoryIndices, lastStoryIndex);
+  lastStoryIndex = idx;
+  return BEDTIME_STORIES[idx];
+}
+
+export function pickFreshBoreActivity(): string {
+  const idx = pickNonRepeatingIndex(BORE_ACTIVITY_GAMES.length, usedBoreIndices, lastBoreIndex);
+  lastBoreIndex = idx;
+  return BORE_ACTIVITY_GAMES[idx];
+}
+
+export type ZoyaMoodActionType =
+  | 'mood_udaas'
+  | 'mood_gussa'
+  | 'mood_neend'
+  | 'mood_bore'
+  | 'mood_game_play';
+
+export function detectMoodSupportCommand(raw: string): ZoyaMoodActionType | null {
+  const lower = raw.toLowerCase().trim();
+  if (!lower) return null;
+
+  // 1. Udaas / Man nahi lag raha / Thak gaya hu
+  if (
+    /\b(?:man|mann|dil)\s*(?:nahi|nhi|na)\s*(?:lag\s*raha|lag\s*rha|lag\s*rahi|lagta|lagti)\b/i.test(lower) ||
+    /\b(?:udaas|udas|udasi|lonely|akela|akeli|depressed|mood\s*(?:off|kharab|down)|dil\s*bura|feeling\s*sad|bahut\s*sad|sad\s*hu|sad\s*hoon)\b/i.test(lower) ||
+    /\b(?:thak\s*gaya|thak\s*gayi|thak\s*gyi|thak\s*sa\s*gaya|thakan|thaka\s*hua|bahut\s*thak|tired|exhausted)\b/i.test(lower)
+  ) {
+    return 'mood_udaas';
   }
-  const available = CUTE_SHAYARI.map((_, idx) => idx).filter((idx) => !usedShayariIndices.has(idx));
-  const pickedIdx = available[Math.floor(Math.random() * available.length)] ?? 0;
-  usedShayariIndices.add(pickedIdx);
-  return CUTE_SHAYARI[pickedIdx];
+
+  // 2. Gussa aa raha hai
+  if (
+    /\b(?:gussa|gusa|angry|anger|frustrated|irritated|chidh|dimag\s*(?:kharab|garam)|bhadak|bahut\s*gussa)\b/i.test(lower) &&
+    !/\b(?:alarm|phone|charge|battery|garam\s*ho\s*raha|phone\s*garam)\b/i.test(lower)
+  ) {
+    return 'mood_gussa';
+  }
+
+  // 3. Neend nahi aa rahi
+  if (
+    /\b(?:neend|nind)\s*(?:nahi|nhi|na)\s*(?:aa\s*rahi|aa\s*rhi|aa\s*raha|aati|ati)\b/i.test(lower) ||
+    /\b(?:so\s*nahi\s*(?:pa\s*raha|pa\s*rahi|paa\s*raha|paa\s*rahi)|insomnia|can'?t\s*sleep|sone\s*ka\s*man\s*nahi|neend\s*wali\s*kahani|lori\s*sunao|kahani\s*sunao)\b/i.test(lower)
+  ) {
+    return 'mood_neend';
+  }
+
+  // 4. Bore ho raha hu
+  if (
+    /\b(?:bore\s*ho|bored|boriyat|boring\s*lag|kuch\s*karne\s*ko\s*nahi|time\s*pass\s*nahi|maza\s*nahi\s*aa\s*raha)\b/i.test(lower) ||
+    /^(?:hey\s+|zoya[,:\s]+)*bore(?:\s+hu|\s+hoon)?$/i.test(lower)
+  ) {
+    return 'mood_bore';
+  }
+
+  // Optional follow-up when user says "game khelte hai" / "paheli sunao"
+  if (
+    /\b(?:game\s*khel|khelte\s*hai|paheli|riddle|antakshari)\b/i.test(lower) &&
+    !/\b(?:open|kholo|download|install)\b/i.test(lower)
+  ) {
+    return 'mood_game_play';
+  }
+
+  return null;
 }
 
 export async function fetchLiveWeatherHindi(city: string): Promise<string> {
@@ -2714,6 +2726,9 @@ export function isNetRequiredAction(action: string | null | undefined): boolean 
 }
 
 export function formatOfflineActionReply(action: string, onlineReply: string): string {
+  if (action.startsWith('mood_')) {
+    return onlineReply;
+  }
   if (
     action.startsWith('open_app:') ||
     action === 'global_home' ||
@@ -2721,10 +2736,10 @@ export function formatOfflineActionReply(action: string, onlineReply: string): s
     action === 'open_live_camera' ||
     action === 'open_whiteboard'
   ) {
-    if (/lock hai|installed nahi hai/i.test(onlineReply)) {
+    if (/lock hai|installed nahi hai|Mere Babu|Meri Jaan/i.test(onlineReply)) {
       return onlineReply;
     }
-    return 'Khol di hu Boss';
+    return 'Abhi kholti hu Mere Babu';
   }
   if (
     action.startsWith('play_music:') ||
@@ -2734,13 +2749,13 @@ export function formatOfflineActionReply(action: string, onlineReply: string): s
     if (/nahi mila/i.test(onlineReply)) {
       return onlineReply;
     }
-    return 'Chala di hu Boss';
+    return 'Chala di hu Meri Jaan';
   }
   if (action.startsWith('call:') || action.startsWith('call_direct:')) {
-    return 'Laga di hu Boss';
+    return 'Laga di hu Mere Babu';
   }
   if (action.startsWith('alarm:') || action.startsWith('timer:') || action.startsWith('reminder:')) {
-    return 'Laga di hu Boss';
+    return 'Laga di hu Mere Babu';
   }
   if (
     action.startsWith('app_lock:') ||
@@ -2757,7 +2772,7 @@ export function formatOfflineActionReply(action: string, onlineReply: string): s
     action === 'location_on' ||
     action === 'location_off'
   ) {
-    return 'Kar di hu Boss';
+    return 'Kar di hu Mere Babu';
   }
   return onlineReply;
 }

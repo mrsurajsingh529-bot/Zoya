@@ -216,13 +216,13 @@ fun GeminiLiveTalkScreen(
             }
             Text(
                 text = when {
-                    state.voiceUnderstoodFlash && (state.isThinking || state.lastLiveReply.isBlank()) -> "Ho gaya Boss, samajh gayi, ab kar deti hu"
+                    state.voiceUnderstoodFlash && (state.isThinking || state.lastLiveReply.isBlank()) -> "Samajh gayi Mere Babu, abhi kar deti hu"
                     state.isThinking -> "Zoya jawab tayyar kar rahi hai..."
                     state.isSpeaking -> state.lastLiveReply.ifBlank { "Zoya bol rahi hai..." }
-                    state.conversationModeActive -> "Sun rahi hu Boss... bolte raho (${state.conversationSecondsLeft}s)"
-                    state.alwaysListeningEnabled -> state.lastLiveReply.ifBlank { "Sun rahi hu Boss... bolte raho" }
-                    state.isListening -> "Sun rahi hu Boss... bolte raho"
-                    state.voiceUnderstoodFlash -> "Ho gaya Boss, samajh gayi, ab kar deti hu"
+                    state.conversationModeActive -> "Aur bolo Babu, main sun rahi hu (${state.conversationSecondsLeft}s)"
+                    state.alwaysListeningEnabled -> state.lastLiveReply.ifBlank { "Aur bolo Babu, main sun rahi hu" }
+                    state.isListening -> "Aur bolo Babu, main sun rahi hu"
+                    state.voiceUnderstoodFlash -> "Samajh gayi Mere Babu, abhi kar deti hu"
                     state.lastLiveReply.isNotBlank() -> state.lastLiveReply
                     else -> "Always Listening ON karein hands-free baat karne ke liye."
                 },
@@ -274,8 +274,8 @@ fun GeminiLiveTalkScreen(
         Spacer(modifier = Modifier.height(10.dp))
         Text(
             text = when {
-                state.voiceUnderstoodFlash -> "Ho gaya Boss, samajh gayi, ab kar deti hu"
-                state.alwaysListeningEnabled || state.isListening -> "Sun rahi hu Boss... bolte raho"
+                state.voiceUnderstoodFlash -> "Samajh gayi Mere Babu, abhi kar deti hu"
+                state.alwaysListeningEnabled || state.isListening -> "Aur bolo Babu, main sun rahi hu"
                 else -> "Always Listening OFF"
             },
             color = if (state.alwaysListeningEnabled || state.isListening) Color(0xFF34D399) else Color.White.copy(alpha = 0.7f),

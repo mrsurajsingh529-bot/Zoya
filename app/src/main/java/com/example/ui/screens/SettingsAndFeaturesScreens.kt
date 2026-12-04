@@ -218,6 +218,11 @@ fun SettingsScreen(
     val activeMood = ZoyaCatalogs.getMood(state.selectedMoodId)
     val memKb = (state.memories.sumOf { it.fact.length } + 400) / 30 + 10
     var historyClearedDone by remember { mutableStateOf(false) }
+    var moodCardExpanded by remember { mutableStateOf(false) }
+    var selectedQuickMood by remember { mutableStateOf<String?>(null) }
+    var moodCardReply by remember { mutableStateOf<String?>(null) }
+    val settingsContext = LocalContext.current
+    val settingsActivity = settingsContext as? android.app.Activity
 
     val items = listOf(
         SettingsMenuEntry("Voice se Unlock / Lock", "PIN/pattern, secret word", Icons.Rounded.Lock, AppScreen.VOICE_LOCK),
@@ -312,7 +317,11 @@ fun SettingsScreen(
                                     fontWeight = FontWeight.SemiBold
                                 )
                                 Text(
-                                    text = "Hamesha Ladki ki tarah bolegi",
+                                    text = if (state.cuteVoiceEnabled) {
+                                        "Default Voice • Normal Speed 1.0, Pitch 1.0"
+                                    } else {
+                                        "Custom Voice Speed Active"
+                                    },
                                     color = Color.White.copy(alpha = 0.6f),
                                     fontSize = 11.sp
                                 )
@@ -491,6 +500,103 @@ fun SettingsScreen(
                                     fontSize = 13.sp,
                                     fontWeight = FontWeight.Bold
                                 )
+                            }
+                        }
+                    }
+                }
+            }
+            item {
+                ZoyaCardSurface(theme = theme, highlighted = moodCardExpanded) {
+                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable { moodCardExpanded = !moodCardExpanded }
+                        ) {
+                            ZoyaIconBadge(icon = Icons.Rounded.Favorite, theme = theme)
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "Mood - Kaisa Lag Raha Hai?",
+                                    color = Color.White,
+                                    fontSize = 14.sp,
+                                    fontWeight = FontWeight.Bold
+                                )
+                                Text(
+                                    text = if (moodCardExpanded) "Apna mood chuno Boss, Zoya saath hai ❤️" else "Click karo: Udaas / Gussa / Neend / Bore",
+                                    color = Color.White.copy(alpha = 0.65f),
+                                    fontSize = 11.sp
+                                )
+                            }
+                            Icon(
+                                imageVector = Icons.Rounded.KeyboardArrowDown,
+                                contentDescription = "Toggle Mood Card",
+                                tint = Color.White.copy(alpha = 0.7f),
+                                modifier = Modifier.size(20.dp)
+                            )
+                        }
+
+                        AnimatedVisibility(visible = moodCardExpanded) {
+                            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                val rowOne = listOf(
+                                    Triple("udaas", "😔 Udaas", Color(0xFFEC4899)),
+                                    Triple("gussa", "😤 Gussa", Color(0xFFF97316))
+                                )
+                                val rowTwo = listOf(
+                                    Triple("neend", "😴 Neend", Color(0xFF6366F1)),
+                                    Triple("bore", "🥱 Bore", Color(0xFF10B981))
+                                )
+                                listOf(rowOne, rowTwo).forEach { pair ->
+                                    Row(
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                        modifier = Modifier.fillMaxWidth()
+                                    ) {
+                                        pair.forEach { (key, label, tint) ->
+                                            val isSelected = selectedQuickMood == key
+                                            Surface(
+                                                color = if (isSelected) tint else tint.copy(alpha = 0.22f),
+                                                shape = RoundedCornerShape(12.dp),
+                                                border = BorderStroke(1.dp, if (isSelected) tint else tint.copy(alpha = 0.55f)),
+                                                modifier = Modifier
+                                                    .weight(1f)
+                                                    .clickable {
+                                                        selectedQuickMood = key
+                                                        moodCardReply = viewModel.triggerMoodSupport(key, settingsActivity)
+                                                    }
+                                            ) {
+                                                Box(
+                                                    contentAlignment = Alignment.Center,
+                                                    modifier = Modifier.padding(vertical = 10.dp, horizontal = 8.dp)
+                                                ) {
+                                                    Text(
+                                                        text = label,
+                                                        color = Color.White,
+                                                        fontSize = 13.sp,
+                                                        fontWeight = FontWeight.Bold
+                                                    )
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+
+                                moodCardReply?.let { reply ->
+                                    Surface(
+                                        color = Color.White.copy(alpha = 0.08f),
+                                        shape = RoundedCornerShape(12.dp),
+                                        border = BorderStroke(1.dp, theme.accent.copy(alpha = 0.45f)),
+                                        modifier = Modifier.fillMaxWidth()
+                                    ) {
+                                        Text(
+                                            text = "Zoya: $reply",
+                                            color = Color.White.copy(alpha = 0.94f),
+                                            fontSize = 12.sp,
+                                            lineHeight = 17.sp,
+                                            modifier = Modifier.padding(10.dp)
+                                        )
+                                    }
+                                }
                             }
                         }
                     }
@@ -3622,10 +3728,8 @@ fun VoiceSpeedOverlayScreen(
     val hasOverlayPermission = android.provider.Settings.canDrawOverlays(context) ||
         state.permissionGrantedMap["overlay"] == true
 
-    val isHindiOrUrdu = state.selectedLanguage == com.example.data.TalkLanguage.HINDI ||
-        state.selectedLanguage == com.example.data.TalkLanguage.URDU
-    val targetRate = if (state.cuteVoiceEnabled) 1.15f else state.speechRate
-    val targetPitch = if (state.cuteVoiceEnabled) (if (isHindiOrUrdu) 1.06f else 1.10f) else state.speechPitch
+    val targetRate = if (state.cuteVoiceEnabled) 1.0f else state.speechRate
+    val targetPitch = if (state.cuteVoiceEnabled) 1.0f else state.speechPitch
     var rate by remember(state.cuteVoiceEnabled, state.selectedLanguage, state.speechRate) {
         mutableFloatStateOf(targetRate)
     }
@@ -3643,7 +3747,7 @@ fun VoiceSpeedOverlayScreen(
     ) {
         ZoyaSubScreenTopBar(
             title = "Awaaz, Speed & Overlay",
-            subtitle = "Natural female voice & pauses",
+            subtitle = "Default Voice (Normal) • Speed 1.0, Pitch 1.0",
             theme = theme,
             onBack = { viewModel.navigateBack() }
         )
@@ -3654,8 +3758,8 @@ fun VoiceSpeedOverlayScreen(
         ) {
             ZoyaToggleRow(
                 icon = Icons.Rounded.Favorite,
-                title = "Natural Hindi Female Voice",
-                subtitle = "Real human tone · Hindi: 1.06 pitch, 1.15x (natural speed)",
+                title = "Default Voice (Normal)",
+                subtitle = "Sab voice allow • Speed 1.0, Pitch 1.0 • Turant bolegi",
                 checked = state.cuteVoiceEnabled,
                 theme = theme,
                 onCheckedChange = { viewModel.setCuteVoiceEnabled(it) }
@@ -3663,8 +3767,8 @@ fun VoiceSpeedOverlayScreen(
 
             ZoyaToggleRow(
                 icon = Icons.Rounded.GraphicEq,
-                title = "Natural Sentence Pauses",
-                subtitle = "Har sentence ke baad halka sa ruk kar bolegi",
+                title = "Instant Speech (Bina Rukawat)",
+                subtitle = "Zoya bina kisi delay ke turant bolegi",
                 checked = state.naturalPauseEnabled,
                 theme = theme,
                 onCheckedChange = { viewModel.setNaturalPauseEnabled(it) }
@@ -3689,7 +3793,7 @@ fun VoiceSpeedOverlayScreen(
                             pitch = it
                             viewModel.setVoiceSettings(rate, pitch)
                         },
-                        valueRange = 0.8f..1.35f,
+                        valueRange = 0.8f..1.5f,
                         colors = SliderDefaults.colors(thumbColor = Color.White, activeTrackColor = theme.accent)
                     )
                     Button(
