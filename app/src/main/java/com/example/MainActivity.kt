@@ -102,6 +102,7 @@ import com.example.ui.screens.PhoneCoolerScreen
 import com.example.ui.screens.PhoneLockOverlay
 import com.example.ui.screens.ReminderRingOverlay
 import com.example.ui.screens.RemindersScreen
+import com.example.ui.screens.ScreenScannerScreen
 import com.example.ui.screens.SettingsScreen
 import com.example.ui.screens.ThemesScreen
 import com.example.ui.screens.TouchGuardAlarmOverlay

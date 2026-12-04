@@ -1083,7 +1083,7 @@ class DeviceHardwareHelper(private val context: Context) {
                 if (launchIntent(viewImage, activity)) return true
             }
         }
-        return appOpener("gallery", activity).success
+        return appOpener("gallery", activity).executed
     }
 
     fun formatYouTubeMusicReply(rawQuery: String): String {
@@ -3118,7 +3118,7 @@ class DeviceHardwareHelper(private val context: Context) {
             locationText = locText,
             mapUrl = mapUrl,
             smsSent = smsSent,
-            whatsappSent = waOutcome.success,
+            whatsappSent = waOutcome.executed,
             spokenReply = "Ho gaya Boss, Location Ammi ko bhej di hai"
         )
     }
