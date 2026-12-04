@@ -2745,7 +2745,7 @@ fun ReminderRingOverlay(
             .padding(24.dp)
     ) {
         Surface(
-            color = theme.card,
+            color = theme.surface,
             shape = RoundedCornerShape(26.dp),
             border = BorderStroke(1.5.dp, theme.accent),
             modifier = Modifier.fillMaxWidth()

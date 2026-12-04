@@ -143,11 +143,6 @@ class DeviceHardwareHelper(private val context: Context) {
     private val audioManager = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
     private val sensorManager = context.getSystemService(Context.SENSOR_SERVICE) as? SensorManager
 
-    companion object {
-        const val DEFAULT_SPEECH_RATE = 1.0f
-        const val DEFAULT_SPEECH_PITCH = 1.0f
-    }
-
     fun initTts(onSpeakingChanged: (Boolean) -> Unit) {
         speakingCallback = onSpeakingChanged
         if (tts != null) return
@@ -2348,6 +2343,8 @@ class DeviceHardwareHelper(private val context: Context) {
     }
 
     companion object {
+        const val DEFAULT_SPEECH_RATE = 1.0f
+        const val DEFAULT_SPEECH_PITCH = 1.0f
         const val EXTRA_FIND_MY_PHONE = "extra_find_my_phone"
         const val EXTRA_TAKE_PHOTO = "extra_take_photo"
         const val EXTRA_OPEN_PHONE_COOLER = "extra_open_phone_cooler"
