@@ -169,6 +169,19 @@ import {
 } from './components/ZoyaSettingsScreens';
 
 const STORAGE_KEY = 'zoya_ai_v47_state';
+const MODEL_STORAGE_KEY = 'zoya_selected_model';
+const DEFAULT_GEMINI_MODEL = 'gemini-3.5-flash-lite';
+const ALLOWED_GEMINI_MODELS = new Set([
+  'gemini-3.5-flash-lite',
+  'gemini-3.1-flash-lite',
+  'gemini-4-hydrogen',
+  'gemini-4-neon',
+]);
+
+function normalizeSelectedModel(raw?: string | null): string {
+  const clean = typeof raw === 'string' ? raw.trim() : '';
+  return ALLOWED_GEMINI_MODELS.has(clean) ? clean : DEFAULT_GEMINI_MODEL;
+}
 
 const PREVIEW_VIDMATE_TRACKS: WebMiniPlayerTrack[] = [
   { id: 'vm1', title: 'Kesariya (Arijit Singh).mp3', artist: 'Arijit Singh' },
@@ -200,6 +213,7 @@ function loadInitialSettings(): ZoyaPersistentSettings {
       ...parsed,
       userName: migratedUserName,
       assistantName: parsed.assistantName?.trim() || 'Zoya',
+      selectedModel: normalizeSelectedModel(parsed.selectedModel),
       alwaysListeningEnabled: parsed.alwaysListeningEnabled ?? true,
       wakeWordEnabled: parsed.wakeWordEnabled ?? true,
       floatingOrbOverlay: parsed.floatingOrbOverlay ?? true,
@@ -407,7 +421,9 @@ export default function App() {
 
   useEffect(() => {
     try {
-      localStorage.setItem(STORAGE_KEY, JSON.stringify(settings));
+      const normalizedModel = normalizeSelectedModel(settings.selectedModel);
+      localStorage.setItem(STORAGE_KEY, JSON.stringify({ ...settings, selectedModel: normalizedModel }));
+      localStorage.setItem(MODEL_STORAGE_KEY, normalizedModel);
     } catch {
       // ignore storage quota
     }
@@ -1753,9 +1769,9 @@ export default function App() {
     }
     if (action.startsWith('vidmate_online:')) {
       const q = action.slice('vidmate_online:'.length).trim() || 'latest hindi songs';
-      openExternalLink(`https://www.youtube.com/results?search_query=${encodeURIComponent(q)}`);
-      showStatusToast('Vidmate online search khol di hu Boss');
-      return 'Online khol rahi hu Boss, Vidmate me search kar diya hai';
+      startYouTubePlayer(q, 'music');
+      showStatusToast(`VidMate player chala di hu Boss: ${q}`);
+      return 'VidMate me chala diya Boss';
     }
     if (action.startsWith('youtube_search:')) {
       const q = action.slice('youtube_search:'.length).trim();
@@ -2434,7 +2450,15 @@ export default function App() {
           .replace(/[?!.,]+/g, ' ')
           .replace(/\s+/g, ' ')
           .trim();
-        if (q) return `youtube_search:${q}`;
+        const nonGenericPart = q
+          .replace(/\b(gaana|gana|song|songs|music|koi|ek|accha|achha|badiya|mast|naya|new)\b/gi, ' ')
+          .replace(/\s+/g, ' ')
+          .trim();
+        const wantsPlayback = /\b(chalao|chala|bajao|baja|lagao|laga|play|search|dikhao|gaana|gana|song|songs|music)\b/i.test(
+          lower
+        );
+        if (nonGenericPart) return `youtube_search:${q}`;
+        if (wantsPlayback) return 'youtube_search:latest hindi songs';
       }
       if (
         /\b(gaana|gana|song|songs|music)\b/i.test(lower) &&
@@ -2643,15 +2667,22 @@ export default function App() {
       lower.includes('vid mate') ||
       /\b(downloaded\s*(?:gaana|gana|song|songs|music))\b/i.test(lower)
     ) {
-      const isOnline = /\bonline\b/i.test(lower);
+      const explicitLocal = /\b(downloaded|download\s*folder|local|offline|memory\s*card|storage)\b/i.test(lower);
       const q = raw
         .replace(
           /\b(hey|zoya|vidmate|vid\s*mate|online|downloaded|download|folder|local|offline|se|pe|par|me|mein|chalao|chala|bajao|baja|lagao|laga|play|search|karo|kar|do|song|songs|video|gaana|gana|please|zara)\b/gi,
           ' '
         )
+        .replace(/[?!.,:]+/g, ' ')
         .replace(/\s+/g, ' ')
         .trim();
-      return isOnline ? `vidmate_online:${q}` : `vidmate_local:${q}`;
+      if (explicitLocal) {
+        return `vidmate_local:${q}`;
+      }
+      const wantsPlayOrSearch = /\b(chalao|chala|bajao|baja|lagao|laga|play|search|sunao|suna|dikhao|gaana|gana|song|songs|video|videos|music)\b/i.test(
+        lower
+      );
+      return wantsPlayOrSearch ? `vidmate_online:${q || 'latest hindi songs'}` : 'open_app:vidmate';
     }
     if (lower.includes('google') && /\b(search|pe|par|karo)\b/i.test(lower)) {
       const q = raw
@@ -3023,7 +3054,7 @@ export default function App() {
           language: curSettings.selectedLanguage,
           memories: curSettings.memories,
           history: historySnapshot.slice(-10),
-          model: curSettings.selectedModel,
+          model: normalizeSelectedModel(curSettings.selectedModel),
           fastMode: curSettings.fastMode,
         }),
       });
@@ -3289,9 +3320,10 @@ export default function App() {
     setIsThinking(true);
     setApiError(null);
     try {
+      const curSettings = settingsRef.current;
       const headers: Record<string, string> = { 'Content-Type': 'application/json' };
-      if (settings.geminiApiKey.trim()) {
-        headers['x-gemini-api-key'] = settings.geminiApiKey.trim();
+      if (curSettings.geminiApiKey.trim()) {
+        headers['x-gemini-api-key'] = curSettings.geminiApiKey.trim();
       }
       const res = await fetch('/api/zoya/vision', {
         method: 'POST',
@@ -3299,12 +3331,12 @@ export default function App() {
         body: JSON.stringify({
           imageBase64: dataUrl,
           prompt,
-          userName: settings.userName,
-          assistantName: settings.assistantName || 'Zoya',
+          userName: curSettings.userName,
+          assistantName: curSettings.assistantName || 'Zoya',
           moodName: mood.name,
           moodBehavior: mood.systemBehavior,
-          language: settings.selectedLanguage,
-          model: settings.selectedModel,
+          language: curSettings.selectedLanguage,
+          model: normalizeSelectedModel(curSettings.selectedModel),
         }),
       });
       const data = await res.json();
@@ -3420,21 +3452,22 @@ export default function App() {
           } Main ${charName} hoon, aapka din shandaar rahe!`;
 
     try {
+      const curSettings = settingsRef.current;
       const headers: Record<string, string> = { 'Content-Type': 'application/json' };
-      if (settings.geminiApiKey.trim()) {
-        headers['x-gemini-api-key'] = settings.geminiApiKey.trim();
+      if (curSettings.geminiApiKey.trim()) {
+        headers['x-gemini-api-key'] = curSettings.geminiApiKey.trim();
       }
       const res = await fetch('/api/zoya/briefing', {
         method: 'POST',
         headers,
         body: JSON.stringify({
-          userName: settings.userName,
+          userName: curSettings.userName,
           assistantName: charName,
           moodName: mood.name,
           moodBehavior: mood.systemBehavior,
-          language: settings.selectedLanguage,
+          language: curSettings.selectedLanguage,
           remindersText,
-          model: settings.selectedModel,
+          model: normalizeSelectedModel(curSettings.selectedModel),
         }),
       });
       const data = await res.json();

@@ -2555,8 +2555,10 @@ export const GeminiModelsScreen: React.FC<{
   onUpdate: (patch: Partial<ZoyaPersistentSettings>) => void;
 }> = ({ state, theme, onBack, onUpdate }) => {
   const models = [
-    { id: 'gemini-4-hydrogen', desc: 'Gemini 4 Hydrogen · Fast + Smart' },
+    { id: 'gemini-3.5-flash-lite', desc: 'Gemini 3.5 Flash Lite · Default · Fast & Sweet' },
     { id: 'gemini-3.1-flash-lite', desc: 'Gemini 3.1 Flash Lite · Ultra-Low Latency' },
+    { id: 'gemini-4-hydrogen', desc: 'Gemini 4 Hydrogen · Fast + Smart' },
+    { id: 'gemini-4-neon', desc: 'Gemini 4 Neon · Deep Reasoning' },
   ];
 
   const [apiKeyInput, setApiKeyInput] = useState(state.geminiApiKey);

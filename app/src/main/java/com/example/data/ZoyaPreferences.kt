@@ -9,6 +9,7 @@ import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import org.json.JSONArray
 import org.json.JSONObject
@@ -16,6 +17,8 @@ import org.json.JSONObject
 private val Context.dataStore by preferencesDataStore(name = "zoya_ai_prefs")
 
 class ZoyaPreferences(private val context: Context) {
+
+    private val syncPrefs = context.getSharedPreferences("zoya_ai_prefs_sync", Context.MODE_PRIVATE)
 
     private object Keys {
         val USER_NAME = stringPreferencesKey("user_name")
@@ -80,7 +83,7 @@ class ZoyaPreferences(private val context: Context) {
             wakeWordEnabled = prefs[Keys.WAKE_WORD] ?: true,
             alwaysListeningEnabled = prefs[Keys.ALWAYS_LISTENING] ?: true,
             fastMode = prefs[Keys.FAST_MODE] ?: true,
-            selectedModel = prefs[Keys.MODEL] ?: "gemini-4-hydrogen",
+            selectedModel = normalizeModel(prefs[Keys.MODEL] ?: getSelectedModelSync()),
             geminiApiKey = prefs[Keys.GEMINI_API_KEY] ?: "",
             cuteVoiceEnabled = prefs[Keys.CUTE_VOICE] ?: true,
             naturalPauseEnabled = prefs[Keys.NATURAL_PAUSE] ?: false,
@@ -140,7 +143,9 @@ class ZoyaPreferences(private val context: Context) {
             prefs[Keys.WAKE_WORD] = state.wakeWordEnabled
             prefs[Keys.ALWAYS_LISTENING] = state.alwaysListeningEnabled
             prefs[Keys.FAST_MODE] = state.fastMode
-            prefs[Keys.MODEL] = state.selectedModel
+            val normalizedModel = normalizeModel(state.selectedModel)
+            setSelectedModelSync(normalizedModel)
+            prefs[Keys.MODEL] = normalizedModel
             prefs[Keys.GEMINI_API_KEY] = state.geminiApiKey
             prefs[Keys.CUTE_VOICE] = state.cuteVoiceEnabled
             prefs[Keys.NATURAL_PAUSE] = state.naturalPauseEnabled
@@ -343,5 +348,53 @@ class ZoyaPreferences(private val context: Context) {
                 arr.optString(i, "").trim().ifBlank { null }
             }.distinctBy { it.lowercase() }
         }.getOrDefault(emptyList())
+    }
+
+    fun getSelectedModelSync(): String {
+        val raw = syncPrefs.getString(SYNC_MODEL_KEY, null)
+        val normalized = normalizeModel(raw)
+        if (!raw.isNullOrBlank() && raw != normalized) {
+            syncPrefs.edit().putString(SYNC_MODEL_KEY, normalized).apply()
+        }
+        return normalized
+    }
+
+    fun setSelectedModelSync(model: String): String {
+        val normalized = normalizeModel(model)
+        syncPrefs.edit().putString(SYNC_MODEL_KEY, normalized).apply()
+        return normalized
+    }
+
+    suspend fun readSelectedModel(): String {
+        val fromDataStore = runCatching {
+            context.dataStore.data.map { prefs -> prefs[Keys.MODEL] }.first()
+        }.getOrNull()
+        val chosen = fromDataStore?.takeIf { it.isNotBlank() } ?: syncPrefs.getString(SYNC_MODEL_KEY, null)
+        val normalized = normalizeModel(chosen)
+        setSelectedModelSync(normalized)
+        if (!fromDataStore.isNullOrBlank() && fromDataStore != normalized) {
+            runCatching {
+                context.dataStore.edit { prefs -> prefs[Keys.MODEL] = normalized }
+            }
+        }
+        return normalized
+    }
+
+    companion object {
+        const val DEFAULT_MODEL = "gemini-3.5-flash-lite"
+        private const val SYNC_MODEL_KEY = "selected_model"
+
+        fun normalizeModel(raw: String?): String {
+            val clean = raw?.trim().orEmpty()
+            return when (clean) {
+                "gemini-3.5-flash-lite",
+                "gemini-3.1-flash-lite",
+                "gemini-4-hydrogen",
+                "gemini-4-neon" -> clean
+                "3.5" -> "gemini-3.5-flash-lite"
+                "3.1" -> "gemini-3.1-flash-lite"
+                else -> DEFAULT_MODEL
+            }
+        }
     }
 }

@@ -1,11 +1,13 @@
 package com.example.ai
 
+import android.content.Context
 import android.util.Base64
 import com.example.BuildConfig
 import com.example.data.ChatMessage
 import com.example.data.MemoryFact
 import com.example.data.TalkLanguage
 import com.example.data.ZoyaMood
+import com.example.data.ZoyaPreferences
 import com.example.system.DeviceHardwareHelper
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -24,7 +26,7 @@ data class ZoyaAiResult(
     val error: String? = null
 )
 
-class GeminiClient {
+class GeminiClient(private val context: Context? = null) {
 
     private val client = OkHttpClient.Builder()
         .connectTimeout(20, TimeUnit.SECONDS)
@@ -81,7 +83,7 @@ class GeminiClient {
         language: TalkLanguage,
         memories: List<MemoryFact>,
         history: List<ChatMessage>,
-        model: String,
+        model: String = "",
         fastMode: Boolean,
         apiKeyOverride: String = ""
     ): ZoyaAiResult = withContext(Dispatchers.IO) {
@@ -130,8 +132,8 @@ class GeminiClient {
             - "global_home" (when user says "Home screen pe jao", "Home kholo", "Home screen pe kholo", "go home")
             - "open_floating_orb" (when user asks to open/show floating orb)
             - "open_app:<app_name>" (e.g. YouTube, Instagram, WhatsApp, Chrome, Maps, Camera, Gallery, Settings, Play Store, Gmail, Facebook, Spotify, Telegram)
-            - "vidmate_local:<song_or_empty>" (when user says "Vidmate se [song] chalao" or "Vidmate se downloaded gaana chalao")
-            - "vidmate_online:<song_or_query>" (when user says "Vidmate se online [song] chalao" or "Vidmate pe online chalao")
+            - "vidmate_local:<song_or_empty>" (ONLY when user specifically says "Vidmate se downloaded/offline/local gaana chalao")
+            - "vidmate_online:<song_or_query>" (when user says "Vidmate se [song] chalao" or "Vidmate pe gaana chalao")
             - "youtube_search:<song_or_query>" (when user says "YouTube pe [song] chalao" or "Arijit Singh ka gaana chalao")
             - "play_video:<topic>" (when user says "ek funny video dikhao" or "[topic] video chalao")
             - "stop_music" (when user says "gaana band karo", "music band karo", "video band karo")
@@ -213,7 +215,7 @@ class GeminiClient {
         assistantName: String = "Zoya",
         mood: ZoyaMood,
         language: TalkLanguage,
-        model: String,
+        model: String = "",
         apiKeyOverride: String = ""
     ): ZoyaAiResult = withContext(Dispatchers.IO) {
         val apiKey = resolveApiKey(apiKeyOverride)
@@ -263,7 +265,7 @@ class GeminiClient {
         mood: ZoyaMood,
         language: TalkLanguage,
         remindersText: String,
-        model: String,
+        model: String = "",
         apiKeyOverride: String = ""
     ): ZoyaAiResult = withContext(Dispatchers.IO) {
         val apiKey = resolveApiKey(apiKeyOverride)
@@ -297,15 +299,14 @@ class GeminiClient {
         bodyJson: JSONObject,
         allowThinkingConfig: Boolean = false
     ): ZoyaAiResult {
-        val validModel = when (model) {
-            "gemini-4-hydrogen", "gemini-3.1-flash-lite", "gemini-4-neon", "gemini-2.5-flash" -> model
-            else -> "gemini-4-hydrogen"
+        val requestedOrSaved = model.trim().ifBlank {
+            context?.let { ZoyaPreferences(it).getSelectedModelSync() } ?: DEFAULT_MODEL
         }
+        val validModel = ZoyaPreferences.normalizeModel(requestedOrSaved)
         val candidates = listOf(
             validModel,
-            "gemini-3.1-flash-lite",
-            "gemini-2.5-flash",
-            "gemini-2.5-flash-lite"
+            DEFAULT_MODEL,
+            "gemini-3.1-flash-lite"
         ).distinct()
 
         var lastError = "Unable to reach Gemini."
@@ -373,5 +374,9 @@ class GeminiClient {
             }
         }
         return ZoyaAiResult(reply = "", error = lastError)
+    }
+
+    companion object {
+        const val DEFAULT_MODEL = ZoyaPreferences.DEFAULT_MODEL
     }
 }

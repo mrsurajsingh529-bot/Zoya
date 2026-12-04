@@ -73,8 +73,10 @@
         <package android:name="org.telegram.messenger" />
         <package android:name="com.telegram.messenger" />
         <package android:name="com.nemo.vidmate" />
+        <package android:name="com.nemo.vidmate.hd" />
         <package android:name="com.vidmate.video" />
         <package android:name="com.vidmate.app" />
+        <package android:name="com.vidmate.lite" />
         <package android:name="com.dts.freefireth" />
         <package android:name="com.dts.freefiremax" />
         <package android:name="com.pubg.imobile" />
@@ -99,6 +101,14 @@
         <intent>
             <action android:name="android.intent.action.VIEW" />
             <data android:scheme="https" />
+        </intent>
+        <intent>
+            <action android:name="android.intent.action.VIEW" />
+            <data android:scheme="vnd.youtube" />
+        </intent>
+        <intent>
+            <action android:name="android.intent.action.VIEW" />
+            <data android:scheme="vidmate" />
         </intent>
         <intent>
             <action android:name="android.media.action.STILL_IMAGE_CAMERA" />

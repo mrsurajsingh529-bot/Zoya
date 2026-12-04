@@ -174,7 +174,7 @@ object ZoyaCommandEngine {
     fun decorateLiaWarmReply(raw: String, action: String? = null): String {
         val trimmed = raw.trim()
         if (trimmed.isBlank()) return "Haan Mere Babu, main sun rahi hu... haha 😊"
-        if (Regex("(?i)^(?:Error:|Net nahi hai Boss|Boss,\\s*Permission de do\\?)").containsMatchIn(trimmed)) {
+        if (Regex("(?i)^(?:Error:|Net nahi hai Boss|Boss,\\s*Permission de do\\?|Boss,\\s*(?:phone me\\s+)?(?:VidMate|YouTube)\\b|Babu,\\s*ye app phone me installed nahi hai)").containsMatchIn(trimmed)) {
             return trimmed
         }
         if (action == "find_my_phone" || action == "offline_net_required") {
@@ -318,19 +318,28 @@ object ZoyaCommandEngine {
             return "call_reject"
         }
 
-        // 0e. Vidmate (2 separate commands: downloaded local vs online search) - MUST run before generic open_app
+        // 0e. Vidmate (App Priority: always open VidMate app unless explicitly asking for downloaded/local/offline files)
         if (lower.contains("vidmate") || lower.contains("vid mate") ||
             Regex("(?i)\\b(downloaded\\s*(?:gaana|gana|song|songs|music))\\b").containsMatchIn(lower)
         ) {
-            val isOnline = Regex("(?i)\\bonline\\b").containsMatchIn(lower)
+            val explicitLocal = Regex("(?i)\\b(downloaded|download\\s*folder|local|offline|memory\\s*card|storage)\\b").containsMatchIn(lower)
             val query = raw
                 .replace(
                     Regex("(?i)\\b(hey|zoya|vidmate|vid\\s*mate|online|downloaded|download|folder|local|offline|se|pe|par|me|mein|chalao|chala|bajao|baja|lagao|laga|play|search|karo|kar|do|song|songs|video|gaana|gana|please|zara)\\b"),
                     " "
                 )
+                .replace(Regex("[?!.,:]+"), " ")
                 .replace(Regex("\\s+"), " ")
                 .trim()
-            return if (isOnline) "vidmate_online:$query" else "vidmate_local:$query"
+            if (explicitLocal) {
+                return "vidmate_local:$query"
+            }
+            val wantsPlayOrSearch = Regex("(?i)\\b(chalao|chala|bajao|baja|lagao|laga|play|search|sunao|suna|dikhao|gaana|gana|song|songs|video|videos|music)\\b").containsMatchIn(lower)
+            return if (wantsPlayOrSearch) {
+                "vidmate_online:${query.ifBlank { "latest hindi songs" }}"
+            } else {
+                "open_app:vidmate"
+            }
         }
 
         // 2. Google search: "Google pe search karo [query]"
@@ -647,7 +656,16 @@ object ZoyaCommandEngine {
                     .replace(Regex("[?!.,]+"), " ")
                     .replace(Regex("\\s+"), " ")
                     .trim()
-                if (query.isNotBlank()) return "youtube_search:$query"
+                val nonGenericPart = query
+                    .replace(Regex("(?i)\\b(gaana|gana|song|songs|music|koi|ek|accha|achha|badiya|mast|naya|new)\\b"), " ")
+                    .replace(Regex("\\s+"), " ")
+                    .trim()
+                val wantsPlayback = Regex("(?i)\\b(chalao|chala|bajao|baja|lagao|laga|play|search|dikhao|gaana|gana|song|songs|music)\\b").containsMatchIn(lower)
+                if (nonGenericPart.isNotBlank()) {
+                    return "youtube_search:$query"
+                } else if (wantsPlayback) {
+                    return "youtube_search:latest hindi songs"
+                }
             }
             if (lower.contains("spotify") &&
                 Regex("(?i)\\b(chalao|play|bajao)\\b").containsMatchIn(lower)
@@ -1046,11 +1064,15 @@ object ZoyaCommandEngine {
                         "Are Boss, kya hua? Main hu na yaha... chalo ek pyara sa gaana sunati hu, man halka ho jayega. Abhi ${chosen.title} chala rahi hu ❤️"
                     )
                 } else {
-                    hardware.openYouTubeSearch(song, activity, isVideo = false)
-                    ActionExecutionResult(
-                        true,
-                        "Are Boss, kya hua? Main hu na yaha... chalo ek pyara sa gaana sunati hu, man halka ho jayega. Abhi $song chala rahi hu ❤️"
-                    )
+                    val ytOutcome = hardware.openYouTubeSearch(song, activity, isVideo = false)
+                    if (ytOutcome.executed) {
+                        ActionExecutionResult(
+                            true,
+                            "Are Boss, kya hua? Main hu na yaha... chalo ek pyara sa gaana sunati hu, man halka ho jayega. Abhi $song chala rahi hu ❤️"
+                        )
+                    } else {
+                        ytOutcome
+                    }
                 }
             }
             action == "mood_gussa" -> {

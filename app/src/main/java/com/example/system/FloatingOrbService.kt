@@ -109,7 +109,7 @@ class FloatingOrbService : Service() {
 
                 updateNotification()
 
-                if (isMicActive(state)) {
+                if (isMicActive(state) && !ZoyaVoiceService.isServiceRunning) {
                     ZoyaVoiceService.startService(applicationContext, inForeground = false)
                 }
             }
@@ -124,9 +124,14 @@ class FloatingOrbService : Service() {
                 stopSelf()
                 return START_NOT_STICKY
             }
-            ACTION_REFRESH_ORB -> {
+            ACTION_START_ORB, ACTION_REFRESH_ORB -> {
                 if (currentState.floatingOrbOverlay && Settings.canDrawOverlays(this)) {
-                    if (orbRoot == null) showOrbOverlay() else applyOrbVisualState()
+                    if (orbRoot == null || orbRoot?.isAttachedToWindow != true) {
+                        if (orbRoot != null) removeOrbAndMenu()
+                        showOrbOverlay()
+                    } else {
+                        applyOrbVisualState()
+                    }
                 }
             }
         }
@@ -318,7 +323,9 @@ class FloatingOrbService : Service() {
             containerPx,
             containerPx,
             layoutType,
-            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
+                WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
             PixelFormat.TRANSLUCENT
         ).apply {
             gravity = Gravity.TOP or Gravity.START
@@ -666,12 +673,30 @@ class FloatingOrbService : Service() {
             }
         }
 
+        fun ensureOrbAlive(context: Context) {
+            if (!Settings.canDrawOverlays(context)) return
+            val intent = Intent(context, FloatingOrbService::class.java).apply {
+                action = if (isOrbServiceRunning) ACTION_REFRESH_ORB else ACTION_START_ORB
+            }
+            runCatching {
+                ContextCompat.startForegroundService(context, intent)
+            }
+        }
+
         fun refreshOrb(context: Context) {
-            if (!isOrbServiceRunning) return
+            if (!Settings.canDrawOverlays(context)) return
+            if (!isOrbServiceRunning) {
+                startOrb(context)
+                return
+            }
             val intent = Intent(context, FloatingOrbService::class.java).apply {
                 action = ACTION_REFRESH_ORB
             }
-            runCatching { context.startService(intent) }
+            runCatching {
+                context.startService(intent)
+            }.onFailure {
+                runCatching { ContextCompat.startForegroundService(context, intent) }
+            }
         }
 
         fun stopOrb(context: Context) {

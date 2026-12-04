@@ -3905,8 +3905,9 @@ fun GeminiModelsScreen(
     viewModel: ZoyaViewModel
 ) {
     val models = listOf(
-        "gemini-4-hydrogen" to "Gemini 4 Hydrogen (Fast + Smart)",
+        "gemini-3.5-flash-lite" to "Gemini 3.5 Flash Lite (Default • Fast & Sweet)",
         "gemini-3.1-flash-lite" to "Gemini 3.1 Flash Lite (Ultra-Low Latency)",
+        "gemini-4-hydrogen" to "Gemini 4 Hydrogen (Fast + Smart)",
         "gemini-4-neon" to "Gemini 4 Neon (Deep Reasoning)"
     )
 

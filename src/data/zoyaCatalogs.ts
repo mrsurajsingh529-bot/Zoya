@@ -189,7 +189,7 @@ export const DEFAULT_PERSISTENT_STATE: ZoyaPersistentSettings = {
   alwaysListeningEnabled: true,
   wakeWordEnabled: true,
   fastMode: true,
-  selectedModel: 'gemini-4-hydrogen',
+  selectedModel: 'gemini-3.5-flash-lite',
   geminiApiKey: '',
   cuteVoiceEnabled: true,
   naturalPauseEnabled: true,

@@ -55,7 +55,7 @@ class ZoyaVoiceService : Service() {
 
     private lateinit var prefs: ZoyaPreferences
     private lateinit var hardware: DeviceHardwareHelper
-    private val gemini = GeminiClient()
+    private lateinit var gemini: GeminiClient
 
     private var currentState: ZoyaUiState = ZoyaUiState()
     private var prefsCollectorJob: Job? = null
@@ -82,17 +82,28 @@ class ZoyaVoiceService : Service() {
     private val bgBufferedChunks = mutableListOf<String>()
     private var bgLastPartial: String = ""
     private var bgLastSpeechActivityMs: Long = 0L
+    private var lastRecognizerActivityMs: Long = 0L
+    private var externalAppLaunchWindowUntilMs: Long = 0L
     private var bgSilenceCommitRunnable: Runnable? = null
 
     private val restartRunnable = Runnable {
         startContinuousListeningIfAllowed()
     }
 
+    private val postAppLaunchRestartRunnable = Runnable {
+        ensureListeningAliveAfterExternalLaunch()
+    }
+
     private val ttsSafetyRunnable = Runnable {
         if (isTtsSpeaking) {
             isTtsSpeaking = false
             if (!isProcessingCommand && !isForegroundUiCapturing) {
-                scheduleRestart(RESTART_AFTER_TTS_MS)
+                val delayMs = if (System.currentTimeMillis() <= externalAppLaunchWindowUntilMs) {
+                    RESTART_AFTER_APP_LAUNCH_MS
+                } else {
+                    RESTART_AFTER_TTS_MS
+                }
+                scheduleRestart(delayMs)
             }
         }
     }
@@ -111,6 +122,7 @@ class ZoyaVoiceService : Service() {
         isServiceRunning = true
         prefs = ZoyaPreferences(applicationContext)
         hardware = DeviceHardwareHelper(applicationContext)
+        gemini = GeminiClient(applicationContext)
 
         hardware.initTts { speaking ->
             mainHandler.post {
@@ -177,6 +189,7 @@ class ZoyaVoiceService : Service() {
             ACTION_APP_BACKGROUND -> {
                 isAppInForeground = false
                 isForegroundUiCapturing = false
+                isProcessingCommand = false
                 val remaining = intent.getLongExtra(EXTRA_CONVERSATION_REMAINING_MS, 0L)
                 if (currentState.alwaysListeningEnabled) {
                     listenMode = ListenMode.ACTIVE_COMMAND
@@ -188,7 +201,37 @@ class ZoyaVoiceService : Service() {
                 }
                 syncFloatingOrbVisibility()
                 if (currentState.wakeWordEnabled || currentState.alwaysListeningEnabled) {
-                    scheduleRestart(250L)
+                    schedulePostAppLaunchRestart(RESTART_AFTER_APP_LAUNCH_MS)
+                }
+            }
+            ACTION_EXTERNAL_APP_LAUNCHED -> {
+                isAppInForeground = false
+                isForegroundUiCapturing = false
+                isProcessingCommand = false
+                externalAppLaunchWindowUntilMs = System.currentTimeMillis() + 3500L
+                if (currentState.alwaysListeningEnabled || currentState.wakeWordEnabled) {
+                    listenMode = ListenMode.ACTIVE_COMMAND
+                    refreshConversationWindow()
+                }
+                syncFloatingOrbVisibility()
+                if (currentState.wakeWordEnabled || currentState.alwaysListeningEnabled || listenMode == ListenMode.ACTIVE_COMMAND) {
+                    schedulePostAppLaunchRestart(RESTART_AFTER_APP_LAUNCH_MS)
+                }
+            }
+            ACTION_SPEAK_BG -> {
+                val textToSpeak = intent.getStringExtra(EXTRA_SPEAK_TEXT).orEmpty()
+                isAppInForeground = false
+                isForegroundUiCapturing = false
+                isProcessingCommand = false
+                if (currentState.alwaysListeningEnabled || currentState.wakeWordEnabled) {
+                    listenMode = ListenMode.ACTIVE_COMMAND
+                    refreshConversationWindow()
+                }
+                syncFloatingOrbVisibility()
+                if (textToSpeak.isNotBlank()) {
+                    speakBg(textToSpeak)
+                } else if (currentState.wakeWordEnabled || currentState.alwaysListeningEnabled) {
+                    schedulePostAppLaunchRestart(RESTART_AFTER_APP_LAUNCH_MS)
                 }
             }
             ACTION_PAUSE_UI_MIC -> {
@@ -211,6 +254,7 @@ class ZoyaVoiceService : Service() {
                 isProcessingCommand = false
                 isTtsSpeaking = false
                 mainHandler.removeCallbacks(restartRunnable)
+                mainHandler.removeCallbacks(postAppLaunchRestartRunnable)
                 mainHandler.removeCallbacks(ttsSafetyRunnable)
                 stopRecognizerInternal()
                 stopSelf()
@@ -424,6 +468,35 @@ class ZoyaVoiceService : Service() {
         mainHandler.postDelayed(restartRunnable, delayMs)
     }
 
+    private fun schedulePostAppLaunchRestart(delayMs: Long = RESTART_AFTER_APP_LAUNCH_MS) {
+        mainHandler.removeCallbacks(postAppLaunchRestartRunnable)
+        mainHandler.postDelayed(postAppLaunchRestartRunnable, delayMs)
+        // Secondary safety check in case the newly opened app briefly steals audio focus
+        mainHandler.postDelayed({
+            if (!isAppInForeground && !isTtsSpeaking && !isForegroundUiCapturing && !isProcessingCommand && !isRecognizing) {
+                startContinuousListeningIfAllowed()
+            }
+        }, 1250L)
+    }
+
+    private fun ensureListeningAliveAfterExternalLaunch() {
+        syncFloatingOrbVisibility()
+        val shouldListen = currentState.wakeWordEnabled ||
+            currentState.alwaysListeningEnabled ||
+            listenMode == ListenMode.ACTIVE_COMMAND
+        if (!shouldListen || !hasRecordAudioPermission()) return
+        if (isTtsSpeaking || isForegroundUiCapturing || isProcessingCommand) return
+        if (isRecognizing) {
+            val idleMs = System.currentTimeMillis() - lastRecognizerActivityMs
+            if (idleMs > 900L) {
+                stopRecognizerInternal()
+                startContinuousListeningIfAllowed()
+            }
+            return
+        }
+        startContinuousListeningIfAllowed()
+    }
+
     private fun destroyBgRecognizerPassOnly() {
         isRecognizing = false
         runCatching {
@@ -507,11 +580,15 @@ class ZoyaVoiceService : Service() {
                 val recognizer = SpeechRecognizer.createSpeechRecognizer(applicationContext)
                 speechRecognizer = recognizer
                 isRecognizing = true
+                lastRecognizerActivityMs = System.currentTimeMillis()
                 recognizer.setRecognitionListener(object : RecognitionListener {
-                    override fun onReadyForSpeech(params: Bundle?) {}
+                    override fun onReadyForSpeech(params: Bundle?) {
+                        lastRecognizerActivityMs = System.currentTimeMillis()
+                    }
 
                     override fun onBeginningOfSpeech() {
                         if (sessionToken != bgSpeechSessionToken) return
+                        lastRecognizerActivityMs = System.currentTimeMillis()
                         bgSilenceCommitRunnable?.let { mainHandler.removeCallbacks(it) }
                         bgSilenceCommitRunnable = null
                         bgLastSpeechActivityMs = System.currentTimeMillis()
@@ -522,6 +599,7 @@ class ZoyaVoiceService : Service() {
 
                     override fun onEndOfSpeech() {
                         isRecognizing = false
+                        lastRecognizerActivityMs = System.currentTimeMillis()
                         if (sessionToken == bgSpeechSessionToken && !hasPartialInPass) {
                             bgLastSpeechActivityMs = System.currentTimeMillis()
                         }
@@ -529,6 +607,7 @@ class ZoyaVoiceService : Service() {
 
                     override fun onError(error: Int) {
                         if (sessionToken != bgSpeechSessionToken) return
+                        lastRecognizerActivityMs = System.currentTimeMillis()
                         destroyBgRecognizerPassOnly()
                         val hasBuffered = bgBufferedChunks.isNotEmpty() || bgLastPartial.isNotBlank()
                         if (hasBuffered &&
@@ -549,12 +628,18 @@ class ZoyaVoiceService : Service() {
                         if (hasBuffered) {
                             commitBgUtteranceNow()
                         } else if (!isTtsSpeaking && !isForegroundUiCapturing && !isProcessingCommand) {
-                            scheduleRestart(RESTART_AFTER_ERROR_MS)
+                            val restartDelay = if (System.currentTimeMillis() <= externalAppLaunchWindowUntilMs) {
+                                RESTART_AFTER_APP_LAUNCH_MS
+                            } else {
+                                RESTART_AFTER_ERROR_MS
+                            }
+                            scheduleRestart(restartDelay)
                         }
                     }
 
                     override fun onResults(results: Bundle?) {
                         if (sessionToken != bgSpeechSessionToken) return
+                        lastRecognizerActivityMs = System.currentTimeMillis()
                         destroyBgRecognizerPassOnly()
                         val matches = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION).orEmpty()
                         val spoken = matches.firstOrNull()?.trim().orEmpty()
@@ -775,7 +860,13 @@ class ZoyaVoiceService : Service() {
         }
         val offlineEffective = !hardware.isNetworkAvailable() || currentState.offlineModeDemo
         if (immediateAction != null) {
-            if (offlineEffective && ZoyaCommandEngine.isNetRequiredAction(immediateAction)) {
+            val effectiveImmediateAction = if (offlineEffective && immediateAction.startsWith("vidmate_online:")) {
+                val q = immediateAction.removePrefix("vidmate_online:").trim()
+                if (hardware.searchVidmateDownloads(q).isNotEmpty()) "vidmate_local:$q" else immediateAction
+            } else {
+                immediateAction
+            }
+            if (offlineEffective && ZoyaCommandEngine.isNetRequiredAction(effectiveImmediateAction)) {
                 val offlineReply = ZoyaCommandEngine.OFFLINE_NET_REQUIRED_SPEECH
                 saveChatTurn(clean, offlineReply, "offline_net_required")
                 isProcessingCommand = false
@@ -787,13 +878,13 @@ class ZoyaVoiceService : Service() {
                 speakBg(offlineReply)
                 return
             }
-            if (immediateAction.startsWith("weather_query:")) {
-                val city = immediateAction.removePrefix("weather_query:").trim().ifBlank { "Bhopal" }
+            if (effectiveImmediateAction.startsWith("weather_query:")) {
+                val city = effectiveImmediateAction.removePrefix("weather_query:").trim().ifBlank { "Bhopal" }
                 serviceScope.launch {
                     val replyText = withContext(Dispatchers.IO) {
                         hardware.fetchWeatherForCity(city)
                     }
-                    saveChatTurn(clean, replyText, immediateAction)
+                    saveChatTurn(clean, replyText, effectiveImmediateAction)
                     isProcessingCommand = false
                     val charName = currentState.assistantName.ifBlank { "Zoya" }
                     updateNotification(
@@ -804,22 +895,56 @@ class ZoyaVoiceService : Service() {
                 }
                 return
             }
-            val outcome = executeServiceOrEngineAction(immediateAction)
+            val needsAsyncMediaLaunch = effectiveImmediateAction.startsWith("youtube_search:") ||
+                effectiveImmediateAction.startsWith("play_video:") ||
+                (effectiveImmediateAction.startsWith("play_music:") && !offlineEffective) ||
+                effectiveImmediateAction == "mood_udaas"
+            if (needsAsyncMediaLaunch) {
+                serviceScope.launch {
+                    val outcome = executeServiceActionAutoPlay(effectiveImmediateAction)
+                    val baseReply = if (offlineEffective) {
+                        ZoyaCommandEngine.formatOfflineReply(effectiveImmediateAction, outcome.reply)
+                    } else {
+                        outcome.reply
+                    }
+                    val replyText = ZoyaCommandEngine.decorateLiaWarmReply(baseReply, effectiveImmediateAction)
+                    saveChatTurn(clean, replyText, effectiveImmediateAction)
+                    isProcessingCommand = false
+                    val charName = currentState.assistantName.ifBlank { "Zoya" }
+                    updateNotification(
+                        "$charName is listening",
+                        "$replyText • Tap to return to conversation"
+                    )
+                    speakBg(replyText)
+                    if (outcome.executed && (isExternalAppAction(effectiveImmediateAction) || effectiveImmediateAction == "mood_udaas")) {
+                        syncFloatingOrbVisibility()
+                        externalAppLaunchWindowUntilMs = System.currentTimeMillis() + 3500L
+                        schedulePostAppLaunchRestart(RESTART_AFTER_APP_LAUNCH_MS)
+                    }
+                }
+                return
+            }
+            val outcome = executeServiceOrEngineAction(effectiveImmediateAction)
             val baseReply = if (offlineEffective) {
-                ZoyaCommandEngine.formatOfflineReply(immediateAction, outcome.reply)
+                ZoyaCommandEngine.formatOfflineReply(effectiveImmediateAction, outcome.reply)
             } else {
                 outcome.reply
             }
-            val replyText = ZoyaCommandEngine.decorateLiaWarmReply(baseReply, immediateAction)
-            saveChatTurn(clean, replyText, immediateAction)
+            val replyText = ZoyaCommandEngine.decorateLiaWarmReply(baseReply, effectiveImmediateAction)
+            saveChatTurn(clean, replyText, effectiveImmediateAction)
             isProcessingCommand = false
             val charName = currentState.assistantName.ifBlank { "Zoya" }
             updateNotification(
                 "$charName is listening",
                 "$replyText • Tap to return to conversation"
             )
-            if (immediateAction != "find_my_phone") {
+            if (effectiveImmediateAction != "find_my_phone") {
                 speakBg(replyText)
+                if (outcome.executed && isExternalAppAction(effectiveImmediateAction)) {
+                    syncFloatingOrbVisibility()
+                    externalAppLaunchWindowUntilMs = System.currentTimeMillis() + 3500L
+                    schedulePostAppLaunchRestart(RESTART_AFTER_APP_LAUNCH_MS)
+                }
             } else {
                 isTtsSpeaking = false
                 scheduleRestart(10_500L)
@@ -842,6 +967,7 @@ class ZoyaVoiceService : Service() {
 
         serviceScope.launch {
             val mood = ZoyaCatalogs.getMood(currentState.selectedMoodId)
+            val selectedModelFromPrefs = prefs.readSelectedModel()
             val result = gemini.chatWithZoya(
                 userText = clean,
                 userName = currentState.userName,
@@ -850,7 +976,7 @@ class ZoyaVoiceService : Service() {
                 language = currentState.selectedLanguage,
                 memories = currentState.memories,
                 history = currentState.chatMessages,
-                model = currentState.selectedModel,
+                model = selectedModelFromPrefs,
                 fastMode = currentState.fastMode,
                 apiKeyOverride = currentState.geminiApiKey
             )
@@ -860,8 +986,10 @@ class ZoyaVoiceService : Service() {
             if (actionTag == null && ZoyaCommandEngine.isRefusalReply(finalReply)) {
                 actionTag = ZoyaCommandEngine.fallbackActionForRefusal(clean)
             }
+            var launchedExternalOk = false
             if (actionTag != null) {
-                val outcome = executeServiceOrEngineAction(actionTag)
+                val outcome = executeServiceActionAutoPlay(actionTag)
+                launchedExternalOk = outcome.executed
                 finalReply = ZoyaCommandEngine.decorateLiaWarmReply(outcome.reply, actionTag)
             } else if (result.error != null) {
                 finalReply = result.error
@@ -880,11 +1008,54 @@ class ZoyaVoiceService : Service() {
             )
             if (actionTag != "find_my_phone") {
                 speakBg(finalReply)
+                if (actionTag != null && launchedExternalOk && (isExternalAppAction(actionTag) || actionTag == "mood_udaas")) {
+                    syncFloatingOrbVisibility()
+                    externalAppLaunchWindowUntilMs = System.currentTimeMillis() + 3500L
+                    schedulePostAppLaunchRestart(RESTART_AFTER_APP_LAUNCH_MS)
+                }
             } else {
                 isTtsSpeaking = false
                 scheduleRestart(10_500L)
             }
         }
+    }
+
+    private suspend fun executeServiceActionAutoPlay(action: String): ActionExecutionResult {
+        if (action == "mood_udaas") {
+            val song = ZoyaCatalogs.pickFreshMoodSong()
+            val tracks = hardware.searchVidmateDownloads("")
+            if (!hardware.isNetworkAvailable() && tracks.isNotEmpty()) {
+                val idx = ZoyaCatalogs.pickFreshVidmateTrackIndex(tracks.size)
+                val chosen = tracks[idx]
+                hardware.playLocalTrack(chosen)
+                return ActionExecutionResult(
+                    true,
+                    "Are Boss, kya hua? Main hu na yaha... chalo ek pyara sa gaana sunati hu, man halka ho jayega. Abhi ${chosen.title} chala rahi hu ❤️"
+                )
+            }
+            val ytOutcome = hardware.openYouTubeAutoPlay(song, null, isVideo = false)
+            return if (ytOutcome.executed) {
+                ActionExecutionResult(
+                    true,
+                    "Are Boss, kya hua? Main hu na yaha... chalo ek pyara sa gaana sunati hu, man halka ho jayega. Abhi $song chala rahi hu ❤️"
+                )
+            } else {
+                ytOutcome
+            }
+        }
+        if (action.startsWith("youtube_search:")) {
+            val query = action.removePrefix("youtube_search:").trim()
+            return hardware.openYouTubeAutoPlay(query, null, isVideo = false)
+        }
+        if (action.startsWith("play_video:")) {
+            val query = action.removePrefix("play_video:").trim().ifBlank { "funny video" }
+            return hardware.openYouTubeAutoPlay(query, null, isVideo = true)
+        }
+        if (action.startsWith("play_music:") && hardware.isNetworkAvailable() && !currentState.offlineModeDemo) {
+            val query = action.removePrefix("play_music:").trim()
+            return hardware.openMusicPlayerAutoPlay(query, null)
+        }
+        return executeServiceOrEngineAction(action)
     }
 
     private fun executeServiceOrEngineAction(action: String): ActionExecutionResult {
@@ -1337,7 +1508,8 @@ class ZoyaVoiceService : Service() {
         isTtsSpeaking = true
         stopRecognizerInternal()
         mainHandler.removeCallbacks(ttsSafetyRunnable)
-        mainHandler.postDelayed(ttsSafetyRunnable, 12_000L)
+        val safetyDelayMs = (text.length * 65L).coerceIn(3500L, 12_000L)
+        mainHandler.postDelayed(ttsSafetyRunnable, safetyDelayMs)
         hardware.speak(
             text = text,
             language = currentState.selectedLanguage,
@@ -1348,12 +1520,27 @@ class ZoyaVoiceService : Service() {
         )
     }
 
+    private fun isExternalAppAction(action: String): Boolean {
+        return action.startsWith("open_app:") ||
+            action.startsWith("open_downloaded_app:") ||
+            action.startsWith("vidmate_online:") ||
+            action.startsWith("youtube_search:") ||
+            action.startsWith("play_video:") ||
+            action.startsWith("play_music:") ||
+            action.startsWith("play_store_download:") ||
+            action.startsWith("call_contact:") ||
+            action.startsWith("call_direct:") ||
+            action == "sos_emergency" ||
+            action == "call_sos" ||
+            action.startsWith("send_whatsapp:") ||
+            action == "open_whatsapp" ||
+            action == "go_home"
+    }
+
     // Delegate Floating Orb system overlay to FloatingOrbService (65dp round Zoya avatar orb on ALL screens)
     private fun syncFloatingOrbVisibility() {
         if (currentState.floatingOrbOverlay && Settings.canDrawOverlays(this)) {
-            if (!FloatingOrbService.isOrbServiceRunning) {
-                FloatingOrbService.startOrb(this)
-            }
+            FloatingOrbService.ensureOrbAlive(this)
         } else if (!currentState.floatingOrbOverlay && FloatingOrbService.isOrbServiceRunning) {
             FloatingOrbService.stopOrb(this)
         }
@@ -1366,14 +1553,18 @@ class ZoyaVoiceService : Service() {
         private const val CONVERSATION_WINDOW_MS = 120_000L
         private const val RESTART_AFTER_TTS_MS = 450L
         private const val RESTART_AFTER_ERROR_MS = 400L
+        private const val RESTART_AFTER_APP_LAUNCH_MS = 500L
 
         const val EXTRA_OPEN_CONVERSATION = "extra_open_conversation"
         const val EXTRA_CONVERSATION_REMAINING_MS = "extra_conversation_remaining_ms"
+        const val EXTRA_SPEAK_TEXT = "extra_speak_text"
         const val ACTION_FIND_MY_PHONE_STATE = "com.example.action.FIND_MY_PHONE_STATE"
         const val EXTRA_FIND_ACTIVE = "extra_find_active"
 
         const val ACTION_APP_FOREGROUND = "com.example.action.APP_FOREGROUND"
         const val ACTION_APP_BACKGROUND = "com.example.action.APP_BACKGROUND"
+        const val ACTION_EXTERNAL_APP_LAUNCHED = "com.example.action.EXTERNAL_APP_LAUNCHED"
+        const val ACTION_SPEAK_BG = "com.example.action.SPEAK_BG"
         const val ACTION_PAUSE_UI_MIC = "com.example.action.PAUSE_UI_MIC"
         const val ACTION_RESUME_BG_MIC = "com.example.action.RESUME_BG_MIC"
         const val ACTION_START_ORB_LISTENING = "com.example.action.START_ORB_LISTENING"
@@ -1387,6 +1578,45 @@ class ZoyaVoiceService : Service() {
         @Volatile
         var isServiceRunning: Boolean = false
             private set
+
+        fun notifyExternalAppLaunched(context: Context) {
+            val hasMic = ContextCompat.checkSelfPermission(
+                context,
+                Manifest.permission.RECORD_AUDIO
+            ) == PackageManager.PERMISSION_GRANTED
+            if (!hasMic) return
+
+            val intent = Intent(context, ZoyaVoiceService::class.java).apply {
+                action = ACTION_EXTERNAL_APP_LAUNCHED
+            }
+            runCatching {
+                if (isServiceRunning) {
+                    context.startService(intent)
+                } else {
+                    ContextCompat.startForegroundService(context, intent)
+                }
+            }
+        }
+
+        fun speakInBackground(context: Context, text: String) {
+            val hasMic = ContextCompat.checkSelfPermission(
+                context,
+                Manifest.permission.RECORD_AUDIO
+            ) == PackageManager.PERMISSION_GRANTED
+            if (!hasMic || text.isBlank()) return
+
+            val intent = Intent(context, ZoyaVoiceService::class.java).apply {
+                action = ACTION_SPEAK_BG
+                putExtra(EXTRA_SPEAK_TEXT, text)
+            }
+            runCatching {
+                if (isServiceRunning) {
+                    context.startService(intent)
+                } else {
+                    ContextCompat.startForegroundService(context, intent)
+                }
+            }
+        }
 
         fun sendStopFindPhone(context: Context) {
             if (!isServiceRunning) return

@@ -29,20 +29,24 @@ function getAiClient(customKey?: string): GoogleGenAI | null {
   });
 }
 
+const DEFAULT_GEMINI_MODEL = 'gemini-3.5-flash-lite';
+
 function resolveValidModel(requested?: string): string {
-  if (requested === 'gemini-3.1-flash-lite') return 'gemini-3.1-flash-lite';
-  if (requested === 'gemini-2.5-flash') return 'gemini-2.5-flash';
-  return 'gemini-4-hydrogen';
+  const clean = typeof requested === 'string' ? requested.trim() : '';
+  if (clean === 'gemini-3.5-flash-lite') return 'gemini-3.5-flash-lite';
+  if (clean === 'gemini-3.1-flash-lite') return 'gemini-3.1-flash-lite';
+  if (clean === 'gemini-4-hydrogen') return 'gemini-4-hydrogen';
+  if (clean === 'gemini-4-neon') return 'gemini-4-neon';
+  return DEFAULT_GEMINI_MODEL;
 }
 
 function getModelFallbackChain(requested?: string): string[] {
   const primary = resolveValidModel(requested);
   const candidates = [
     primary,
+    DEFAULT_GEMINI_MODEL,
     'gemini-3.1-flash-lite',
-    'gemini-2.5-flash',
-    'gemini-2.5-flash-lite',
-    'gemini-2.0-flash',
+    'gemini-4-hydrogen',
   ];
   return Array.from(new Set(candidates));
 }

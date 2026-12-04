@@ -189,7 +189,7 @@ data class ZoyaUiState(
     val isThinking: Boolean = false,
     val isSpeaking: Boolean = false,
     val fastMode: Boolean = true,
-    val selectedModel: String = "gemini-4-hydrogen",
+    val selectedModel: String = "gemini-3.5-flash-lite",
     val geminiApiKey: String = "",
     val apiKeyStatus: ApiKeyStatus = ApiKeyStatus.UNSET,
     val apiKeyStatusMessage: String = "No key to check.",

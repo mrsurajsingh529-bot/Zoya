@@ -82,6 +82,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import org.json.JSONObject
 import java.io.File
 import java.net.HttpURLConnection
@@ -574,6 +575,13 @@ class DeviceHardwareHelper(private val context: Context) {
     }
 
     private fun launchIntent(intent: Intent, activity: Activity? = null): Boolean {
+        val targetPkg = intent.`package` ?: intent.component?.packageName
+        val isExternalLaunch = targetPkg == null || targetPkg != context.packageName
+        if (isExternalLaunch) {
+            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            FloatingOrbService.ensureOrbAlive(context)
+            ZoyaVoiceService.notifyExternalAppLaunched(context)
+        }
         return runCatching {
             if (activity != null && !activity.isFinishing && !activity.isDestroyed) {
                 activity.startActivity(intent)
@@ -688,10 +696,10 @@ class DeviceHardwareHelper(private val context: Context) {
     )
 
     private val knownApps = mapOf(
-        "youtube" to KnownAppSpec("YouTube", listOf("com.google.android.youtube"), "https://www.youtube.com"),
-        "yt" to KnownAppSpec("YouTube", listOf("com.google.android.youtube"), "https://www.youtube.com"),
-        "youtube music" to KnownAppSpec("YouTube Music", listOf("com.google.android.apps.youtube.music"), "https://music.youtube.com"),
-        "yt music" to KnownAppSpec("YouTube Music", listOf("com.google.android.apps.youtube.music"), "https://music.youtube.com"),
+        "youtube" to KnownAppSpec("YouTube", listOf("com.google.android.youtube"), null),
+        "yt" to KnownAppSpec("YouTube", listOf("com.google.android.youtube"), null),
+        "youtube music" to KnownAppSpec("YouTube Music", listOf("com.google.android.apps.youtube.music"), null),
+        "yt music" to KnownAppSpec("YouTube Music", listOf("com.google.android.apps.youtube.music"), null),
         "instagram" to KnownAppSpec("Instagram", listOf("com.instagram.android"), "https://www.instagram.com"),
         "insta" to KnownAppSpec("Instagram", listOf("com.instagram.android"), "https://www.instagram.com"),
         "whatsapp" to KnownAppSpec("WhatsApp", listOf("com.whatsapp", "com.whatsapp.w4b"), "https://www.whatsapp.com"),
@@ -705,7 +713,9 @@ class DeviceHardwareHelper(private val context: Context) {
         "facebook" to KnownAppSpec("Facebook", listOf("com.facebook.katana", "com.facebook.lite"), "https://www.facebook.com"),
         "fb" to KnownAppSpec("Facebook", listOf("com.facebook.katana", "com.facebook.lite"), "https://www.facebook.com"),
         "spotify" to KnownAppSpec("Spotify", listOf("com.spotify.music"), "https://open.spotify.com"),
-        "telegram" to KnownAppSpec("Telegram", listOf("org.telegram.messenger", "org.telegram.messenger.web", "org.thunderdog.challegram", "com.telegram.messenger"), "https://t.me")
+        "telegram" to KnownAppSpec("Telegram", listOf("org.telegram.messenger", "org.telegram.messenger.web", "org.thunderdog.challegram", "com.telegram.messenger"), "https://t.me"),
+        "vidmate" to KnownAppSpec("VidMate", listOf("com.nemo.vidmate", "com.vidmate.video", "com.vidmate.app", "com.nemo.vidmate.hd", "com.vidmate.lite"), null),
+        "vid mate" to KnownAppSpec("VidMate", listOf("com.nemo.vidmate", "com.vidmate.video", "com.vidmate.app", "com.nemo.vidmate.hd", "com.vidmate.lite"), null)
     )
 
     fun openApp(rawAppName: String, activity: Activity? = null): ActionExecutionResult =
@@ -778,6 +788,26 @@ class DeviceHardwareHelper(private val context: Context) {
                 key == "youtube" || key == "yt" -> "Abhi kholti hu Mere Babu"
                 key == "instagram" || key == "insta" -> "Lijiye, Instagram khul gaya Meri Jaan"
                 else -> "Lijiye, $displayName khul gaya Meri Jaan"
+            }
+        }
+
+        if (key == "vidmate" || key == "vid mate") {
+            val vidmatePkg = findInstalledVidmatePackage()
+                ?: return ActionExecutionResult(false, "Boss, phone me VidMate app installed nahi hai")
+            return if (launchPackageOnly(listOf(vidmatePkg), activity)) {
+                ActionExecutionResult(true, liaOpenReply("VidMate"))
+            } else {
+                ActionExecutionResult(false, "Boss, VidMate app open nahi ho paya.")
+            }
+        }
+
+        if (key == "youtube" || key == "yt") {
+            val ytPkg = findInstalledYouTubePackage()
+                ?: return ActionExecutionResult(false, "Boss, phone me YouTube app installed nahi hai")
+            return if (launchPackageOnly(listOf(ytPkg), activity)) {
+                ActionExecutionResult(true, liaOpenReply("YouTube"))
+            } else {
+                ActionExecutionResult(false, "Boss, YouTube app open nahi ho paya.")
             }
         }
 
@@ -1122,6 +1152,171 @@ class DeviceHardwareHelper(private val context: Context) {
         return listOf(clean, "$base romantic song", "$base jukebox", "Top $base hits").distinct()
     }
 
+    fun findInstalledYouTubePackage(): String? {
+        val pm = context.packageManager
+        val preferred = listOf(
+            "com.google.android.youtube",
+            "app.revanced.android.youtube",
+            "com.vanced.android.youtube"
+        )
+        for (pkg in preferred) {
+            if (pm.getLaunchIntentForPackage(pkg) != null) return pkg
+        }
+        val mainIntent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
+        val installed = runCatching { pm.queryIntentActivities(mainIntent, 0) }.getOrDefault(emptyList())
+        val dynamicMatch = installed.firstOrNull { info ->
+            val pkg = info.activityInfo.packageName
+            val label = info.loadLabel(pm).toString().lowercase(Locale.ROOT)
+            pkg != context.packageName &&
+                !pkg.contains("music", ignoreCase = true) &&
+                !label.contains("music") &&
+                !label.contains("kids") &&
+                (label == "youtube" || pkg.contains("youtube", ignoreCase = true)) &&
+                pm.getLaunchIntentForPackage(pkg) != null
+        }
+        return dynamicMatch?.activityInfo?.packageName
+    }
+
+    fun findInstalledVidmatePackage(): String? {
+        val pm = context.packageManager
+        val knownVidmatePkgs = listOf(
+            "com.nemo.vidmate",
+            "com.vidmate.video",
+            "com.vidmate.app",
+            "com.nemo.vidmate.hd",
+            "com.vidmate.lite"
+        )
+        for (pkg in knownVidmatePkgs) {
+            if (pm.getLaunchIntentForPackage(pkg) != null) return pkg
+        }
+        val mainIntent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
+        val launcherMatches = runCatching { pm.queryIntentActivities(mainIntent, 0) }.getOrDefault(emptyList())
+        val matchedLauncher = launcherMatches.firstOrNull { info ->
+            val pkg = info.activityInfo.packageName
+            val label = info.loadLabel(pm).toString().lowercase(Locale.ROOT)
+            pkg != context.packageName &&
+                (label.contains("vidmate") || label.contains("vid mate") || pkg.contains("vidmate", ignoreCase = true)) &&
+                pm.getLaunchIntentForPackage(pkg) != null
+        }
+        if (matchedLauncher != null) return matchedLauncher.activityInfo.packageName
+
+        val installedApps = runCatching { pm.getInstalledApplications(0) }.getOrDefault(emptyList())
+        val matchedApp = installedApps.firstOrNull { appInfo ->
+            val pkg = appInfo.packageName
+            val label = runCatching { pm.getApplicationLabel(appInfo).toString().lowercase(Locale.ROOT) }.getOrDefault("")
+            pkg != context.packageName &&
+                (pkg.contains("vidmate", ignoreCase = true) || label.contains("vidmate") || label.contains("vid mate")) &&
+                pm.getLaunchIntentForPackage(pkg) != null
+        }
+        return matchedApp?.packageName
+    }
+
+    private fun resolveTopYouTubeVideoId(query: String): String? {
+        val clean = query.trim()
+        if (clean.isBlank()) return null
+        return runCatching {
+            val encoded = URLEncoder.encode(clean, "UTF-8")
+            val conn = (URL("https://www.youtube.com/results?search_query=$encoded").openConnection() as HttpURLConnection).apply {
+                requestMethod = "GET"
+                connectTimeout = 1600
+                readTimeout = 1800
+                setRequestProperty("User-Agent", "Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 Chrome/120.0.0.0 Mobile Safari/537.36")
+                setRequestProperty("Accept-Language", "en-IN,en;q=0.9")
+            }
+            conn.inputStream.bufferedReader().use { reader ->
+                val html = reader.readText()
+                val match = Regex("\"videoId\"\\s*:\\s*\"([a-zA-Z0-9_-]{11})\"").find(html)
+                match?.groupValues?.getOrNull(1)
+            }
+        }.getOrNull()
+    }
+
+    private fun launchYouTubeAppWithQuery(
+        ytPkg: String,
+        cleanQuery: String,
+        videoId: String?,
+        activity: Activity?
+    ): Boolean {
+        val pm = context.packageManager
+        val encoded = Uri.encode(cleanQuery)
+
+        if (!videoId.isNullOrBlank()) {
+            val vndWatchIntent = Intent(Intent.ACTION_VIEW, Uri.parse("vnd.youtube:$videoId")).apply {
+                setPackage(ytPkg)
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            if (vndWatchIntent.resolveActivity(pm) != null && launchIntent(vndWatchIntent, activity)) {
+                return true
+            }
+            val watchUrlIntent = Intent(Intent.ACTION_VIEW, Uri.parse("https://www.youtube.com/watch?v=$videoId")).apply {
+                setPackage(ytPkg)
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            if (watchUrlIntent.resolveActivity(pm) != null && launchIntent(watchUrlIntent, activity)) {
+                return true
+            }
+        }
+
+        // Fallback: open search results strictly inside YouTube App (NEVER Chrome) + Accessibility auto-play first video
+        ZoyaAccessibilityService.instance?.scheduleYouTubeAutoPlay(ytPkg, cleanQuery)
+
+        val ytSearchUrlIntent = Intent(Intent.ACTION_VIEW, Uri.parse("https://www.youtube.com/results?search_query=$encoded")).apply {
+            setPackage(ytPkg)
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        if (ytSearchUrlIntent.resolveActivity(pm) != null && launchIntent(ytSearchUrlIntent, activity)) {
+            return true
+        }
+
+        val vndSearchIntent = Intent(Intent.ACTION_VIEW, Uri.parse("vnd.youtube://results?search_query=$encoded")).apply {
+            setPackage(ytPkg)
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        if (vndSearchIntent.resolveActivity(pm) != null && launchIntent(vndSearchIntent, activity)) {
+            return true
+        }
+
+        val actionSearchIntent = Intent(Intent.ACTION_SEARCH).apply {
+            setPackage(ytPkg)
+            putExtra(SearchManager.QUERY, cleanQuery)
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        if (actionSearchIntent.resolveActivity(pm) != null && launchIntent(actionSearchIntent, activity)) {
+            return true
+        }
+
+        return launchPackageOnly(listOf(ytPkg), activity)
+    }
+
+    suspend fun openYouTubeAutoPlay(
+        query: String,
+        activity: Activity? = null,
+        isVideo: Boolean = false
+    ): ActionExecutionResult {
+        val cleanQuery = query.trim()
+        if (cleanQuery.isBlank()) return openApp("youtube", activity)
+
+        val ytPkg = findInstalledYouTubePackage()
+            ?: return ActionExecutionResult(false, "Boss, phone me YouTube app installed nahi hai")
+
+        val videoId = if (isNetworkAvailable()) {
+            withContext(Dispatchers.IO) { resolveTopYouTubeVideoId(cleanQuery) }
+        } else {
+            null
+        }
+
+        val ok = withContext(Dispatchers.Main) {
+            launchYouTubeAppWithQuery(ytPkg, cleanQuery, videoId, activity)
+        }
+
+        val reply = if (isVideo) formatVideoPlayReply(cleanQuery) else formatYouTubeMusicReply(cleanQuery)
+        return if (ok) {
+            ActionExecutionResult(true, reply)
+        } else {
+            ActionExecutionResult(false, "Boss, YouTube app open nahi ho paya.")
+        }
+    }
+
     fun openYouTubeSearch(
         query: String,
         activity: Activity? = null,
@@ -1129,44 +1324,15 @@ class DeviceHardwareHelper(private val context: Context) {
     ): ActionExecutionResult {
         val cleanQuery = query.trim()
         if (cleanQuery.isBlank()) return openApp("youtube", activity)
-        val encoded = Uri.encode(cleanQuery)
-        val ytPkg = "com.google.android.youtube"
+        val ytPkg = findInstalledYouTubePackage()
+            ?: return ActionExecutionResult(false, "Boss, phone me YouTube app installed nahi hai")
 
-        // 1. Direct Search + Auto Play intent in YouTube app (never just Home screen!)
-        val mediaPlayIntent = Intent(MediaStore.INTENT_ACTION_MEDIA_PLAY_FROM_SEARCH).apply {
-            setPackage(ytPkg)
-            putExtra(MediaStore.EXTRA_MEDIA_FOCUS, "vnd.android.cursor.item/*")
-            putExtra(SearchManager.QUERY, cleanQuery)
-            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-        }
-        val searchIntent = Intent(Intent.ACTION_SEARCH).apply {
-            setPackage(ytPkg)
-            putExtra(SearchManager.QUERY, cleanQuery)
-            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-        }
-        val vndIntent = Intent(Intent.ACTION_VIEW, Uri.parse("vnd.youtube://results?search_query=$encoded")).apply {
-            setPackage(ytPkg)
-            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-        }
-        val ytUrlIntent = Intent(Intent.ACTION_VIEW, Uri.parse("https://www.youtube.com/results?search_query=$encoded")).apply {
-            setPackage(ytPkg)
-            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-        }
-        val webUrlIntent = Intent(Intent.ACTION_VIEW, Uri.parse("https://www.youtube.com/results?search_query=$encoded")).apply {
-            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-        }
-
-        val ok = launchIntent(mediaPlayIntent, activity) ||
-            launchIntent(searchIntent, activity) ||
-            launchIntent(vndIntent, activity) ||
-            launchIntent(ytUrlIntent, activity) ||
-            launchIntent(webUrlIntent, activity)
-
+        val ok = launchYouTubeAppWithQuery(ytPkg, cleanQuery, null, activity)
         val reply = if (isVideo) formatVideoPlayReply(cleanQuery) else formatYouTubeMusicReply(cleanQuery)
         return if (ok) {
             ActionExecutionResult(true, reply)
         } else {
-            ActionExecutionResult(false, "Boss, YouTube search open nahi ho paya.")
+            ActionExecutionResult(false, "Boss, YouTube app open nahi ho paya.")
         }
     }
 
@@ -1364,46 +1530,51 @@ class DeviceHardwareHelper(private val context: Context) {
     fun openVidmateOnlineSearch(query: String, activity: Activity? = null): ActionExecutionResult {
         val cleanQuery = query.trim()
         val encoded = Uri.encode(cleanQuery)
-        val vidmatePkgs = listOf("com.nemo.vidmate", "com.vidmate.video", "com.vidmate.app")
         val pm = context.packageManager
+        val vidmatePkg = findInstalledVidmatePackage()
+            ?: return ActionExecutionResult(false, "Boss, phone me VidMate app installed nahi hai")
 
-        for (pkg in vidmatePkgs) {
-            if (pm.getLaunchIntentForPackage(pkg) == null) continue
-            if (cleanQuery.isNotBlank()) {
-                val searchIntent = Intent(Intent.ACTION_SEARCH).apply {
-                    setPackage(pkg)
-                    putExtra(SearchManager.QUERY, cleanQuery)
-                    putExtra("query", cleanQuery)
-                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                }
-                val deepIntent = Intent(Intent.ACTION_VIEW, Uri.parse("vidmate://search?q=$encoded")).apply {
-                    setPackage(pkg)
-                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                }
-                val ytInVidmate = Intent(Intent.ACTION_VIEW, Uri.parse("https://www.youtube.com/results?search_query=$encoded")).apply {
-                    setPackage(pkg)
-                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                }
-                if (launchIntent(searchIntent, activity) ||
-                    launchIntent(deepIntent, activity) ||
-                    launchIntent(ytInVidmate, activity)
-                ) {
-                    return ActionExecutionResult(true, "Online khol rahi hu Boss, Vidmate me search kar diya hai")
-                }
+        if (cleanQuery.isBlank()) {
+            val launchOnly = pm.getLaunchIntentForPackage(vidmatePkg)?.apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             }
-            if (launchPackageOnly(listOf(pkg), activity)) {
-                return ActionExecutionResult(true, "Online khol rahi hu Boss, Vidmate me search kar diya hai")
+            val launched = launchOnly != null && launchIntent(launchOnly, activity)
+            return if (launched) {
+                ActionExecutionResult(true, "VidMate khol diya Boss")
+            } else {
+                ActionExecutionResult(false, "Boss, VidMate app open nahi ho paya.")
             }
         }
 
-        // Fallback if Vidmate isn't installed: open online video search cleanly
-        val onlineUrl = if (cleanQuery.isNotBlank()) {
-            "https://www.youtube.com/results?search_query=$encoded"
+        // Schedule Accessibility search-box input fallback in case VidMate ignores search extras
+        ZoyaAccessibilityService.instance?.scheduleVidmateAutoSearch(vidmatePkg, cleanQuery)
+
+        val searchIntent = Intent(Intent.ACTION_SEARCH).apply {
+            setPackage(vidmatePkg)
+            putExtra(SearchManager.QUERY, cleanQuery)
+            putExtra("query", cleanQuery)
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        val deepIntent = Intent(Intent.ACTION_VIEW, Uri.parse("vidmate://search?q=$encoded")).apply {
+            setPackage(vidmatePkg)
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        val launchWithExtras = pm.getLaunchIntentForPackage(vidmatePkg)?.apply {
+            putExtra(SearchManager.QUERY, cleanQuery)
+            putExtra("query", cleanQuery)
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+
+        val launched =
+            (searchIntent.resolveActivity(pm) != null && launchIntent(searchIntent, activity)) ||
+                (deepIntent.resolveActivity(pm) != null && launchIntent(deepIntent, activity)) ||
+                (launchWithExtras != null && launchIntent(launchWithExtras, activity))
+
+        return if (launched) {
+            ActionExecutionResult(true, "VidMate me chala diya Boss")
         } else {
-            "https://www.youtube.com"
+            ActionExecutionResult(false, "Boss, VidMate app open nahi ho paya.")
         }
-        launchIntent(Intent(Intent.ACTION_VIEW, Uri.parse(onlineUrl)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK), activity)
-        return ActionExecutionResult(true, "Online khol rahi hu Boss, Vidmate me search kar diya hai")
     }
 
     fun openMusicPlayer(query: String = "", activity: Activity? = null): ActionExecutionResult {
@@ -1413,33 +1584,102 @@ class DeviceHardwareHelper(private val context: Context) {
         val hasYtMusic = pm.getLaunchIntentForPackage("com.google.android.apps.youtube.music") != null
 
         if (clean.isBlank()) {
-            val (ok, _) = when {
-                hasSpotify -> launchPackageOrUrl(listOf("com.spotify.music"), "https://open.spotify.com", activity)
-                hasYtMusic -> launchPackageOrUrl(listOf("com.google.android.apps.youtube.music"), "https://music.youtube.com", activity)
-                else -> launchPackageOrUrl(listOf("com.spotify.music", "com.google.android.apps.youtube.music"), "https://music.youtube.com", activity)
-            }
-            return if (ok) {
-                val appLabel = if (hasSpotify) "Spotify" else "YouTube Music"
-                ActionExecutionResult(true, "Ho gaya Boss, $appLabel khol diya!")
-            } else {
-                ActionExecutionResult(false, "Boss, Music player open nahi ho paya.")
+            return when {
+                hasSpotify -> {
+                    val ok = launchPackageOnly(listOf("com.spotify.music"), activity)
+                    if (ok) ActionExecutionResult(true, "Ho gaya Boss, Spotify khol diya!")
+                    else ActionExecutionResult(false, "Boss, Spotify open nahi ho paya.")
+                }
+                hasYtMusic -> {
+                    val ok = launchPackageOnly(listOf("com.google.android.apps.youtube.music"), activity)
+                    if (ok) ActionExecutionResult(true, "Ho gaya Boss, YouTube Music khol diya!")
+                    else ActionExecutionResult(false, "Boss, YouTube Music open nahi ho paya.")
+                }
+                findInstalledYouTubePackage() != null -> {
+                    openYouTubeSearch("latest hindi songs", activity, isVideo = false)
+                }
+                else -> playOfflineMusic("", activity)
             }
         }
 
         if (hasSpotify) {
             val spotifyUri = Intent(Intent.ACTION_VIEW, Uri.parse("spotify:search:${Uri.encode(clean)}"))
                 .setPackage("com.spotify.music")
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             if (launchIntent(spotifyUri, activity)) {
                 return ActionExecutionResult(true, "Ho gaya Boss, Spotify par $clean chala diya!")
             }
         }
-        val ytMusicUrl = "https://music.youtube.com/search?q=${Uri.encode(clean)}"
-        val (ok, _) = launchPackageOrUrl(listOf("com.google.android.apps.youtube.music"), ytMusicUrl, activity)
-        return if (ok) {
-            ActionExecutionResult(true, "Ho gaya Boss, YouTube Music par $clean chala diya!")
-        } else {
-            ActionExecutionResult(false, "Boss, music search open nahi ho paya.")
+        if (hasYtMusic) {
+            val ytMusicIntent = Intent(Intent.ACTION_SEARCH).apply {
+                setPackage("com.google.android.apps.youtube.music")
+                putExtra(SearchManager.QUERY, clean)
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            if ((ytMusicIntent.resolveActivity(pm) != null && launchIntent(ytMusicIntent, activity)) ||
+                launchPackageOnly(listOf("com.google.android.apps.youtube.music"), activity)
+            ) {
+                return ActionExecutionResult(true, "Ho gaya Boss, YouTube Music par $clean chala diya!")
+            }
         }
+        if (findInstalledYouTubePackage() != null) {
+            return openYouTubeSearch(clean, activity, isVideo = false)
+        }
+        return playOfflineMusic(clean, activity)
+    }
+
+    suspend fun openMusicPlayerAutoPlay(query: String = "", activity: Activity? = null): ActionExecutionResult {
+        val clean = query.trim()
+        val pm = context.packageManager
+        val hasSpotify = pm.getLaunchIntentForPackage("com.spotify.music") != null
+        val hasYtMusic = pm.getLaunchIntentForPackage("com.google.android.apps.youtube.music") != null
+
+        if (clean.isBlank()) {
+            return when {
+                hasSpotify -> {
+                    val ok = withContext(Dispatchers.Main) { launchPackageOnly(listOf("com.spotify.music"), activity) }
+                    if (ok) ActionExecutionResult(true, "Ho gaya Boss, Spotify khol diya!")
+                    else ActionExecutionResult(false, "Boss, Spotify open nahi ho paya.")
+                }
+                hasYtMusic -> {
+                    val ok = withContext(Dispatchers.Main) { launchPackageOnly(listOf("com.google.android.apps.youtube.music"), activity) }
+                    if (ok) ActionExecutionResult(true, "Ho gaya Boss, YouTube Music khol diya!")
+                    else ActionExecutionResult(false, "Boss, YouTube Music open nahi ho paya.")
+                }
+                findInstalledYouTubePackage() != null -> {
+                    openYouTubeAutoPlay("latest hindi songs", activity, isVideo = false)
+                }
+                else -> withContext(Dispatchers.Main) { playOfflineMusic("", activity) }
+            }
+        }
+
+        if (hasSpotify) {
+            val spotifyUri = Intent(Intent.ACTION_VIEW, Uri.parse("spotify:search:${Uri.encode(clean)}"))
+                .setPackage("com.spotify.music")
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            val ok = withContext(Dispatchers.Main) { launchIntent(spotifyUri, activity) }
+            if (ok) {
+                return ActionExecutionResult(true, "Ho gaya Boss, Spotify par $clean chala diya!")
+            }
+        }
+        if (hasYtMusic) {
+            val ytMusicIntent = Intent(Intent.ACTION_SEARCH).apply {
+                setPackage("com.google.android.apps.youtube.music")
+                putExtra(SearchManager.QUERY, clean)
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            val ok = withContext(Dispatchers.Main) {
+                (ytMusicIntent.resolveActivity(pm) != null && launchIntent(ytMusicIntent, activity)) ||
+                    launchPackageOnly(listOf("com.google.android.apps.youtube.music"), activity)
+            }
+            if (ok) {
+                return ActionExecutionResult(true, "Ho gaya Boss, YouTube Music par $clean chala diya!")
+            }
+        }
+        if (findInstalledYouTubePackage() != null) {
+            return openYouTubeAutoPlay(clean, activity, isVideo = false)
+        }
+        return withContext(Dispatchers.Main) { playOfflineMusic(clean, activity) }
     }
 
     fun openGoogleSearch(query: String, activity: Activity? = null): ActionExecutionResult {

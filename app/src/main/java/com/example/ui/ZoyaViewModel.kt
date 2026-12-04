@@ -59,7 +59,7 @@ import java.util.Locale
 class ZoyaViewModel(application: Application) : AndroidViewModel(application) {
 
     private val prefs = ZoyaPreferences(application)
-    private val gemini = GeminiClient()
+    private val gemini = GeminiClient(application)
     val hardware = DeviceHardwareHelper(application)
 
     private val backStack = ArrayDeque<AppScreen>()
@@ -95,8 +95,11 @@ class ZoyaViewModel(application: Application) : AndroidViewModel(application) {
                         activateConversationWindow(120)
                         _uiState.update { it.copy(lastLiveTranscript = "Aur bolo Babu, main sun rahi hu") }
                     }
-                    // Automatically restart listening immediately after reply finishes
-                    scheduleContinuousMic(450L)
+                    if (isAppInForeground) {
+                        scheduleContinuousMic(450L)
+                    } else {
+                        resumeBgMicIfNeeded()
+                    }
                 }
             }
         }
@@ -283,11 +286,7 @@ class ZoyaViewModel(application: Application) : AndroidViewModel(application) {
         val state = _uiState.value
         val app = getApplication<Application>()
         if (state.floatingOrbOverlay && Settings.canDrawOverlays(app)) {
-            if (!FloatingOrbService.isOrbServiceRunning) {
-                FloatingOrbService.startOrb(app)
-            } else {
-                FloatingOrbService.refreshOrb(app)
-            }
+            FloatingOrbService.ensureOrbAlive(app)
         }
         if (state.wakeWordEnabled || state.alwaysListeningEnabled || ZoyaVoiceService.isServiceRunning) {
             if (hasRecordAudioPermission()) {
@@ -303,6 +302,39 @@ class ZoyaViewModel(application: Application) : AndroidViewModel(application) {
                     }
                 }
             }
+        }
+    }
+
+    private fun isExternalLaunchAction(action: String): Boolean {
+        return action.startsWith("open_app:") ||
+            action.startsWith("open_downloaded_app:") ||
+            action.startsWith("vidmate_online:") ||
+            action.startsWith("youtube_search:") ||
+            action.startsWith("play_video:") ||
+            action.startsWith("play_music:") ||
+            action.startsWith("play_store_download:") ||
+            action.startsWith("call_contact:") ||
+            action.startsWith("call_direct:") ||
+            action == "sos_emergency" ||
+            action == "call_sos" ||
+            action.startsWith("send_whatsapp:") ||
+            action == "open_whatsapp" ||
+            action == "go_home"
+    }
+
+    private fun prepareServicesForExternalAppLaunch() {
+        val state = _uiState.value
+        val app = getApplication<Application>()
+        continuousMicJob?.cancel()
+        isRecognizerBusyInUi = false
+        awaitingSpeechEndForContinuousLoop = false
+        hardware.stopListening()
+        _uiState.update { it.copy(isListening = false) }
+        if (state.floatingOrbOverlay && Settings.canDrawOverlays(app)) {
+            FloatingOrbService.ensureOrbAlive(app)
+        }
+        if (state.wakeWordEnabled || state.alwaysListeningEnabled || ZoyaVoiceService.isServiceRunning) {
+            ZoyaVoiceService.notifyExternalAppLaunched(app)
         }
     }
 
@@ -348,6 +380,8 @@ class ZoyaViewModel(application: Application) : AndroidViewModel(application) {
                     wakeWordEnabled = latest.wakeWordEnabled,
                     floatingOrbOverlay = latest.floatingOrbOverlay,
                     orb3DEnabled = latest.orb3DEnabled,
+                    selectedModel = latest.selectedModel,
+                    geminiApiKey = latest.geminiApiKey.ifBlank { cur.geminiApiKey },
                     screenPermissionEnabled = latest.screenPermissionEnabled,
                     permissionGrantedMap = syncedMap,
                     chatMessages = if (hasNewMessages) latest.chatMessages else cur.chatMessages,
@@ -484,7 +518,8 @@ class ZoyaViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun selectModel(model: String) {
-        _uiState.update { it.copy(selectedModel = model) }
+        val normalized = prefs.setSelectedModelSync(model)
+        _uiState.update { it.copy(selectedModel = normalized) }
         persist()
     }
 
@@ -699,7 +734,13 @@ class ZoyaViewModel(application: Application) : AndroidViewModel(application) {
         }
         val offlineEffective = isOfflineEffective(state)
         if (immediateAction != null) {
-            if (offlineEffective && ZoyaCommandEngine.isNetRequiredAction(immediateAction)) {
+            val effectiveImmediateAction = if (offlineEffective && immediateAction.startsWith("vidmate_online:")) {
+                val q = immediateAction.removePrefix("vidmate_online:").trim()
+                if (hardware.searchVidmateDownloads(q).isNotEmpty()) "vidmate_local:$q" else immediateAction
+            } else {
+                immediateAction
+            }
+            if (offlineEffective && ZoyaCommandEngine.isNetRequiredAction(effectiveImmediateAction)) {
                 pendingNetCommand = clean
                 val replyText = ZoyaCommandEngine.OFFLINE_NET_REQUIRED_SPEECH
                 val aiMsg = ChatMessage(
@@ -729,8 +770,8 @@ class ZoyaViewModel(application: Application) : AndroidViewModel(application) {
                 }
                 return
             }
-            if (immediateAction.startsWith("weather_query:")) {
-                val city = immediateAction.removePrefix("weather_query:").trim().ifBlank { "Bhopal" }
+            if (effectiveImmediateAction.startsWith("weather_query:")) {
+                val city = effectiveImmediateAction.removePrefix("weather_query:").trim().ifBlank { "Bhopal" }
                 viewModelScope.launch {
                     val replyText = withContext(Dispatchers.IO) {
                         hardware.fetchWeatherForCity(city)
@@ -741,7 +782,7 @@ class ZoyaViewModel(application: Application) : AndroidViewModel(application) {
                         text = replyText,
                         timestamp = System.currentTimeMillis(),
                         moodName = mood.name,
-                        actionBadge = immediateAction
+                        actionBadge = effectiveImmediateAction
                     )
                     _uiState.update {
                         it.copy(
@@ -763,19 +804,81 @@ class ZoyaViewModel(application: Application) : AndroidViewModel(application) {
                 }
                 return
             }
-            val outcome = runCatching { executeAction(immediateAction, resolvedActivity) }.getOrNull()
+            val needsAsyncMediaLaunch = effectiveImmediateAction.startsWith("youtube_search:") ||
+                effectiveImmediateAction.startsWith("play_video:") ||
+                (effectiveImmediateAction.startsWith("play_music:") && !offlineEffective) ||
+                effectiveImmediateAction == "mood_udaas"
+            if (needsAsyncMediaLaunch) {
+                viewModelScope.launch {
+                    val launchingExternal = isExternalLaunchAction(effectiveImmediateAction) || effectiveImmediateAction == "mood_udaas"
+                    if (launchingExternal) {
+                        prepareServicesForExternalAppLaunch()
+                    }
+                    val outcome = runCatching { executeActionAutoPlay(effectiveImmediateAction, resolvedActivity) }.getOrNull()
+                    if (outcome != null) {
+                        val baseReply = if (offlineEffective) {
+                            ZoyaCommandEngine.formatOfflineReply(effectiveImmediateAction, outcome.reply)
+                        } else {
+                            outcome.reply
+                        }
+                        val replyText = ZoyaCommandEngine.decorateLiaWarmReply(baseReply, effectiveImmediateAction)
+                        val bannerTitle = if (offlineEffective) "Offline Mode" else clean
+                        val aiMsg = ChatMessage(
+                            id = "a_${System.currentTimeMillis()}",
+                            isUser = false,
+                            text = replyText,
+                            timestamp = System.currentTimeMillis(),
+                            moodName = mood.name,
+                            actionBadge = effectiveImmediateAction
+                        )
+                        _uiState.update {
+                            it.copy(
+                                isThinking = false,
+                                chatMessages = it.chatMessages + aiMsg,
+                                lastLiveReply = replyText,
+                                voiceBanner = com.example.data.VoiceOverlayBanner(bannerTitle, replyText, true)
+                            )
+                        }
+                        persist()
+                        val keepMicActive = _uiState.value.alwaysListeningEnabled || _uiState.value.wakeWordEnabled || ZoyaVoiceService.isServiceRunning
+                        if (launchingExternal && outcome.executed && keepMicActive && hasRecordAudioPermission()) {
+                            val appCtx = getApplication<Application>()
+                            if (speakReply) {
+                                ZoyaVoiceService.speakInBackground(appCtx, replyText)
+                            } else {
+                                ZoyaVoiceService.notifyExternalAppLaunched(appCtx)
+                            }
+                        } else if (speakReply) {
+                            if (fromVoiceLoop || _uiState.value.alwaysListeningEnabled || _uiState.value.conversationModeActive) {
+                                awaitingSpeechEndForContinuousLoop = true
+                            }
+                            speakText(replyText)
+                        } else if (fromVoiceLoop || _uiState.value.alwaysListeningEnabled || _uiState.value.conversationModeActive) {
+                            scheduleContinuousMic(1000L)
+                        }
+                    } else {
+                        _uiState.update { it.copy(isThinking = false) }
+                    }
+                }
+                return
+            }
+            val launchingExternal = isExternalLaunchAction(effectiveImmediateAction)
+            if (launchingExternal) {
+                prepareServicesForExternalAppLaunch()
+            }
+            val outcome = runCatching { executeAction(effectiveImmediateAction, resolvedActivity) }.getOrNull()
             if (outcome != null) {
                 val baseReply = if (offlineEffective) {
-                    ZoyaCommandEngine.formatOfflineReply(immediateAction, outcome.reply)
+                    ZoyaCommandEngine.formatOfflineReply(effectiveImmediateAction, outcome.reply)
                 } else {
                     outcome.reply
                 }
-                val replyText = ZoyaCommandEngine.decorateLiaWarmReply(baseReply, immediateAction)
+                val replyText = ZoyaCommandEngine.decorateLiaWarmReply(baseReply, effectiveImmediateAction)
                 val bannerTitle = when {
-                    immediateAction == "bluetooth_on" && _uiState.value.hardwareState.bluetoothEnabled -> "Bluetooth ON ✅"
-                    immediateAction == "bluetooth_off" && !_uiState.value.hardwareState.bluetoothEnabled -> "Bluetooth OFF"
-                    immediateAction == "wifi_on" && _uiState.value.hardwareState.wifiEnabled -> "WiFi ON ✅"
-                    immediateAction == "wifi_off" && !_uiState.value.hardwareState.wifiEnabled -> "WiFi OFF"
+                    effectiveImmediateAction == "bluetooth_on" && _uiState.value.hardwareState.bluetoothEnabled -> "Bluetooth ON ✅"
+                    effectiveImmediateAction == "bluetooth_off" && !_uiState.value.hardwareState.bluetoothEnabled -> "Bluetooth OFF"
+                    effectiveImmediateAction == "wifi_on" && _uiState.value.hardwareState.wifiEnabled -> "WiFi ON ✅"
+                    effectiveImmediateAction == "wifi_off" && !_uiState.value.hardwareState.wifiEnabled -> "WiFi OFF"
                     offlineEffective -> "Offline Mode"
                     else -> clean
                 }
@@ -785,7 +888,7 @@ class ZoyaViewModel(application: Application) : AndroidViewModel(application) {
                     text = replyText,
                     timestamp = System.currentTimeMillis(),
                     moodName = mood.name,
-                    actionBadge = immediateAction
+                    actionBadge = effectiveImmediateAction
                 )
                 _uiState.update {
                     it.copy(
@@ -796,9 +899,17 @@ class ZoyaViewModel(application: Application) : AndroidViewModel(application) {
                     )
                 }
                 persist()
-                if (immediateAction == "find_my_phone") {
+                val keepMicActive = _uiState.value.alwaysListeningEnabled || _uiState.value.wakeWordEnabled || ZoyaVoiceService.isServiceRunning
+                if (effectiveImmediateAction == "find_my_phone") {
                     if (fromVoiceLoop || _uiState.value.alwaysListeningEnabled || _uiState.value.conversationModeActive) {
                         awaitingSpeechEndForContinuousLoop = true
+                    }
+                } else if (launchingExternal && outcome.executed && keepMicActive && hasRecordAudioPermission()) {
+                    val appCtx = getApplication<Application>()
+                    if (speakReply) {
+                        ZoyaVoiceService.speakInBackground(appCtx, replyText)
+                    } else {
+                        ZoyaVoiceService.notifyExternalAppLaunched(appCtx)
                     }
                 } else if (speakReply) {
                     if (fromVoiceLoop || _uiState.value.alwaysListeningEnabled || _uiState.value.conversationModeActive) {
@@ -844,6 +955,10 @@ class ZoyaViewModel(application: Application) : AndroidViewModel(application) {
         }
 
         viewModelScope.launch {
+            val selectedModelFromPrefs = prefs.readSelectedModel()
+            if (_uiState.value.selectedModel != selectedModelFromPrefs) {
+                _uiState.update { it.copy(selectedModel = selectedModelFromPrefs) }
+            }
             val result = gemini.chatWithZoya(
                 userText = clean,
                 userName = state.userName,
@@ -852,18 +967,21 @@ class ZoyaViewModel(application: Application) : AndroidViewModel(application) {
                 language = state.selectedLanguage,
                 memories = state.memories,
                 history = state.chatMessages,
-                model = state.selectedModel,
+                model = selectedModelFromPrefs,
                 fastMode = state.fastMode,
                 apiKeyOverride = state.geminiApiKey
             )
 
             if (result.error != null) {
                 val fallbackAction = runCatching { ZoyaCommandEngine.detectLocalCommand(clean) }.getOrNull()
-                val replyText = if (fallbackAction != null) {
-                    executeAction(fallbackAction, resolvedActivity).reply
-                } else {
-                    "Error: ${result.error}"
+                val launchingExternalFallback = fallbackAction != null && isExternalLaunchAction(fallbackAction)
+                if (launchingExternalFallback) {
+                    prepareServicesForExternalAppLaunch()
                 }
+                val fallbackOutcome = if (fallbackAction != null) {
+                    executeActionAutoPlay(fallbackAction, resolvedActivity)
+                } else null
+                val replyText = fallbackOutcome?.reply ?: "Error: ${result.error}"
                 val aiMsg = ChatMessage(
                     id = "a_${System.currentTimeMillis()}",
                     isUser = false,
@@ -881,7 +999,15 @@ class ZoyaViewModel(application: Application) : AndroidViewModel(application) {
                     )
                 }
                 persist()
-                if (speakReply) {
+                val keepMicActive = _uiState.value.alwaysListeningEnabled || _uiState.value.wakeWordEnabled || ZoyaVoiceService.isServiceRunning
+                if (launchingExternalFallback && fallbackOutcome?.executed == true && keepMicActive && hasRecordAudioPermission()) {
+                    val appCtx = getApplication<Application>()
+                    if (speakReply) {
+                        ZoyaVoiceService.speakInBackground(appCtx, replyText)
+                    } else {
+                        ZoyaVoiceService.notifyExternalAppLaunched(appCtx)
+                    }
+                } else if (speakReply) {
                     if (fromVoiceLoop || _uiState.value.alwaysListeningEnabled || _uiState.value.conversationModeActive) {
                         awaitingSpeechEndForContinuousLoop = true
                     }
@@ -897,8 +1023,15 @@ class ZoyaViewModel(application: Application) : AndroidViewModel(application) {
             if (actionTag == null && ZoyaCommandEngine.isRefusalReply(finalReply)) {
                 actionTag = ZoyaCommandEngine.fallbackActionForRefusal(clean)
             }
+            var launchingExternal = false
+            var externalLaunchSucceeded = false
             if (actionTag != null) {
-                val outcome = executeAction(actionTag, resolvedActivity)
+                launchingExternal = isExternalLaunchAction(actionTag)
+                if (launchingExternal) {
+                    prepareServicesForExternalAppLaunch()
+                }
+                val outcome = executeActionAutoPlay(actionTag, resolvedActivity)
+                externalLaunchSucceeded = outcome.executed
                 finalReply = ZoyaCommandEngine.decorateLiaWarmReply(
                     if (!outcome.executed || finalReply.isBlank() || ZoyaCommandEngine.isRefusalReply(finalReply)) {
                         outcome.reply
@@ -933,9 +1066,17 @@ class ZoyaViewModel(application: Application) : AndroidViewModel(application) {
                 )
             }
             persist()
+            val keepMicActive = _uiState.value.alwaysListeningEnabled || _uiState.value.wakeWordEnabled || ZoyaVoiceService.isServiceRunning
             if (actionTag == "find_my_phone") {
                 if (fromVoiceLoop || _uiState.value.alwaysListeningEnabled || _uiState.value.conversationModeActive) {
                     awaitingSpeechEndForContinuousLoop = true
+                }
+            } else if (launchingExternal && externalLaunchSucceeded && keepMicActive && hasRecordAudioPermission()) {
+                val appCtx = getApplication<Application>()
+                if (speakReply) {
+                    ZoyaVoiceService.speakInBackground(appCtx, finalReply)
+                } else {
+                    ZoyaVoiceService.notifyExternalAppLaunched(appCtx)
                 }
             } else if (speakReply) {
                 if (fromVoiceLoop || _uiState.value.alwaysListeningEnabled || _uiState.value.conversationModeActive) {
@@ -1103,6 +1244,7 @@ class ZoyaViewModel(application: Application) : AndroidViewModel(application) {
         val mood = ZoyaCatalogs.getMood(state.selectedMoodId)
         _uiState.update { it.copy(isThinking = true, apiErrorBanner = null) }
         viewModelScope.launch {
+            val selectedModelFromPrefs = prefs.readSelectedModel()
             val result = gemini.analyzeImageWithZoya(
                 jpegBytes = jpegBytes,
                 prompt = prompt,
@@ -1110,7 +1252,7 @@ class ZoyaViewModel(application: Application) : AndroidViewModel(application) {
                 assistantName = state.assistantName,
                 mood = mood,
                 language = state.selectedLanguage,
-                model = state.selectedModel,
+                model = selectedModelFromPrefs,
                 apiKeyOverride = state.geminiApiKey
             )
             _uiState.update { it.copy(isThinking = false) }
@@ -1150,13 +1292,14 @@ class ZoyaViewModel(application: Application) : AndroidViewModel(application) {
 
         _uiState.update { it.copy(isThinking = true, apiErrorBanner = null) }
         viewModelScope.launch {
+            val selectedModelFromPrefs = prefs.readSelectedModel()
             val result = gemini.generateMorningBriefing(
                 userName = state.userName,
                 assistantName = state.assistantName,
                 mood = mood,
                 language = state.selectedLanguage,
                 remindersText = remindersText,
-                model = state.selectedModel,
+                model = selectedModelFromPrefs,
                 apiKeyOverride = state.geminiApiKey
             )
             val text = if (result.error != null || result.reply.isBlank()) {
@@ -1627,7 +1770,9 @@ class ZoyaViewModel(application: Application) : AndroidViewModel(application) {
         val nextIdx = (cur.youtubeQueueIndex + 1) % qList.size
         val nextQuery = qList[nextIdx]
         _uiState.update { it.copy(youtubeQueueIndex = nextIdx, youtubePlayerQuery = nextQuery) }
-        hardware.openYouTubeSearch(nextQuery, activityRef?.get(), isVideo = cur.youtubePlayerMode == "video")
+        viewModelScope.launch {
+            hardware.openYouTubeAutoPlay(nextQuery, activityRef?.get(), isVideo = cur.youtubePlayerMode == "video")
+        }
     }
 
     fun prevYouTubeQueueItem() {
@@ -1637,7 +1782,9 @@ class ZoyaViewModel(application: Application) : AndroidViewModel(application) {
         val prevIdx = if (cur.youtubeQueueIndex - 1 < 0) qList.lastIndex else cur.youtubeQueueIndex - 1
         val prevQuery = qList[prevIdx]
         _uiState.update { it.copy(youtubeQueueIndex = prevIdx, youtubePlayerQuery = prevQuery) }
-        hardware.openYouTubeSearch(prevQuery, activityRef?.get(), isVideo = cur.youtubePlayerMode == "video")
+        viewModelScope.launch {
+            hardware.openYouTubeAutoPlay(prevQuery, activityRef?.get(), isVideo = cur.youtubePlayerMode == "video")
+        }
     }
 
     fun selectYouTubeQueueItem(index: Int) {
@@ -1646,7 +1793,9 @@ class ZoyaViewModel(application: Application) : AndroidViewModel(application) {
         if (index !in qList.indices) return
         val chosen = qList[index]
         _uiState.update { it.copy(youtubeQueueIndex = index, youtubePlayerQuery = chosen) }
-        hardware.openYouTubeSearch(chosen, activityRef?.get(), isVideo = cur.youtubePlayerMode == "video")
+        viewModelScope.launch {
+            hardware.openYouTubeAutoPlay(chosen, activityRef?.get(), isVideo = cur.youtubePlayerMode == "video")
+        }
     }
 
     fun startPhotoCaptureFromIntent() {
@@ -2486,6 +2635,78 @@ class ZoyaViewModel(application: Application) : AndroidViewModel(application) {
         return res.reply
     }
 
+    private suspend fun executeActionAutoPlay(action: String, activity: Activity?): ActionExecutionResult {
+        if (action == "mood_udaas") {
+            val song = ZoyaCatalogs.pickFreshMoodSong()
+            val curState = _uiState.value
+            val isOffline = curState.offlineModeDemo || !curState.isDeviceOnline
+            val tracks = hardware.searchVidmateDownloads("")
+            if (isOffline && tracks.isNotEmpty()) {
+                val idx = ZoyaCatalogs.pickFreshVidmateTrackIndex(tracks.size)
+                val chosen = tracks[idx]
+                startMiniPlayerPlaylist(tracks, idx)
+                return ActionExecutionResult(
+                    true,
+                    "Are Boss, kya hua? Main hu na yaha... chalo ek pyara sa gaana sunati hu, man halka ho jayega. Abhi ${chosen.title} chala rahi hu ❤️"
+                )
+            }
+            val outcome = hardware.openYouTubeAutoPlay(song, activity, isVideo = false)
+            if (outcome.executed) {
+                val queue = hardware.buildYouTubeSuggestions(song, isVideo = false)
+                _uiState.update {
+                    it.copy(
+                        youtubePlayerQuery = song,
+                        youtubePlayerMode = "music",
+                        youtubeQueue = queue,
+                        youtubeQueueIndex = 0
+                    )
+                }
+                return ActionExecutionResult(
+                    true,
+                    "Are Boss, kya hua? Main hu na yaha... chalo ek pyara sa gaana sunati hu, man halka ho jayega. Abhi $song chala rahi hu ❤️"
+                )
+            }
+            return outcome
+        }
+        if (action.startsWith("youtube_search:")) {
+            val query = action.removePrefix("youtube_search:").trim()
+            val outcome = hardware.openYouTubeAutoPlay(query, activity, isVideo = false)
+            if (outcome.executed) {
+                val queue = hardware.buildYouTubeSuggestions(query, isVideo = false)
+                _uiState.update {
+                    it.copy(
+                        youtubePlayerQuery = query,
+                        youtubePlayerMode = "music",
+                        youtubeQueue = queue,
+                        youtubeQueueIndex = 0
+                    )
+                }
+            }
+            return outcome
+        }
+        if (action.startsWith("play_video:")) {
+            val query = action.removePrefix("play_video:").trim().ifBlank { "funny video" }
+            val outcome = hardware.openYouTubeAutoPlay(query, activity, isVideo = true)
+            if (outcome.executed) {
+                val queue = hardware.buildYouTubeSuggestions(query, isVideo = true)
+                _uiState.update {
+                    it.copy(
+                        youtubePlayerQuery = query,
+                        youtubePlayerMode = "video",
+                        youtubeQueue = queue,
+                        youtubeQueueIndex = 0
+                    )
+                }
+            }
+            return outcome
+        }
+        if (action.startsWith("play_music:") && !isOfflineEffective(_uiState.value)) {
+            val query = action.removePrefix("play_music:").trim()
+            return hardware.openMusicPlayerAutoPlay(query, activity)
+        }
+        return executeAction(action, activity)
+    }
+
     private fun executeAction(action: String, activity: Activity?): ActionExecutionResult {
         when (action) {
             "good_morning_briefing" -> {
@@ -2565,20 +2786,23 @@ class ZoyaViewModel(application: Application) : AndroidViewModel(application) {
                         "Are Boss, kya hua? Main hu na yaha... chalo ek pyara sa gaana sunati hu, man halka ho jayega. Abhi ${chosen.title} chala rahi hu ❤️"
                     )
                 }
-                val queue = hardware.buildYouTubeSuggestions(song, isVideo = false)
-                _uiState.update {
-                    it.copy(
-                        youtubePlayerQuery = song,
-                        youtubePlayerMode = "music",
-                        youtubeQueue = queue,
-                        youtubeQueueIndex = 0
+                val outcome = hardware.openYouTubeSearch(song, activity, isVideo = false)
+                if (outcome.executed) {
+                    val queue = hardware.buildYouTubeSuggestions(song, isVideo = false)
+                    _uiState.update {
+                        it.copy(
+                            youtubePlayerQuery = song,
+                            youtubePlayerMode = "music",
+                            youtubeQueue = queue,
+                            youtubeQueueIndex = 0
+                        )
+                    }
+                    return ActionExecutionResult(
+                        true,
+                        "Are Boss, kya hua? Main hu na yaha... chalo ek pyara sa gaana sunati hu, man halka ho jayega. Abhi $song chala rahi hu ❤️"
                     )
                 }
-                hardware.openYouTubeSearch(song, activity, isVideo = false)
-                return ActionExecutionResult(
-                    true,
-                    "Are Boss, kya hua? Main hu na yaha... chalo ek pyara sa gaana sunati hu, man halka ho jayega. Abhi $song chala rahi hu ❤️"
-                )
+                return outcome
             }
             "mood_gussa" -> {
                 val joke = ZoyaCatalogs.pickFreshHindiJoke()
@@ -2807,29 +3031,35 @@ class ZoyaViewModel(application: Application) : AndroidViewModel(application) {
         }
         if (action.startsWith("youtube_search:")) {
             val query = action.removePrefix("youtube_search:").trim()
-            val queue = hardware.buildYouTubeSuggestions(query, isVideo = false)
-            _uiState.update {
-                it.copy(
-                    youtubePlayerQuery = query,
-                    youtubePlayerMode = "music",
-                    youtubeQueue = queue,
-                    youtubeQueueIndex = 0
-                )
+            val outcome = hardware.openYouTubeSearch(query, activity, isVideo = false)
+            if (outcome.executed) {
+                val queue = hardware.buildYouTubeSuggestions(query, isVideo = false)
+                _uiState.update {
+                    it.copy(
+                        youtubePlayerQuery = query,
+                        youtubePlayerMode = "music",
+                        youtubeQueue = queue,
+                        youtubeQueueIndex = 0
+                    )
+                }
             }
-            return hardware.openYouTubeSearch(query, activity, isVideo = false)
+            return outcome
         }
         if (action.startsWith("play_video:")) {
             val query = action.removePrefix("play_video:").trim().ifBlank { "funny video" }
-            val queue = hardware.buildYouTubeSuggestions(query, isVideo = true)
-            _uiState.update {
-                it.copy(
-                    youtubePlayerQuery = query,
-                    youtubePlayerMode = "video",
-                    youtubeQueue = queue,
-                    youtubeQueueIndex = 0
-                )
+            val outcome = hardware.openYouTubeSearch(query, activity, isVideo = true)
+            if (outcome.executed) {
+                val queue = hardware.buildYouTubeSuggestions(query, isVideo = true)
+                _uiState.update {
+                    it.copy(
+                        youtubePlayerQuery = query,
+                        youtubePlayerMode = "video",
+                        youtubeQueue = queue,
+                        youtubeQueueIndex = 0
+                    )
+                }
             }
-            return hardware.openYouTubeSearch(query, activity, isVideo = true)
+            return outcome
         }
         if (action.startsWith("play_store_download:")) {
             val rawApp = action.removePrefix("play_store_download:").trim()
