@@ -174,10 +174,10 @@ object ZoyaCommandEngine {
     fun decorateLiaWarmReply(raw: String, action: String? = null): String {
         val trimmed = raw.trim()
         if (trimmed.isBlank()) return "Haan Mere Babu, main sun rahi hu... haha 😊"
-        if (Regex("(?i)^(?:Error:|Net nahi hai Boss|Boss,\\s*Permission de do\\?|Boss,\\s*(?:phone me\\s+)?(?:VidMate|YouTube)\\b|Babu,\\s*ye app phone me installed nahi hai)").containsMatchIn(trimmed)) {
+        if (Regex("(?i)^(?:Error:|Net nahi hai Boss|Boss,\\s*Permission de do\\?|Boss,\\s*pehle Zoya Touch Control|Boss,\\s*(?:phone me\\s+)?(?:VidMate|YouTube)\\b|Babu,\\s*ye app phone me installed nahi hai|Yahan tap kar du Boss\\?)").containsMatchIn(trimmed)) {
             return trimmed
         }
-        if (action == "find_my_phone" || action == "offline_net_required") {
+        if (action == "find_my_phone" || action == "offline_net_required" || action?.startsWith("touch_prepare_") == true) {
             return trimmed
         }
 
@@ -282,6 +282,9 @@ object ZoyaCommandEngine {
 
         // Feature LAST: Hide Mode ("Zoya, Chhup jao" / "Zoya, Wapas aao") + SOS ("Zoya, Emergency hai")
         detectFeatureLastCommand(raw)?.let { return it }
+
+        // Zoya Touch Control (Screen Tap, Pointer, Type, Delete, Send, Scroll, Back)
+        detectTouchControlCommand(raw)?.let { return it }
 
         // 0. Notification READ (Direct local read, NEVER Gemini)
         if ((Regex("(?i)\\b(notifications?|notif)\\b").containsMatchIn(lower) &&
@@ -490,7 +493,7 @@ object ZoyaCommandEngine {
         }
 
         // 8b. Home Screen navigation (must run before generic app opening!)
-        if (Regex("(?i)\\b(home\\s*screen|homescreen|go\\s*(to\\s*)?home|home\\s*(pe|par)\\s*(jao|chalo|aao|kholo|khol|le\\s*chalo)|home\\s*(kholo|khol|open))\\b").containsMatchIn(lower) ||
+        if (Regex("(?i)\\b(home\\s*screen|homescreen|go\\s*(to\\s*)?home|home\\s*(pe|par)\\s*(ja|jao|chalo|aao|kholo|khol|le\\s*chalo)|home\\s*(ja|jao|kholo|khol|open))\\b").containsMatchIn(lower) ||
             lower.trim() == "home"
         ) {
             return "global_home"
@@ -699,6 +702,135 @@ object ZoyaCommandEngine {
         }.getOrNull()
     }
 
+    private fun detectTouchControlCommand(raw: String): String? {
+        return runCatching {
+            val lower = raw.lowercase(Locale.ROOT).trim()
+            val strippedPrefix = raw
+                .replace(Regex("(?i)^(?:hey|hi|ok|okay|oye|sun|suno)?\\s*(?:zoya|jiya|joya)[,!?.:\\s]*"), "")
+                .trim()
+            val cleanLower = strippedPrefix.lowercase(Locale.ROOT)
+
+            // 1. Touch Control Screen / Permission Toggle
+            if (Regex("(?i)\\btouch\\s*control\\b").containsMatchIn(cleanLower)) {
+                return when {
+                    Regex("(?i)\\b(off|band|disable|stop)\\b").containsMatchIn(cleanLower) -> "disable_touch_control"
+                    Regex("(?i)\\b(on|enable|allow|chalu|start)\\b").containsMatchIn(cleanLower) -> "enable_touch_control"
+                    else -> "open_touch_control"
+                }
+            }
+
+            // 2. Pointer visibility
+            if (Regex("(?i)\\b(pointer|cursor)\\b").containsMatchIn(cleanLower)) {
+                if (Regex("(?i)\\b(hatao|hatana|hide|off|band|chhupao|remove)\\b").containsMatchIn(cleanLower)) {
+                    return "touch_pointer_hide"
+                }
+                if (Regex("(?i)\\b(dikhao|show|on|chalu|kholo|lao|laao)\\b").containsMatchIn(cleanLower)) {
+                    return "touch_pointer_show"
+                }
+            }
+
+            // 3. Scroll Up / Down (must run BEFORE pointer directional move)
+            if (Regex("(?i)\\b(scroll|page\\s*(?:upar|neeche|niche)|screen\\s*(?:upar|neeche|niche))\\b").containsMatchIn(cleanLower)) {
+                if (Regex("(?i)\\b(upar|up)\\b").containsMatchIn(cleanLower)) return "touch_scroll_up"
+                if (Regex("(?i)\\b(neeche|niche|down)\\b").containsMatchIn(cleanLower)) return "touch_scroll_down"
+            }
+
+            // 4. Back navigation ("Wapas ja / Back dabaa" - do NOT hijack "Wapas aao")
+            if (Regex("(?i)\\b(?:wapas|vaapas|vapas)\\s*(?:ja|jao|chalo)\\b").containsMatchIn(cleanLower) ||
+                Regex("(?i)\\bback\\s*(?:dabaa|daba|dabao|karo|kar|ja|jao|button)?\\b").containsMatchIn(cleanLower) ||
+                Regex("(?i)\\bpiche\\s*(?:ja|jao)\\b").containsMatchIn(cleanLower)
+            ) {
+                return "touch_back"
+            }
+
+            // 5. Pointer movement ("Thoda upar / neeche / left / right")
+            if (!Regex("(?i)\\b(volume|awaaz|awaz|brightness|scroll|notification)\\b").containsMatchIn(cleanLower)) {
+                val hasMoveIntent = Regex("(?i)\\b(thoda|thora|pointer|cursor|aur|zyada|jyada|le\\s*jao|le\\s*ja|move|hata|khiska|khiskao|kar|karo)\\b").containsMatchIn(cleanLower) ||
+                    Regex("(?i)^(?:upar|neeche|niche|left|right|baaye|daaye)$").matches(cleanLower)
+                if (hasMoveIntent) {
+                    val isStrong = Regex("(?i)\\b(zyada|jyada|bahut)\\b").containsMatchIn(cleanLower)
+                    when {
+                        Regex("(?i)\\b(upar|up)\\b").containsMatchIn(cleanLower) ->
+                            return if (isStrong) "touch_pointer_move:up_strong" else "touch_pointer_move:up"
+                        Regex("(?i)\\b(neeche|niche|down)\\b").containsMatchIn(cleanLower) ->
+                            return if (isStrong) "touch_pointer_move:down_strong" else "touch_pointer_move:down"
+                        Regex("(?i)\\b(left|baaye|baayein)\\b").containsMatchIn(cleanLower) ->
+                            return if (isStrong) "touch_pointer_move:left_strong" else "touch_pointer_move:left"
+                        Regex("(?i)\\b(right|daaye|daayein)\\b").containsMatchIn(cleanLower) ->
+                            return if (isStrong) "touch_pointer_move:right_strong" else "touch_pointer_move:right"
+                    }
+                }
+            }
+
+            // 6. Voice Typing ("Yahan likh de - Suraj", "Is box me type kar - hello")
+            val typeDashMatch = Regex(
+                "(?i)^(?:yahan|yaha|idhar|isme|is\\s*box\\s*(?:me|mein)|box\\s*(?:me|mein))?\\s*(?:likh\\s*(?:de|do|dena)?|likho|type\\s*(?:kar\\s*(?:de|do|dena)?|karo|kar)?)\\s*[-:–—]+\\s*(.+)$"
+            ).find(strippedPrefix)
+            if (typeDashMatch != null) {
+                val textVal = typeDashMatch.groupValues[1].trim().trim('"', '\'', ' ')
+                if (textVal.isNotBlank()) return "touch_type:$textVal"
+            }
+            val typeDirectMatch = Regex(
+                "(?i)^(?:yahan|yaha|idhar|isme|is\\s*box\\s*(?:me|mein)|box\\s*(?:me|mein))\\s+(?:likh\\s*(?:de|do|dena)?|likho|type\\s*(?:kar\\s*(?:de|do|dena)?|karo|kar)?)\\s+(.+)$"
+            ).find(strippedPrefix)
+            if (typeDirectMatch != null) {
+                val textVal = typeDirectMatch.groupValues[1].trim().trim('"', '\'', '-', ':', ' ')
+                if (textVal.isNotBlank()) return "touch_type:$textVal"
+            }
+            val typeBoxMiddleMatch = Regex(
+                "(?i)^(?:is\\s*box\\s*(?:me|mein)|box\\s*(?:me|mein)|yahan|yaha|idhar)\\s+(.+?)\\s+(?:type\\s*(?:kar|karo|kar\\s*de|kar\\s*do)?|likh\\s*(?:de|do)?)$"
+            ).find(strippedPrefix)
+            if (typeBoxMiddleMatch != null) {
+                val textVal = typeBoxMiddleMatch.groupValues[1].trim().trim('"', '\'', '-', ':', ' ')
+                if (textVal.isNotBlank()) return "touch_type:$textVal"
+            }
+            val typeVerbFirstMatch = Regex(
+                "(?i)^type\\s+(?:kar|karo|kar\\s*de|kar\\s*do)?\\s*(.+)$"
+            ).find(strippedPrefix)
+            if (typeVerbFirstMatch != null) {
+                val textVal = typeVerbFirstMatch.groupValues[1].trim().trim('"', '\'', '-', ':', ' ')
+                if (textVal.isNotBlank()) return "touch_type:$textVal"
+            }
+
+            // 7. Delete / Clear text ("Ye delete kar de / Saaf kar de")
+            if (!Regex("(?i)\\b(history|chat|memory|memories|reminder|alarm|notification|app|photo|gallery|cache)\\b").containsMatchIn(cleanLower) &&
+                Regex("(?i)^(?:ye|yeh|is|text|box|sab|likha\\s*hua)?\\s*(?:delete|saaf|clear|mita|hata)\\s*(?:kar\\s*(?:de|do|dena)?|karo|de|do)?$").matches(cleanLower)
+            ) {
+                return "touch_clear_text"
+            }
+
+            // 8. Standalone Send after typing ("Bhej de / Send kar de") - never hijack WhatsApp recipient commands
+            if (!Regex("(?i)\\b(whatsapp|sms|emergency|sos|location|ko)\\b").containsMatchIn(cleanLower) &&
+                Regex("(?i)^(?:isey|ise|isko|message|msg|text)?\\s*(?:bhej\\s*(?:de|do|dena)?|send\\s*(?:kar\\s*(?:de|do|dena)?|karo)?)$").matches(cleanLower)
+            ) {
+                return "touch_prepare_send"
+            }
+
+            // 9. Screen Tap / Click ("Yahan tap kar / Ispe click kar / Search pe tap kar / Us photo pe tap kar")
+            if (Regex("(?i)\\b(tap|click)\\b").containsMatchIn(cleanLower) ||
+                Regex("(?i)\\bbutton\\s*(?:dabao|daba)\\b").containsMatchIn(cleanLower)
+            ) {
+                if (Regex("(?i)^(?:yahan|yaha|idhar|ispe|iss\\s*pe|is\\s*par|is\\s*jagah|pointer\\s*(?:pe|par))?\\s*(?:tap|click)\\s*(?:kar|karo|kar\\s*de|kar\\s*do|de|do)?$").matches(cleanLower)) {
+                    return "touch_prepare_tap:"
+                }
+                if (Regex("(?i)^(?:is|iss|yeh|ye)\\s*button\\s*(?:pe|par)?\\s*(?:tap|click|dabao|daba)\\s*(?:kar|karo|kar\\s*de|kar\\s*do)?$").matches(cleanLower)) {
+                    return "touch_prepare_tap:is_button"
+                }
+                val target = strippedPrefix
+                    .replace(
+                        Regex("(?i)\\b(us|uss|is|iss|wo|woh|ye|yeh|pe|par|per|ko|me|mein|tap|click|dabao|daba|karo|kar|de|do|please|zara|wala|wali)\\b"),
+                        " "
+                    )
+                    .replace(Regex("[?!.,:]+"), " ")
+                    .replace(Regex("\\s+"), " ")
+                    .trim()
+                return "touch_prepare_tap:$target"
+            }
+
+            null
+        }.getOrNull()
+    }
+
     private fun detectFeature9BCommand(raw: String): String? {
         return runCatching {
             val lower = raw.lowercase(Locale.ROOT)
@@ -826,7 +958,8 @@ object ZoyaCommandEngine {
         activity: Activity? = null,
         onReminderAdded: ((title: String, time: String) -> Unit)? = null,
         onNavigateScreen: ((AppScreen) -> Unit)? = null,
-        onHardwareFlagChange: ((String, Boolean) -> Unit)? = null
+        onHardwareFlagChange: ((String, Boolean) -> Unit)? = null,
+        touchControlEnabled: Boolean = false
     ): ActionExecutionResult {
         return when {
             action == "torch_on" -> {
@@ -1107,6 +1240,55 @@ object ZoyaCommandEngine {
                 } else {
                     ActionExecutionResult(false, "Screen Scanner kholne ke liye Zoya app open karein.")
                 }
+            }
+            action == "open_touch_control" -> {
+                if (onNavigateScreen != null) {
+                    onNavigateScreen(AppScreen.TOUCH_CONTROL)
+                    ActionExecutionResult(true, "Ho gaya Boss, Zoya Touch Control khol diya!")
+                } else {
+                    ActionExecutionResult(false, "Zoya Touch Control kholne ke liye Zoya app open karein.")
+                }
+            }
+            action == "touch_confirm_tap" -> {
+                hardware.confirmTouchTap(touchControlEnabled)
+            }
+            action == "touch_cancel_tap" -> {
+                hardware.cancelTouchTap()
+            }
+            action == "touch_pointer_show" -> {
+                hardware.showTouchPointer(touchControlEnabled)
+            }
+            action == "touch_pointer_hide" -> {
+                hardware.hideTouchPointer()
+            }
+            action == "touch_clear_text" -> {
+                hardware.clearWithTouchControl(touchControlEnabled)
+            }
+            action == "touch_scroll_up" -> {
+                hardware.scrollWithTouchControl(touchControlEnabled, scrollUp = true)
+            }
+            action == "touch_scroll_down" -> {
+                hardware.scrollWithTouchControl(touchControlEnabled, scrollUp = false)
+            }
+            action == "touch_back" -> {
+                hardware.backWithTouchControl(touchControlEnabled)
+            }
+            action == "touch_prepare_send" -> {
+                hardware.prepareTouchSend(touchControlEnabled)
+            }
+            action.startsWith("touch_pointer_move:") -> {
+                val rawDir = action.removePrefix("touch_pointer_move:").trim()
+                val strong = rawDir.endsWith("_strong")
+                val dir = rawDir.removeSuffix("_strong")
+                hardware.moveTouchPointer(touchControlEnabled, dir, strong)
+            }
+            action.startsWith("touch_prepare_tap:") -> {
+                val target = action.removePrefix("touch_prepare_tap:").trim()
+                hardware.prepareTouchTap(touchControlEnabled, if (target == "is_button") "" else target)
+            }
+            action.startsWith("touch_type:") -> {
+                val text = action.removePrefix("touch_type:")
+                hardware.typeWithTouchControl(touchControlEnabled, text)
             }
             action == "download_watch" -> {
                 ActionExecutionResult(

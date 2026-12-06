@@ -14,6 +14,7 @@ import {
   Menu,
   MessageSquare,
   Mic,
+  MousePointerClick,
   Music,
   Palette,
   Paintbrush,
@@ -104,6 +105,7 @@ export const DrawerSidebar: React.FC<{
   const navItems: Array<{ label: string; screen: AppScreen; icon: React.ReactNode }> = [
     { label: 'Home', screen: 'HOME', icon: <Home className="w-4 h-4" /> },
     { label: 'Screen Scanner (9B)', screen: 'SCREEN_SCANNER', icon: <ScanEye className="w-4 h-4" /> },
+    { label: 'Zoya Touch Control', screen: 'TOUCH_CONTROL', icon: <MousePointerClick className="w-4 h-4" /> },
     { label: 'Auto Care Mission', screen: 'AUTO_CARE', icon: <HeartPulse className="w-4 h-4" /> },
     { label: 'Battery Doctor', screen: 'BATTERY_ANNOUNCER', icon: <BatteryCharging className="w-4 h-4" /> },
     { label: 'Phone Cooler', screen: 'PHONE_COOLER', icon: <Snowflake className="w-4 h-4" /> },

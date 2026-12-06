@@ -91,6 +91,7 @@ import androidx.compose.material.icons.rounded.SkipNext
 import androidx.compose.material.icons.rounded.SkipPrevious
 import androidx.compose.material.icons.rounded.Thermostat
 import androidx.compose.material.icons.rounded.Timer
+import androidx.compose.material.icons.rounded.TouchApp
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material.icons.rounded.VerifiedUser
 import androidx.compose.material.icons.rounded.Visibility
@@ -229,7 +230,12 @@ fun SettingsScreen(
         SettingsMenuEntry("Call Assistant (v5.0)", "Real call naam + utha lo / kaat do", Icons.Rounded.Call, AppScreen.CALL_ASSISTANT),
         SettingsMenuEntry("Reminders (v4.7)", "\"8 baje yaad dilana\" (${state.reminders.size})", Icons.Rounded.Alarm, AppScreen.REMINDERS),
         SettingsMenuEntry("Good Morning Briefing", "roz subah Zoya ki awaaz", Icons.Rounded.WbSunny, AppScreen.GOOD_MORNING),
-        SettingsMenuEntry("Awaaz, Speed & Overlay", "Voice, fast mode, orb", Icons.Rounded.GraphicEq, AppScreen.VOICE_SPEED_OVERLAY),
+        SettingsMenuEntry(
+            "Awaaz, Speed & Overlay",
+            "${state.geminiVoiceName} • ${state.voicePersonality} • ${String.format(Locale.US, "%.2fx", state.speechRate)}",
+            Icons.Rounded.GraphicEq,
+            AppScreen.VOICE_SPEED_OVERLAY
+        ),
         SettingsMenuEntry("Persona & Mood", "27 moods • Active: ${activeMood.name}", Icons.Rounded.Favorite, AppScreen.PERSONA_MOOD),
         SettingsMenuEntry("Themes (UI)", "32 themes • ${theme.name}", Icons.Rounded.Palette, AppScreen.THEMES),
         SettingsMenuEntry("Avatar, 3D & Overlays", "6 avatars, 3D, overlays", Icons.Rounded.Face, AppScreen.AVATAR_3D),
@@ -254,6 +260,12 @@ fun SettingsScreen(
             AppScreen.SCREEN_SCANNER
         ),
         SettingsMenuEntry(
+            "Zoya Touch Control",
+            "${if (state.touchControlEnabled && state.permissionGrantedMap["accessibility"] == true) "ON ✓" else "OFF"} • Voice se Tap, Pointer & Type",
+            Icons.Rounded.TouchApp,
+            AppScreen.TOUCH_CONTROL
+        ),
+        SettingsMenuEntry(
             "Auto Care Mission",
             "${if (state.autoCareEnabled) "ON" else "OFF"} • ${state.autoCareThresholdMinutes}m break + Night 11PM",
             Icons.Rounded.HealthAndSafety,
@@ -265,7 +277,7 @@ fun SettingsScreen(
         SettingsMenuEntry("Permissions", "$allowedCount/${ZoyaCatalogs.permissions.size} allowed", Icons.Rounded.Security, AppScreen.PERMISSIONS),
         SettingsMenuEntry(
             "Gemini AI & models",
-            "${state.selectedModel} • ${if (state.apiKeyStatus == ApiKeyStatus.WORKING) "Key working" else if (state.geminiApiKey.isNotBlank()) "Key saved" else "Add API key"}",
+            "${state.selectedModel} • ${if (state.apiKeyStatus == ApiKeyStatus.WORKING) "Backend Connected" else "Secure Backend"}",
             Icons.Rounded.Tune,
             AppScreen.GEMINI_MODELS
         ),
@@ -317,10 +329,10 @@ fun SettingsScreen(
                                     fontWeight = FontWeight.SemiBold
                                 )
                                 Text(
-                                    text = if (state.cuteVoiceEnabled) {
-                                        "Default Voice • Normal Speed 1.0, Pitch 1.0"
+                                    text = if (state.geminiTtsEnabled) {
+                                        "Gemini 3.8 Flash TTS • ${state.geminiVoiceName} (${String.format(Locale.US, "%.2fx", state.speechRate)})"
                                     } else {
-                                        "Custom Voice Speed Active"
+                                        "Device Voice Fallback (${String.format(Locale.US, "%.2fx", state.speechRate)})"
                                     },
                                     color = Color.White.copy(alpha = 0.6f),
                                     fontSize = 11.sp
@@ -754,6 +766,11 @@ fun PermissionsScreen(
                 enabled = !state.screenPermissionEnabled,
                 openAccessibilityIfNeeded = true
             )
+        } else if (spec.id == "touch_control") {
+            viewModel.setTouchControlEnabled(
+                enabled = !state.touchControlEnabled,
+                openAccessibilityIfNeeded = true
+            )
         } else if (spec.id == "notifications" && state.permissionGrantedMap[spec.id] == true) {
             viewModel.hardware.openSpecialPermissionSettings("notifications_settings")
         } else if (spec.manifestPermissions.isNotEmpty()) {
@@ -778,6 +795,7 @@ fun PermissionsScreen(
         "camera" -> Icons.Rounded.CameraAlt
         "bluetooth" -> Icons.Rounded.Bluetooth
         "accessibility" -> Icons.Rounded.SettingsApplications
+        "touch_control" -> Icons.Rounded.TouchApp
         "notification_access" -> Icons.Rounded.NotificationsActive
         "overlay" -> Icons.Rounded.Layers
         "battery" -> Icons.Rounded.BatteryChargingFull
@@ -851,6 +869,81 @@ fun PermissionsScreen(
                 }
             }
 
+            if (viewModel.hardware.isXiaomiMiuiDevice()) {
+                item {
+                    ZoyaCardSurface(theme = theme) {
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Text(
+                                text = "Xiaomi / MIUI Background Protection",
+                                color = Color.White,
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                            Text(
+                                text = "YouTube / WhatsApp ke upar Zoya lagatar sunti rahe iske liye Autostart ON, Battery 'No restrictions', aur Background pop-up Allow rakhein.",
+                                color = Color.White.copy(alpha = 0.72f),
+                                fontSize = 11.sp,
+                                lineHeight = 15.sp
+                            )
+                            Row(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .horizontalScroll(rememberScrollState())
+                            ) {
+                                Surface(
+                                    color = theme.accent,
+                                    shape = CircleShape,
+                                    modifier = Modifier.clickable {
+                                        viewModel.hardware.openMiuiAutostartSettings()
+                                    }
+                                ) {
+                                    Text(
+                                        text = "Open MIUI Autostart",
+                                        color = Color.White,
+                                        fontSize = 11.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+                                    )
+                                }
+                                Surface(
+                                    color = Color(0xFF1E293B),
+                                    shape = CircleShape,
+                                    border = BorderStroke(1.dp, theme.accent.copy(alpha = 0.55f)),
+                                    modifier = Modifier.clickable {
+                                        viewModel.hardware.openMiuiBatterySaverSettings()
+                                    }
+                                ) {
+                                    Text(
+                                        text = "Battery: No Restrictions",
+                                        color = Color.White,
+                                        fontSize = 11.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+                                    )
+                                }
+                                Surface(
+                                    color = Color(0xFF1E293B),
+                                    shape = CircleShape,
+                                    border = BorderStroke(1.dp, theme.accent.copy(alpha = 0.55f)),
+                                    modifier = Modifier.clickable {
+                                        viewModel.hardware.openMiuiPopupOverlaySettings()
+                                    }
+                                ) {
+                                    Text(
+                                        text = "Background Pop-up",
+                                        color = Color.White,
+                                        fontSize = 11.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
             items(ZoyaCatalogs.permissions) { spec ->
                 val granted = state.permissionGrantedMap[spec.id] == true
                 ZoyaCardSurface(
@@ -915,7 +1008,11 @@ fun PermissionsScreen(
             },
             text = {
                 Text(
-                    text = "${spec.title}: ${spec.subtitle}",
+                    text = if (spec.id == "touch_control" || spec.id == "accessibility") {
+                        "${spec.title}: Isse Zoya aapke bolne par screen pe tap / type kar payegi"
+                    } else {
+                        "${spec.title}: ${spec.subtitle}"
+                    },
                     color = Color.White.copy(alpha = 0.85f),
                     fontSize = 13.sp
                 )
@@ -3728,7 +3825,7 @@ fun VoiceSpeedOverlayScreen(
     val hasOverlayPermission = android.provider.Settings.canDrawOverlays(context) ||
         state.permissionGrantedMap["overlay"] == true
 
-    val targetRate = if (state.cuteVoiceEnabled) 1.0f else state.speechRate
+    val targetRate = if (state.cuteVoiceEnabled) 0.90f else state.speechRate
     val targetPitch = if (state.cuteVoiceEnabled) 1.0f else state.speechPitch
     var rate by remember(state.cuteVoiceEnabled, state.selectedLanguage, state.speechRate) {
         mutableFloatStateOf(targetRate)
@@ -3747,7 +3844,7 @@ fun VoiceSpeedOverlayScreen(
     ) {
         ZoyaSubScreenTopBar(
             title = "Awaaz, Speed & Overlay",
-            subtitle = "Default Voice (Normal) • Speed 1.0, Pitch 1.0",
+            subtitle = "Gemini 3.8 Flash TTS • ${state.geminiVoiceName} • ${state.voicePersonality}",
             theme = theme,
             onBack = { viewModel.navigateBack() }
         )
@@ -3757,9 +3854,18 @@ fun VoiceSpeedOverlayScreen(
             modifier = Modifier.padding(16.dp)
         ) {
             ZoyaToggleRow(
+                icon = Icons.Rounded.AutoAwesome,
+                title = "Gemini 3.8 Flash TTS (Natural Female)",
+                subtitle = "Voice: ${state.geminiVoiceName} • ${state.voiceTone}",
+                checked = state.geminiTtsEnabled,
+                theme = theme,
+                onCheckedChange = { viewModel.setGeminiTtsEnabled(it) }
+            )
+
+            ZoyaToggleRow(
                 icon = Icons.Rounded.Favorite,
-                title = "Default Voice (Normal)",
-                subtitle = "Sab voice allow • Speed 1.0, Pitch 1.0 • Turant bolegi",
+                title = "Soft & Gentle Preset (Slightly Slow)",
+                subtitle = "Speed 0.90x • Sweet, warm, calm & friendly",
                 checked = state.cuteVoiceEnabled,
                 theme = theme,
                 onCheckedChange = { viewModel.setCuteVoiceEnabled(it) }
@@ -3767,8 +3873,8 @@ fun VoiceSpeedOverlayScreen(
 
             ZoyaToggleRow(
                 icon = Icons.Rounded.GraphicEq,
-                title = "Instant Speech (Bina Rukawat)",
-                subtitle = "Zoya bina kisi delay ke turant bolegi",
+                title = "Natural Pauses & Gentle Expression",
+                subtitle = "Warm conversational breathing & emotional softness",
                 checked = state.naturalPauseEnabled,
                 theme = theme,
                 onCheckedChange = { viewModel.setNaturalPauseEnabled(it) }
@@ -3776,39 +3882,120 @@ fun VoiceSpeedOverlayScreen(
 
             ZoyaCardSurface(theme = theme) {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Text("Voice Speed: ${String.format(Locale.US, "%.2fx", rate)}", color = Color.White, fontWeight = FontWeight.SemiBold)
+                    Text(
+                        text = "Voice Selection (${state.geminiVoiceName})",
+                        color = Color.White,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 14.sp
+                    )
+                    ZoyaCatalogs.geminiVoices.forEach { voiceOpt ->
+                        val selected = state.geminiVoiceName == voiceOpt.id
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(
+                                    if (selected) theme.accent.copy(alpha = 0.20f)
+                                    else Color.White.copy(alpha = 0.04f)
+                                )
+                                .border(
+                                    1.dp,
+                                    if (selected) theme.accent else Color.White.copy(alpha = 0.08f),
+                                    RoundedCornerShape(12.dp)
+                                )
+                                .clickable { viewModel.selectVoiceName(voiceOpt.id) }
+                                .padding(horizontal = 12.dp, vertical = 9.dp)
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(voiceOpt.label, color = Color.White, fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
+                                Text(voiceOpt.description, color = Color.White.copy(alpha = 0.62f), fontSize = 11.sp)
+                            }
+                            if (selected) {
+                                Icon(Icons.Rounded.CheckCircle, contentDescription = null, tint = Color(0xFF4ADE80), modifier = Modifier.size(18.dp))
+                            }
+                        }
+                    }
+
+                    Spacer(modifier = Modifier.height(4.dp))
+                    Text("Voice Personality", color = Color.White, fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
+                    ZoyaCatalogs.voicePersonalities.chunked(2).forEach { rowItems ->
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                            rowItems.forEach { p ->
+                                val active = state.voicePersonality == p
+                                Box(
+                                    contentAlignment = Alignment.Center,
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .background(if (active) theme.accent.copy(alpha = 0.28f) else Color.White.copy(alpha = 0.05f))
+                                        .border(1.dp, if (active) theme.accent else Color.White.copy(alpha = 0.12f), RoundedCornerShape(10.dp))
+                                        .clickable { viewModel.selectVoicePersonality(p) }
+                                        .padding(vertical = 8.dp, horizontal = 6.dp)
+                                ) {
+                                    Text(p, color = Color.White, fontSize = 11.5.sp, fontWeight = if (active) FontWeight.Bold else FontWeight.Medium, maxLines = 1)
+                                }
+                            }
+                        }
+                    }
+
+                    Text("Speaking Tone", color = Color.White, fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
+                    ZoyaCatalogs.voiceTones.forEach { t ->
+                        val active = state.voiceTone == t
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(if (active) theme.accent.copy(alpha = 0.22f) else Color.White.copy(alpha = 0.04f))
+                                .border(1.dp, if (active) theme.accent else Color.White.copy(alpha = 0.10f), RoundedCornerShape(10.dp))
+                                .clickable { viewModel.selectVoiceTone(t) }
+                                .padding(vertical = 8.dp, horizontal = 10.dp)
+                        ) {
+                            Text(t, color = Color.White, fontSize = 11.5.sp, fontWeight = if (active) FontWeight.Bold else FontWeight.Normal)
+                        }
+                    }
+                }
+            }
+
+            ZoyaCardSurface(theme = theme) {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        "Speaking Speed: ${String.format(Locale.US, "%.2fx", rate)} ${if (rate <= 0.94f) "(Slightly Slow)" else ""}",
+                        color = Color.White,
+                        fontWeight = FontWeight.SemiBold
+                    )
                     Slider(
                         value = rate,
                         onValueChange = {
                             rate = it
                             viewModel.setVoiceSettings(rate, pitch)
                         },
-                        valueRange = 0.7f..1.5f,
+                        valueRange = 0.70f..1.40f,
                         colors = SliderDefaults.colors(thumbColor = Color.White, activeTrackColor = theme.accent)
                     )
-                    Text("Voice Pitch: ${String.format(Locale.US, "%.2f", pitch)}", color = Color.White, fontWeight = FontWeight.SemiBold)
+                    Text("Fallback Pitch: ${String.format(Locale.US, "%.2f", pitch)}", color = Color.White, fontWeight = FontWeight.SemiBold)
                     Slider(
                         value = pitch,
                         onValueChange = {
                             pitch = it
                             viewModel.setVoiceSettings(rate, pitch)
                         },
-                        valueRange = 0.8f..1.5f,
+                        valueRange = 0.80f..1.40f,
                         colors = SliderDefaults.colors(thumbColor = Color.White, activeTrackColor = theme.accent)
                     )
                     Button(
                         onClick = {
                             val sample = if (state.selectedLanguage == com.example.data.TalkLanguage.ENGLISH) {
-                                "Hii $firstName, how are you today? Take a small breath, I am right here with you."
+                                "Hi $firstName, I am Zoya. Take a gentle breath... I am right here beside you, ready to help."
                             } else {
-                                "Hii $firstName, kaise ho aap? Main Zoya hoon, bilkul aapke saath."
+                                "Hii $firstName Mere Babu... kaise ho aap? Main Zoya hu, ekdum naram aur pyaari awaaz mein aapke saath hu."
                             }
-                            viewModel.speakText(sample)
+                            viewModel.testZoyaVoice(sample)
                         },
                         colors = ButtonDefaults.buttonColors(containerColor = theme.accent),
                         modifier = Modifier.fillMaxWidth()
                     ) {
-                        Text("Test Zoya Awaaz", color = Color.White, fontWeight = FontWeight.Bold)
+                        Text("Test Zoya Awaaz (${state.geminiVoiceName})", color = Color.White, fontWeight = FontWeight.Bold)
                     }
                     Row(
                         horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -3816,30 +4003,38 @@ fun VoiceSpeedOverlayScreen(
                     ) {
                         Button(
                             onClick = {
-                                viewModel.speakCute(
-                                    "Hii $firstName, kaise ho aap? Main Zoya hoon, bilkul real dost ki tarah baat kar rahi hoon.",
-                                    "hindi"
+                                viewModel.testZoyaVoice(
+                                    "Namaste $firstName Babu... aaj ka mausam kitna pyara hai na? Boliye, main aapki kya madad karu?",
+                                    com.example.data.TalkLanguage.HINDI
                                 )
                             },
                             colors = ButtonDefaults.buttonColors(containerColor = Color.White.copy(alpha = 0.08f)),
                             border = BorderStroke(1.dp, Color.White.copy(alpha = 0.16f)),
                             modifier = Modifier.weight(1f)
                         ) {
-                            Text("Test Hindi Natural", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                            Text("Test Hindi / Hinglish", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
                         }
                         Button(
                             onClick = {
-                                viewModel.speakCute(
-                                    "Hii $firstName, how are you? Tell me everything, I am listening carefully.",
-                                    "english"
+                                viewModel.testZoyaVoice(
+                                    "Hello $firstName, tell me anything you need... I am listening softly and calmly.",
+                                    com.example.data.TalkLanguage.ENGLISH
                                 )
                             },
                             colors = ButtonDefaults.buttonColors(containerColor = Color.White.copy(alpha = 0.08f)),
                             border = BorderStroke(1.dp, Color.White.copy(alpha = 0.16f)),
                             modifier = Modifier.weight(1f)
                         ) {
-                            Text("Test English Natural", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                            Text("Test Warm English", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
                         }
+                    }
+                    if (state.voiceTestStatus.isNotBlank()) {
+                        Text(
+                            text = state.voiceTestStatus,
+                            color = Color(0xFF93C5FD),
+                            fontSize = 11.5.sp,
+                            fontWeight = FontWeight.Medium
+                        )
                     }
                 }
             }
@@ -3911,13 +4106,12 @@ fun GeminiModelsScreen(
         "gemini-4-neon" to "Gemini 4 Neon (Deep Reasoning)"
     )
 
-    var apiKeyInput by remember { mutableStateOf(state.geminiApiKey) }
-    var showKey by remember { mutableStateOf(false) }
+    var backendInput by remember { mutableStateOf(state.backendBaseUrl) }
     var modelMenuExpanded by remember { mutableStateOf(false) }
 
-    LaunchedEffect(state.geminiApiKey) {
-        if (apiKeyInput.isBlank() && state.geminiApiKey.isNotBlank()) {
-            apiKeyInput = state.geminiApiKey
+    LaunchedEffect(state.backendBaseUrl) {
+        if (backendInput.isBlank() && state.backendBaseUrl.isNotBlank()) {
+            backendInput = state.backendBaseUrl
         }
     }
 
@@ -3925,10 +4119,10 @@ fun GeminiModelsScreen(
         ?: state.selectedModel
 
     val (badgeLabel, badgeColor) = when (state.apiKeyStatus) {
-        ApiKeyStatus.WORKING -> "Working" to Color(0xFF4ADE80)
+        ApiKeyStatus.WORKING -> "Connected" to Color(0xFF4ADE80)
         ApiKeyStatus.CHECKING -> "Checking..." to Color(0xFF60A5FA)
-        ApiKeyStatus.INVALID -> "Not working" to Color(0xFFFBBF24)
-        ApiKeyStatus.UNSET -> "Add a key" to Color(0xFFFBBF24)
+        ApiKeyStatus.INVALID -> "Offline / Check URL" to Color(0xFFFBBF24)
+        ApiKeyStatus.UNSET -> "Default Server" to Color(0xFF60A5FA)
     }
 
     Column(
@@ -3939,7 +4133,7 @@ fun GeminiModelsScreen(
     ) {
         ZoyaSubScreenTopBar(
             title = "Gemini AI & models",
-            subtitle = "v4.7 • by Suraj Boss",
+            subtitle = "v4.7 • Secure Backend + Gemini 3.8 Flash TTS",
             theme = theme,
             onBack = { viewModel.navigateBack() }
         )
@@ -3949,8 +4143,8 @@ fun GeminiModelsScreen(
             modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp)
         ) {
             Text(
-                text = "Zoya talks through your own Gemini key. Stored only on this phone.",
-                color = Color.White.copy(alpha = 0.62f),
+                text = "API credentials stay strictly on the Zoya backend server — never stored inside the APK.",
+                color = Color.White.copy(alpha = 0.68f),
                 fontSize = 12.sp
             )
 
@@ -3962,15 +4156,15 @@ fun GeminiModelsScreen(
                     ) {
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
-                                text = "Gemini API key",
+                                text = "Secure Zoya Backend",
                                 color = Color.White,
                                 fontWeight = FontWeight.Bold,
                                 fontSize = 14.5.sp
                             )
                             Spacer(modifier = Modifier.height(2.dp))
                             Text(
-                                text = "aistudio.google.com se free key",
-                                color = Color.White.copy(alpha = 0.6f),
+                                text = "Voice Engine: Gemini 3.8 Flash TTS • ${state.geminiVoiceName}",
+                                color = Color.White.copy(alpha = 0.65f),
                                 fontSize = 11.5.sp
                             )
                         }
@@ -3998,26 +4192,16 @@ fun GeminiModelsScreen(
                     }
 
                     OutlinedTextField(
-                        value = apiKeyInput,
-                        onValueChange = { apiKeyInput = it },
+                        value = backendInput,
+                        onValueChange = { backendInput = it },
                         placeholder = {
                             Text(
-                                text = "Key yahan paste karo",
+                                text = "Optional custom backend URL (leave empty for default)",
                                 color = Color.White.copy(alpha = 0.45f),
-                                fontSize = 13.sp
+                                fontSize = 12.sp
                             )
                         },
                         singleLine = true,
-                        visualTransformation = if (showKey) VisualTransformation.None else PasswordVisualTransformation(),
-                        trailingIcon = {
-                            IconButton(onClick = { showKey = !showKey }) {
-                                Icon(
-                                    imageVector = if (showKey) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility,
-                                    contentDescription = if (showKey) "Hide key" else "Show key",
-                                    tint = Color.White.copy(alpha = 0.65f)
-                                )
-                            }
-                        },
                         colors = OutlinedTextFieldDefaults.colors(
                             focusedTextColor = Color.White,
                             unfocusedTextColor = Color.White,
@@ -4039,7 +4223,7 @@ fun GeminiModelsScreen(
                         Box(
                             contentAlignment = Alignment.Center,
                             modifier = Modifier
-                                .width(140.dp)
+                                .weight(1f)
                                 .height(42.dp)
                                 .clip(CircleShape)
                                 .background(
@@ -4048,28 +4232,28 @@ fun GeminiModelsScreen(
                                     )
                                 )
                                 .clickable {
-                                    val trimmed = apiKeyInput.trim()
-                                    apiKeyInput = trimmed
-                                    viewModel.setGeminiApiKey(trimmed)
+                                    val trimmed = backendInput.trim()
+                                    backendInput = trimmed
+                                    viewModel.setBackendBaseUrl(trimmed)
                                 }
                         ) {
                             Text(
-                                text = "Save",
+                                text = "Test & Connect Backend",
                                 color = Color.White,
                                 fontWeight = FontWeight.Bold,
-                                fontSize = 14.sp
+                                fontSize = 13.5.sp
                             )
                         }
 
-                        if (state.geminiApiKey.isNotBlank()) {
+                        if (state.backendBaseUrl.isNotBlank()) {
                             TextButton(
                                 onClick = {
-                                    apiKeyInput = ""
-                                    viewModel.setGeminiApiKey("")
+                                    backendInput = ""
+                                    viewModel.setBackendBaseUrl("")
                                 }
                             ) {
                                 Text(
-                                    text = "Clear",
+                                    text = "Reset",
                                     color = Color.White.copy(alpha = 0.72f),
                                     fontSize = 12.sp,
                                     fontWeight = FontWeight.SemiBold
@@ -4084,30 +4268,6 @@ fun GeminiModelsScreen(
                         fontSize = 12.sp,
                         fontWeight = FontWeight.Medium
                     )
-
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(8.dp))
-                            .clickable {
-                                viewModel.hardware.openExternalUrl("https://aistudio.google.com/apikey")
-                            }
-                            .padding(vertical = 2.dp)
-                    ) {
-                        Text(
-                            text = "Get a free key at Google AI Studio",
-                            color = theme.accent,
-                            fontSize = 12.5.sp,
-                            fontWeight = FontWeight.SemiBold
-                        )
-                        Icon(
-                            imageVector = Icons.AutoMirrored.Rounded.OpenInNew,
-                            contentDescription = null,
-                            tint = theme.accent,
-                            modifier = Modifier.size(14.dp)
-                        )
-                    }
                 }
             }
 
@@ -5991,6 +6151,436 @@ fun ZoyaSosEmergencyModal(
         }
     }
 }
+
+@Composable
+fun TouchControlScreen(
+    state: ZoyaUiState,
+    theme: ZoyaTheme,
+    viewModel: ZoyaViewModel
+) {
+    val a11yReady = state.permissionGrantedMap["accessibility"] == true
+    val touchReady = state.touchControlEnabled && a11yReady
+    var showPermissionExplainDialog by remember { mutableStateOf(false) }
+    var statusFeedback by remember { mutableStateOf<String?>(null) }
+    var testInputText by remember { mutableStateOf("") }
+    val lifecycleOwner = LocalLifecycleOwner.current
+
+    LaunchedEffect(Unit) {
+        viewModel.refreshPermissions()
+    }
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                viewModel.refreshPermissions()
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .navigationBarsPadding()
+    ) {
+        ZoyaSubScreenTopBar(
+            title = "Zoya Touch Control",
+            subtitle = "Voice se Screen Tap, Pointer & Type",
+            theme = theme,
+            onBack = { viewModel.navigateBack() }
+        )
+
+        Column(
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+            modifier = Modifier
+                .fillMaxSize()
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 16.dp, vertical = 10.dp)
+        ) {
+            ZoyaCardSurface(theme = theme, highlighted = !touchReady) {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        ZoyaIconBadge(
+                            icon = Icons.Rounded.TouchApp,
+                            theme = theme
+                        )
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Zoya Touch Control (Accessibility)",
+                                color = Color.White,
+                                fontSize = 15.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                            Text(
+                                text = when {
+                                    touchReady -> "ON ✓ • Isse Zoya aapke bolne par screen pe tap / type kar sakti hai"
+                                    state.touchControlEnabled && !a11yReady -> "Accessibility Permission OFF hai • Bina permission ke ye feature kaam nahi karega"
+                                    else -> "OFF • Isse Zoya aapke bolne par screen pe tap / type kar payegi"
+                                },
+                                color = Color.White.copy(alpha = 0.72f),
+                                fontSize = 12.sp,
+                                lineHeight = 16.sp
+                            )
+                        }
+                    }
+
+                    Button(
+                        onClick = {
+                            if (state.touchControlEnabled) {
+                                viewModel.setTouchControlEnabled(false, openAccessibilityIfNeeded = false)
+                                statusFeedback = "Zoya Touch Control OFF kar diya Boss."
+                            } else if (!a11yReady) {
+                                showPermissionExplainDialog = true
+                            } else {
+                                viewModel.setTouchControlEnabled(true, openAccessibilityIfNeeded = false)
+                                statusFeedback = "Zoya Touch Control ON ho gaya Boss!"
+                            }
+                        },
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = if (touchReady) Color(0xFF10B981) else theme.accent
+                        ),
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(
+                            text = when {
+                                touchReady -> "Zoya Touch Control ON Hai ✓ (Tap to OFF)"
+                                state.touchControlEnabled && !a11yReady -> "Accessibility Settings Mein Zoya ON Karo"
+                                else -> "Zoya Touch Control ON Karo"
+                            },
+                            color = Color.White,
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                }
+            }
+
+            if (state.touchPendingTapLabel != null) {
+                ZoyaCardSurface(theme = theme, highlighted = true) {
+                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Text(
+                            text = "Yahan tap kar du Boss? (${state.touchPendingTapLabel})",
+                            color = Color(0xFFFBBF24),
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Button(
+                                onClick = {
+                                    statusFeedback = viewModel.confirmPendingTouchTapFromUi()
+                                },
+                                colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF10B981)),
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Text("Haan, Tap Karo", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                            }
+                            Button(
+                                onClick = {
+                                    statusFeedback = viewModel.cancelPendingTouchTapFromUi()
+                                },
+                                colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFEF4444)),
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Text("Nahi, Cancel", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                            }
+                        }
+                    }
+                }
+            }
+
+            ZoyaCardSurface(theme = theme) {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(
+                            text = "Screen Pointer / Cursor",
+                            color = Color.White,
+                            fontSize = 15.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Surface(
+                            color = if (state.touchPointerVisible) Color(0xFF10B981).copy(alpha = 0.22f) else Color.White.copy(alpha = 0.08f),
+                            shape = RoundedCornerShape(10.dp)
+                        ) {
+                            Text(
+                                text = if (state.touchPointerVisible) "Visible" else "Hidden",
+                                color = if (state.touchPointerVisible) Color(0xFF6EE7B7) else Color.White.copy(alpha = 0.7f),
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                            )
+                        }
+                    }
+
+                    Button(
+                        onClick = {
+                            statusFeedback = viewModel.toggleTouchPointerFromUi(!state.touchPointerVisible)
+                        },
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = if (state.touchPointerVisible) Color(0xFF475569) else theme.accent
+                        ),
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(
+                            text = if (state.touchPointerVisible) "Pointer Hatao" else "Screen Pointer Dikhao",
+                            color = Color.White,
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+
+                    Row(
+                        horizontalArrangement = Arrangement.Center,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Button(
+                            onClick = { statusFeedback = viewModel.moveTouchPointerFromUi("up") },
+                            colors = ButtonDefaults.buttonColors(containerColor = Color.White.copy(alpha = 0.14f)),
+                            shape = RoundedCornerShape(12.dp)
+                        ) {
+                            Text("↑ Upar", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                        }
+                    }
+
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Button(
+                            onClick = { statusFeedback = viewModel.moveTouchPointerFromUi("left") },
+                            colors = ButtonDefaults.buttonColors(containerColor = Color.White.copy(alpha = 0.14f)),
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Text("← Left", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                        }
+                        Button(
+                            onClick = { statusFeedback = viewModel.prepareTouchTapFromUi("") },
+                            colors = ButtonDefaults.buttonColors(containerColor = theme.accent),
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier.weight(1.2f)
+                        ) {
+                            Text("Tap Kar", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                        }
+                        Button(
+                            onClick = { statusFeedback = viewModel.moveTouchPointerFromUi("right") },
+                            colors = ButtonDefaults.buttonColors(containerColor = Color.White.copy(alpha = 0.14f)),
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Text("Right →", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                        }
+                    }
+
+                    Row(
+                        horizontalArrangement = Arrangement.Center,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Button(
+                            onClick = { statusFeedback = viewModel.moveTouchPointerFromUi("down") },
+                            colors = ButtonDefaults.buttonColors(containerColor = Color.White.copy(alpha = 0.14f)),
+                            shape = RoundedCornerShape(12.dp)
+                        ) {
+                            Text("↓ Neeche", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                        }
+                    }
+                }
+            }
+
+            ZoyaCardSurface(theme = theme) {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        text = "Type, Delete & Navigation Controls",
+                        color = Color.White,
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                    OutlinedTextField(
+                        value = testInputText,
+                        onValueChange = { testInputText = it },
+                        placeholder = {
+                            Text("Yahan text likhein (e.g. Suraj ya hello)", color = Color.White.copy(alpha = 0.45f), fontSize = 12.sp)
+                        },
+                        singleLine = true,
+                        colors = OutlinedTextFieldDefaults.colors(
+                            focusedTextColor = Color.White,
+                            unfocusedTextColor = Color.White,
+                            focusedBorderColor = theme.accent,
+                            unfocusedBorderColor = Color.White.copy(alpha = 0.25f)
+                        ),
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Button(
+                            onClick = {
+                                val txt = testInputText.ifBlank { "Suraj" }
+                                statusFeedback = viewModel.typeWithTouchControlFromUi(txt)
+                            },
+                            colors = ButtonDefaults.buttonColors(containerColor = theme.accent),
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Text("Type Karo", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                        }
+                        Button(
+                            onClick = {
+                                statusFeedback = viewModel.clearWithTouchControlFromUi()
+                                testInputText = ""
+                            },
+                            colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF475569)),
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Text("Saaf / Delete", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                        }
+                    }
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Button(
+                            onClick = { statusFeedback = viewModel.scrollWithTouchControlFromUi(scrollUp = true) },
+                            colors = ButtonDefaults.buttonColors(containerColor = Color.White.copy(alpha = 0.14f)),
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Text("Upar Scroll", color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                        }
+                        Button(
+                            onClick = { statusFeedback = viewModel.scrollWithTouchControlFromUi(scrollUp = false) },
+                            colors = ButtonDefaults.buttonColors(containerColor = Color.White.copy(alpha = 0.14f)),
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Text("Neeche Scroll", color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                        }
+                    }
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Button(
+                            onClick = { statusFeedback = viewModel.backWithTouchControlFromUi() },
+                            colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF2563EB)),
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Text("Wapas Ja (Back)", color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                        }
+                        Button(
+                            onClick = {
+                                statusFeedback = viewModel.hardware.goToHomeScreen().reply
+                            },
+                            colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF7C3AED)),
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Text("Home Pe Ja", color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                        }
+                    }
+                }
+            }
+
+            statusFeedback?.let { msg ->
+                Surface(
+                    color = theme.surface,
+                    shape = RoundedCornerShape(14.dp),
+                    border = BorderStroke(1.dp, theme.accent.copy(alpha = 0.55f)),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(
+                        text = msg,
+                        color = Color(0xFF6EE7B7),
+                        fontSize = 12.5.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier.padding(12.dp)
+                    )
+                }
+            }
+
+            ZoyaCardSurface(theme = theme) {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text(
+                        text = "Voice Commands (Safety: Tap se pehle puchhegi)",
+                        color = Color.White,
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                    val commands = listOf(
+                        "• \"Pointer dikhao\" / \"Thoda upar / neeche / left / right\" / \"Pointer hatao\"",
+                        "• \"Yahan tap kar\" / \"Ispe click kar\" / \"Search pe tap kar\"",
+                        "• \"Us photo pe tap kar\" / \"Us video pe tap kar\"",
+                        "• \"Yahan likh de - Suraj\" / \"Is box me type kar - hello\"",
+                        "• \"Ye delete kar de / Saaf kar de\" / \"Bhej de / Send kar de\"",
+                        "• \"Upar scroll kar\" / \"Neeche scroll kar\" / \"Wapas ja\" / \"Home pe ja\""
+                    )
+                    commands.forEach { line ->
+                        Text(
+                            text = line,
+                            color = Color.White.copy(alpha = 0.78f),
+                            fontSize = 11.5.sp,
+                            lineHeight = 16.sp
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    if (showPermissionExplainDialog) {
+        AlertDialog(
+            onDismissRequest = { showPermissionExplainDialog = false },
+            containerColor = theme.surface,
+            title = {
+                Text(
+                    text = "Zoya Touch Control Permission",
+                    color = Color.White,
+                    fontWeight = FontWeight.Bold
+                )
+            },
+            text = {
+                Text(
+                    text = "Isse Zoya aapke bolne par screen pe tap / type kar payegi. Permission ke bina ye feature kaam nahi karega.",
+                    color = Color.White.copy(alpha = 0.85f),
+                    fontSize = 13.sp
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        showPermissionExplainDialog = false
+                        viewModel.setTouchControlEnabled(true, openAccessibilityIfNeeded = true)
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = theme.accent)
+                ) {
+                    Text("Accessibility ON Karo", color = Color.White, fontWeight = FontWeight.Bold)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showPermissionExplainDialog = false }) {
+                    Text("Abhi Nahi", color = Color.White.copy(alpha = 0.7f))
+                }
+            }
+        )
+    }
+}
+
 
 
 

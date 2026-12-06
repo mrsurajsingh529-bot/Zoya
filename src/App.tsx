@@ -6,6 +6,7 @@ import {
   ChevronRight,
   Flashlight,
   Heart,
+  MousePointerClick,
   Palette,
   Phone,
   ScanEye,
@@ -154,10 +155,12 @@ import {
   ScreenScannerScreen,
   SettingsScreen,
   ThemesScreen,
+  TouchControlScreen,
   TouchGuardAlarmOverlay,
   TouchGuardScreen,
   VoiceLockScreen,
   VoiceSpeedOverlayScreen,
+  WebTouchPointerOverlay,
   WebMiniPlayerBar,
   WebMiniPlayerTrack,
   WebHiddenModeOverlay,
@@ -226,23 +229,18 @@ function loadInitialSettings(): ZoyaPersistentSettings {
       memories: migratedMemories,
       cuteVoiceEnabled: parsed.cuteVoiceEnabled ?? true,
       naturalPauseEnabled: parsed.naturalPauseEnabled ?? true,
+      geminiTtsEnabled: parsed.geminiTtsEnabled ?? true,
+      geminiVoiceName: parsed.geminiVoiceName || 'Achernar',
+      voicePersonality: parsed.voicePersonality || 'Soft and Gentle',
+      voiceTone: parsed.voiceTone || 'Sweet, warm, calm and friendly',
       speechRate:
-        parsed.speechRate === undefined ||
-        parsed.speechRate === 0.85 ||
-        parsed.speechRate === 0.88 ||
-        parsed.speechRate === 0.9 ||
-        parsed.speechRate === 0.94 ||
-        parsed.speechRate === 1.15
-          ? 1.0
-          : parsed.speechRate,
+        typeof parsed.speechRate === 'number' && parsed.speechRate >= 0.7 && parsed.speechRate <= 1.4
+          ? parsed.speechRate
+          : 0.9,
       speechPitch:
-        parsed.speechPitch === undefined ||
-        parsed.speechPitch === 1.06 ||
-        parsed.speechPitch === 1.12 ||
-        parsed.speechPitch === 1.14 ||
-        parsed.speechPitch === 1.3
-          ? 1.0
-          : parsed.speechPitch,
+        typeof parsed.speechPitch === 'number' && parsed.speechPitch >= 0.8 && parsed.speechPitch <= 1.4
+          ? parsed.speechPitch
+          : 1.0,
       hardwareState: {
         ...DEFAULT_PERSISTENT_STATE.hardwareState,
         ...(parsed.hardwareState ?? {}),
@@ -269,6 +267,7 @@ export default function App() {
   const [lastTranscript, setLastTranscript] = useState('');
   const [lastReply, setLastReply] = useState('');
   const [apiError, setApiError] = useState<string | null>(null);
+  const [voiceTestStatus, setVoiceTestStatus] = useState<string>('');
   const [briefingText, setBriefingText] = useState<string | null>(null);
 
   const [touchGuardArmed, setTouchGuardArmed] = useState(false);
@@ -327,6 +326,14 @@ export default function App() {
   const awaitingDialNumberRef = useRef(false);
   const pendingCallConfirmNumberRef = useRef<string | null>(null);
   const pendingVidmateOnlineQueryRef = useRef<string | null>(null);
+  const [touchPointerVisible, setTouchPointerVisible] = useState(false);
+  const [touchPointerPos, setTouchPointerPos] = useState<{ x: number; y: number }>({ x: 50, y: 50 });
+  const [touchPendingTap, setTouchPendingTap] = useState<{ label: string; selectorTarget?: string } | null>(null);
+  const touchPendingTapRef = useRef<{ label: string; selectorTarget?: string } | null>(null);
+  touchPendingTapRef.current = touchPendingTap;
+  const [touchTypedText, setTouchTypedText] = useState('');
+  const [touchScrollOffset, setTouchScrollOffset] = useState(0);
+  const [lastTouchLog, setLastTouchLog] = useState<string | null>(null);
   const [isPhoneLocked, setIsPhoneLocked] = useState(false);
   const [sosDispatch, setSosDispatch] = useState<SosDispatchState | null>(null);
   const [voiceUnderstoodFlash, setVoiceUnderstoodFlash] = useState(false);
@@ -905,6 +912,10 @@ export default function App() {
       settings.cuteVoiceEnabled ?? true,
       {
         naturalPause: settings.naturalPauseEnabled ?? true,
+        geminiTtsEnabled: settings.geminiTtsEnabled ?? true,
+        voiceName: settings.geminiVoiceName || 'Achernar',
+        personality: settings.voicePersonality || 'Soft and Gentle',
+        tone: settings.voiceTone || 'Sweet, warm, calm and friendly',
       }
     );
   };
@@ -933,6 +944,12 @@ export default function App() {
         if (alwaysListeningRef.current) {
           scheduleContinuousMic(1000);
         }
+      },
+      {
+        geminiTtsEnabled: settings.geminiTtsEnabled ?? true,
+        voiceName: settings.geminiVoiceName || 'Achernar',
+        personality: settings.voicePersonality || 'Soft and Gentle',
+        tone: settings.voiceTone || 'Sweet, warm, calm and friendly',
       }
     );
 
@@ -2188,6 +2205,169 @@ export default function App() {
       showStatusToast(PLAY_STORE_PREVIEW_NOTICE);
       return formatPlayStoreDownloadStartReply(meta.appName);
     }
+    if (action === 'enable_touch_control') {
+      updateSettings({
+        touchControlEnabled: true,
+        permissionGrantedMap: {
+          ...settingsRef.current.permissionGrantedMap,
+          touch_control: true,
+          accessibility: true,
+        },
+      });
+      setLastTouchLog('Zoya Touch Control ON ✓');
+      showStatusToast('Zoya Touch Control ON ho gaya ✅');
+      return 'Ho gaya Boss, Zoya Touch Control ON kar diya! Isse Zoya aapke bolne par screen pe tap / type kar payegi';
+    }
+    if (action === 'disable_touch_control') {
+      updateSettings({
+        touchControlEnabled: false,
+        permissionGrantedMap: {
+          ...settingsRef.current.permissionGrantedMap,
+          touch_control: false,
+        },
+      });
+      setTouchPointerVisible(false);
+      setTouchPendingTap(null);
+      setLastTouchLog('Zoya Touch Control OFF');
+      return 'Ho gaya Boss, Zoya Touch Control OFF kar diya';
+    }
+    if (action === 'open_touch_control') {
+      navigateTo('TOUCH_CONTROL');
+      return 'Ho gaya Boss, Zoya Touch Control khol diya!';
+    }
+    if (action === 'touch_pointer_hide') {
+      setTouchPointerVisible(false);
+      setTouchPendingTap(null);
+      setLastTouchLog('Pointer hata diya');
+      return 'Pointer hata diya Boss.';
+    }
+    if (action === 'touch_cancel_tap') {
+      setTouchPendingTap(null);
+      setLastTouchLog('Tap cancel kiya');
+      return 'Theek hai Boss, tap nahi kiya.';
+    }
+    if (
+      action === 'touch_pointer_show' ||
+      action === 'touch_confirm_tap' ||
+      action === 'touch_clear_text' ||
+      action === 'touch_scroll_up' ||
+      action === 'touch_scroll_down' ||
+      action === 'touch_back' ||
+      action === 'touch_prepare_send' ||
+      action.startsWith('touch_pointer_move:') ||
+      action.startsWith('touch_prepare_tap:') ||
+      action.startsWith('touch_type:')
+    ) {
+      const enabled = Boolean(settingsRef.current.touchControlEnabled);
+      if (!enabled) {
+        const denied = 'Boss, pehle Zoya Touch Control ON karo. Isse Zoya aapke bolne par screen pe tap / type kar payegi';
+        setLastTouchLog(denied);
+        showStatusToast('Touch Control Permission OFF hai');
+        return denied;
+      }
+
+      if (action === 'touch_pointer_show') {
+        setTouchPointerVisible(true);
+        setLastTouchLog('Screen Pointer visible hai');
+        return 'Pointer dikha diya Boss! Boliye thoda upar, neeche, left ya right.';
+      }
+      if (action.startsWith('touch_pointer_move:')) {
+        const rawDir = action.slice('touch_pointer_move:'.length).trim();
+        const strong = rawDir.endsWith('_strong');
+        const dir = rawDir.replace(/_strong$/, '');
+        const step = strong ? 14 : 7;
+        setTouchPointerVisible(true);
+        setTouchPointerPos((prev) => ({
+          x: Math.max(8, Math.min(92, dir === 'left' ? prev.x - step : dir === 'right' ? prev.x + step : prev.x)),
+          y: Math.max(10, Math.min(90, dir === 'up' ? prev.y - step : dir === 'down' ? prev.y + step : prev.y)),
+        }));
+        const label = dir === 'up' ? 'upar' : dir === 'down' ? 'neeche' : dir;
+        setLastTouchLog(`Pointer ${label} move kiya`);
+        return `Pointer ${label} le aayi hu Boss! Tap karne ke liye bolo: Tap kar`;
+      }
+      if (action.startsWith('touch_prepare_tap:')) {
+        const rawTarget = action.slice('touch_prepare_tap:'.length).trim();
+        const lbl = !rawTarget || rawTarget === 'is_button' ? 'Yahan' : rawTarget;
+        setTouchPointerVisible(true);
+        if (rawTarget && rawTarget !== 'is_button') {
+          const el = document.querySelector(`[data-zoya-target="${rawTarget.toLowerCase()}"]`) as HTMLElement | null;
+          if (el) {
+            const rect = el.getBoundingClientRect();
+            setTouchPointerPos({
+              x: ((rect.left + rect.width / 2) / Math.max(1, window.innerWidth)) * 100,
+              y: ((rect.top + rect.height / 2) / Math.max(1, window.innerHeight)) * 100,
+            });
+          }
+        }
+        setTouchPendingTap({ label: lbl, selectorTarget: rawTarget || undefined });
+        setLastTouchLog(`Confirmation wait: ${lbl}`);
+        return 'Yahan tap kar du Boss?';
+      }
+      if (action === 'touch_prepare_send') {
+        setTouchPointerVisible(true);
+        const sendEl = document.querySelector('[data-zoya-target="send"]') as HTMLElement | null;
+        if (sendEl) {
+          const rect = sendEl.getBoundingClientRect();
+          setTouchPointerPos({
+            x: ((rect.left + rect.width / 2) / Math.max(1, window.innerWidth)) * 100,
+            y: ((rect.top + rect.height / 2) / Math.max(1, window.innerHeight)) * 100,
+          });
+        }
+        setTouchPendingTap({ label: 'Send', selectorTarget: 'send' });
+        setLastTouchLog('Confirmation wait: Send');
+        return 'Yahan tap kar du Boss?';
+      }
+      if (action === 'touch_confirm_tap') {
+        const pending = touchPendingTapRef.current;
+        setTouchPendingTap(null);
+        const targetLabel = pending?.label || 'Pointer';
+        if (pending?.selectorTarget === 'send' && touchTypedText.trim()) {
+          const sentVal = touchTypedText.trim();
+          setTouchTypedText('');
+          setLastTouchLog(`Send tap kiya & message bheja: "${sentVal}"`);
+          showStatusToast(`Sent: ${sentVal}`);
+          return `Tap kar diya Boss! "${sentVal}" bhej diya hai.`;
+        }
+        if (pending?.selectorTarget) {
+          const el = document.querySelector(`[data-zoya-target="${pending.selectorTarget.toLowerCase()}"]`) as HTMLElement | null;
+          if (el) {
+            el.focus();
+          }
+        }
+        setLastTouchLog(`Tap kar diya: ${targetLabel}`);
+        showStatusToast(`Tapped: ${targetLabel}`);
+        return 'Tap kar diya Boss!';
+      }
+      if (action.startsWith('touch_type:')) {
+        const val = action.slice('touch_type:'.length).trim();
+        if (!val) {
+          return 'Boss, kya type karna hai ye saaf boliye';
+        }
+        setTouchPointerVisible(true);
+        setTouchTypedText(val);
+        setLastTouchLog(`Typed: "${val}"`);
+        showStatusToast(`Typed: ${val}`);
+        return `Type kar diya Boss: ${val}`;
+      }
+      if (action === 'touch_clear_text') {
+        setTouchTypedText('');
+        setLastTouchLog('Box text saaf kar diya');
+        showStatusToast('Text saaf kar diya');
+        return 'Text saaf kar diya Boss!';
+      }
+      if (action === 'touch_scroll_up' || action === 'touch_scroll_down') {
+        const up = action === 'touch_scroll_up';
+        window.scrollBy({ top: up ? -260 : 260, behavior: 'smooth' });
+        setTouchScrollOffset((prev) => Math.max(0, prev + (up ? -120 : 120)));
+        setLastTouchLog(up ? 'Upar scroll kiya' : 'Neeche scroll kiya');
+        return up ? 'Upar scroll kar diya Boss' : 'Neeche scroll kar diya Boss';
+      }
+      if (action === 'touch_back') {
+        navigateBack();
+        setLastTouchLog('Back dabaa ke wapas aa gayi');
+        return 'Wapas aa gayi Boss';
+      }
+    }
     return 'Ho gaya Boss!';
   };
 
@@ -2578,12 +2758,117 @@ export default function App() {
     return null;
   };
 
+  const detectTouchControlCommand = (raw: string): string | null => {
+    try {
+      const strippedPrefix = raw
+        .replace(/^(?:hey|hi|ok|okay|oye|sun|suno)?\s*(?:zoya|jiya|joya)[,!?.:\s]*/i, '')
+        .trim();
+      const cleanLower = strippedPrefix.toLowerCase();
+
+      if (/\btouch\s*control\b/i.test(cleanLower)) {
+        if (/\b(off|band|disable|stop)\b/i.test(cleanLower)) return 'disable_touch_control';
+        if (/\b(on|enable|allow|chalu|start)\b/i.test(cleanLower)) return 'enable_touch_control';
+        return 'open_touch_control';
+      }
+
+      if (/\b(pointer|cursor)\b/i.test(cleanLower)) {
+        if (/\b(hatao|hatana|hide|off|band|chhupao|remove)\b/i.test(cleanLower)) return 'touch_pointer_hide';
+        if (/\b(dikhao|show|on|chalu|kholo|lao|laao)\b/i.test(cleanLower)) return 'touch_pointer_show';
+      }
+
+      if (/\b(scroll|page\s*(?:upar|neeche|niche)|screen\s*(?:upar|neeche|niche))\b/i.test(cleanLower)) {
+        if (/\b(upar|up)\b/i.test(cleanLower)) return 'touch_scroll_up';
+        if (/\b(neeche|niche|down)\b/i.test(cleanLower)) return 'touch_scroll_down';
+      }
+
+      if (
+        /\b(?:wapas|vaapas|vapas)\s*(?:ja|jao|chalo)\b/i.test(cleanLower) ||
+        /\bback\s*(?:dabaa|daba|dabao|karo|kar|ja|jao|button)?\b/i.test(cleanLower) ||
+        /\bpiche\s*(?:ja|jao)\b/i.test(cleanLower)
+      ) {
+        return 'touch_back';
+      }
+
+      if (!/\b(volume|awaaz|awaz|brightness|scroll|notification)\b/i.test(cleanLower)) {
+        const hasMoveIntent =
+          /\b(thoda|thora|pointer|cursor|aur|zyada|jyada|le\s*jao|le\s*ja|move|hata|khiska|khiskao|kar|karo)\b/i.test(cleanLower) ||
+          /^(?:upar|neeche|niche|left|right|baaye|daaye)$/i.test(cleanLower);
+        if (hasMoveIntent) {
+          const isStrong = /\b(zyada|jyada|bahut)\b/i.test(cleanLower);
+          if (/\b(upar|up)\b/i.test(cleanLower)) return isStrong ? 'touch_pointer_move:up_strong' : 'touch_pointer_move:up';
+          if (/\b(neeche|niche|down)\b/i.test(cleanLower)) return isStrong ? 'touch_pointer_move:down_strong' : 'touch_pointer_move:down';
+          if (/\b(left|baaye|baayein)\b/i.test(cleanLower)) return isStrong ? 'touch_pointer_move:left_strong' : 'touch_pointer_move:left';
+          if (/\b(right|daaye|daayein)\b/i.test(cleanLower)) return isStrong ? 'touch_pointer_move:right_strong' : 'touch_pointer_move:right';
+        }
+      }
+
+      const typeDash = strippedPrefix.match(
+        /^(?:yahan|yaha|idhar|isme|is\s*box\s*(?:me|mein)|box\s*(?:me|mein))?\s*(?:likh\s*(?:de|do|dena)?|likho|type\s*(?:kar\s*(?:de|do|dena)?|karo|kar)?)\s*[-:–—]+\s*(.+)$/i
+      );
+      if (typeDash?.[1]?.trim()) {
+        return `touch_type:${typeDash[1].trim().replace(/^["']|["']$/g, '')}`;
+      }
+      const typeDirect = strippedPrefix.match(
+        /^(?:yahan|yaha|idhar|isme|is\s*box\s*(?:me|mein)|box\s*(?:me|mein))\s+(?:likh\s*(?:de|do|dena)?|likho|type\s*(?:kar\s*(?:de|do|dena)?|karo|kar)?)\s+(.+)$/i
+      );
+      if (typeDirect?.[1]?.trim()) {
+        return `touch_type:${typeDirect[1].trim().replace(/^["':\-\s]+|["'\s]+$/g, '')}`;
+      }
+      const typeMiddle = strippedPrefix.match(
+        /^(?:is\s*box\s*(?:me|mein)|box\s*(?:me|mein)|yahan|yaha|idhar)\s+(.+?)\s+(?:type\s*(?:kar|karo|kar\s*de|kar\s*do)?|likh\s*(?:de|do)?)$/i
+      );
+      if (typeMiddle?.[1]?.trim()) {
+        return `touch_type:${typeMiddle[1].trim().replace(/^["':\-\s]+|["'\s]+$/g, '')}`;
+      }
+      const typeVerb = strippedPrefix.match(/^type\s+(?:kar|karo|kar\s*de|kar\s*do)?\s*(.+)$/i);
+      if (typeVerb?.[1]?.trim()) {
+        return `touch_type:${typeVerb[1].trim().replace(/^["':\-\s]+|["'\s]+$/g, '')}`;
+      }
+
+      if (
+        !/\b(history|chat|memory|memories|reminder|alarm|notification|app|photo|gallery|cache)\b/i.test(cleanLower) &&
+        /^(?:ye|yeh|is|text|box|sab|likha\s*hua)?\s*(?:delete|saaf|clear|mita|hata)\s*(?:kar\s*(?:de|do|dena)?|karo|de|do)?$/i.test(cleanLower)
+      ) {
+        return 'touch_clear_text';
+      }
+
+      if (
+        !/\b(whatsapp|sms|emergency|sos|location|ko)\b/i.test(cleanLower) &&
+        /^(?:isey|ise|isko|message|msg|text)?\s*(?:bhej\s*(?:de|do|dena)?|send\s*(?:kar\s*(?:de|do|dena)?|karo)?)$/i.test(cleanLower)
+      ) {
+        return 'touch_prepare_send';
+      }
+
+      if (/\b(tap|click)\b/i.test(cleanLower) || /\bbutton\s*(?:dabao|daba)\b/i.test(cleanLower)) {
+        if (/^(?:yahan|yaha|idhar|ispe|iss\s*pe|is\s*par|is\s*jagah|pointer\s*(?:pe|par))?\s*(?:tap|click)\s*(?:kar|karo|kar\s*de|kar\s*do|de|do)?$/i.test(cleanLower)) {
+          return 'touch_prepare_tap:';
+        }
+        if (/^(?:is|iss|yeh|ye)\s*button\s*(?:pe|par)?\s*(?:tap|click|dabao|daba)\s*(?:kar|karo|kar\s*de|kar\s*do)?$/i.test(cleanLower)) {
+          return 'touch_prepare_tap:is_button';
+        }
+        const target = strippedPrefix
+          .replace(/\b(us|uss|is|iss|wo|woh|ye|yeh|pe|par|per|ko|me|mein|tap|click|dabao|daba|karo|kar|de|do|please|zara|wala|wali)\b/gi, ' ')
+          .replace(/[?!.,:]+/g, ' ')
+          .replace(/\s+/g, ' ')
+          .trim();
+        return `touch_prepare_tap:${target}`;
+      }
+    } catch {
+      return null;
+    }
+    return null;
+  };
+
   const detectWebActionCommand = (input: string): string | null => {
     const raw = input.trim();
     const lower = raw.toLowerCase();
     // Never let command matchers block normal greetings or casual chat
     if (isCasualGreetingOrChat(raw)) {
       return null;
+    }
+    const touchControlAction = detectTouchControlCommand(raw);
+    if (touchControlAction) {
+      return touchControlAction;
     }
     const feature9BAction = detectFeature9BCommand(raw);
     if (feature9BAction) {
@@ -2947,11 +3232,21 @@ export default function App() {
       }
     }
 
+    let pendingTouchFollowUp: string | null = null;
+    if (touchPendingTapRef.current) {
+      if (isAffirmative || /^(?:tap\s*kar|click\s*kar|bhej\s*do)\b/i.test(clean)) {
+        pendingTouchFollowUp = 'touch_confirm_tap';
+      } else if (isNegative || /^(?:mat\s*kar|ruk)\b/i.test(clean)) {
+        pendingTouchFollowUp = 'touch_cancel_tap';
+      }
+    }
+
     const lastAiBadge = [...settingsRef.current.chatMessages].reverse().find((m) => !m.isUser)?.actionBadge;
     const followUpAction =
       pendingCallFollowUp ||
       pendingVidmateFollowUp ||
       pendingOpenAppFollowUp ||
+      pendingTouchFollowUp ||
       (lastAiBadge &&
       ['bluetooth_status', 'wifi_status', 'location_status'].includes(lastAiBadge) &&
       /^(?:haan|ha|yes|ok|okay|kar\s*do|on\s*kar\s*do|chalu\s*kar\s*do|khol\s*do|please)\b/i.test(clean)
@@ -3038,9 +3333,6 @@ export default function App() {
     try {
       const headers: Record<string, string> = { 'Content-Type': 'application/json' };
       const curSettings = settingsRef.current;
-      if (curSettings.geminiApiKey.trim()) {
-        headers['x-gemini-api-key'] = curSettings.geminiApiKey.trim();
-      }
       const res = await fetch('/api/zoya/chat', {
         method: 'POST',
         headers,
@@ -3322,9 +3614,6 @@ export default function App() {
     try {
       const curSettings = settingsRef.current;
       const headers: Record<string, string> = { 'Content-Type': 'application/json' };
-      if (curSettings.geminiApiKey.trim()) {
-        headers['x-gemini-api-key'] = curSettings.geminiApiKey.trim();
-      }
       const res = await fetch('/api/zoya/vision', {
         method: 'POST',
         headers,
@@ -3454,9 +3743,6 @@ export default function App() {
     try {
       const curSettings = settingsRef.current;
       const headers: Record<string, string> = { 'Content-Type': 'application/json' };
-      if (curSettings.geminiApiKey.trim()) {
-        headers['x-gemini-api-key'] = curSettings.geminiApiKey.trim();
-      }
       const res = await fetch('/api/zoya/briefing', {
         method: 'POST',
         headers,
@@ -3732,6 +4018,91 @@ export default function App() {
             }}
           />
         )}
+        {screen === 'TOUCH_CONTROL' && (
+          <TouchControlScreen
+            theme={theme}
+            touchControlEnabled={Boolean(settings.touchControlEnabled)}
+            pointerVisible={touchPointerVisible}
+            pointerPos={touchPointerPos}
+            pendingTapLabel={touchPendingTap?.label ?? null}
+            typedText={touchTypedText}
+            scrollOffset={touchScrollOffset}
+            lastTouchLog={lastTouchLog}
+            onBack={navigateBack}
+            onTogglePermission={(enabled) => {
+              const reply = executeDeviceAction(
+                enabled ? 'enable_touch_control' : 'disable_touch_control',
+                enabled ? 'Touch control on karo' : 'Touch control off karo'
+              );
+              setVoiceBanner({ userCommand: 'Zoya Touch Control', zoyaReply: reply });
+              setLastReply(reply);
+              speak(reply);
+            }}
+            onTogglePointer={(visible) => {
+              const reply = executeDeviceAction(
+                visible ? 'touch_pointer_show' : 'touch_pointer_hide',
+                visible ? 'Pointer dikhao' : 'Pointer hatao'
+              );
+              setVoiceBanner({ userCommand: visible ? 'Pointer dikhao' : 'Pointer hatao', zoyaReply: reply });
+              setLastReply(reply);
+              speak(reply);
+            }}
+            onMovePointer={(dir) => {
+              const reply = executeDeviceAction(`touch_pointer_move:${dir}`, `Pointer ${dir}`);
+              setVoiceBanner({ userCommand: `Thoda ${dir}`, zoyaReply: reply });
+              setLastReply(reply);
+              speak(reply);
+            }}
+            onPrepareTap={(target) => {
+              const reply = executeDeviceAction(`touch_prepare_tap:${target ?? ''}`, target ? `${target} pe tap kar` : 'Yahan tap kar');
+              setVoiceBanner({ userCommand: target ? `${target} pe tap kar` : 'Yahan tap kar', zoyaReply: reply });
+              setLastReply(reply);
+              speak(reply);
+            }}
+            onConfirmTap={() => {
+              const reply = executeDeviceAction('touch_confirm_tap', 'Haan, tap kar');
+              setVoiceBanner({ userCommand: 'Haan', zoyaReply: reply });
+              setLastReply(reply);
+              speak(reply);
+            }}
+            onCancelTap={() => {
+              const reply = executeDeviceAction('touch_cancel_tap', 'Nahi');
+              setVoiceBanner({ userCommand: 'Nahi', zoyaReply: reply });
+              setLastReply(reply);
+              speak(reply);
+            }}
+            onTypeText={(txt) => {
+              const reply = executeDeviceAction(`touch_type:${txt}`, `Yahan likh de - ${txt}`);
+              setLastReply(reply);
+            }}
+            onClearText={() => {
+              const reply = executeDeviceAction('touch_clear_text', 'Saaf kar de');
+              setLastReply(reply);
+              speak(reply);
+            }}
+            onPrepareSend={() => {
+              const reply = executeDeviceAction('touch_prepare_send', 'Bhej de');
+              setVoiceBanner({ userCommand: 'Bhej de', zoyaReply: reply });
+              setLastReply(reply);
+              speak(reply);
+            }}
+            onScroll={(up) => {
+              const reply = executeDeviceAction(up ? 'touch_scroll_up' : 'touch_scroll_down', up ? 'Upar scroll kar' : 'Neeche scroll kar');
+              setLastReply(reply);
+              speak(reply);
+            }}
+            onBackAction={() => {
+              const reply = executeDeviceAction('touch_back', 'Wapas ja');
+              setLastReply(reply);
+              speak(reply);
+            }}
+            onHomeAction={() => {
+              const reply = executeDeviceAction('global_home', 'Home pe ja');
+              setLastReply(reply);
+              speak(reply);
+            }}
+          />
+        )}
         {screen === 'PERMISSIONS' && (
           <PermissionsScreen
             state={settings}
@@ -3740,6 +4111,7 @@ export default function App() {
             onUpdatePerm={(id, allowed) =>
               updateSettings({
                 ...(id === 'screen_scanner' ? { screenPermissionEnabled: allowed } : {}),
+                ...(id === 'touch_control' ? { touchControlEnabled: allowed } : {}),
                 permissionGrantedMap: { ...settings.permissionGrantedMap, [id]: allowed },
               })
             }
@@ -3990,34 +4362,73 @@ export default function App() {
           <VoiceSpeedOverlayScreen
             state={settings}
             theme={theme}
+            voiceTestStatus={voiceTestStatus}
             onBack={navigateBack}
             onUpdate={updateSettings}
             onTestVoice={() => {
               const firstName = settings.userName.split(/\s+/)[0] || 'Suraj';
               const charName = settings.assistantName || 'Zoya';
-              if (settings.selectedLanguage === 'English') {
-                speak(`Hii ${firstName}, I am ${charName}. How are you today?`);
-              } else {
-                speak(`Hii ${firstName}, kaise ho aap? Main ${charName} hoon, bilkul aapke saath.`);
-              }
+              const sample =
+                settings.selectedLanguage === 'English'
+                  ? `Hi ${firstName}, I am ${charName}. Take a gentle breath... I am right here beside you, ready to help.`
+                  : `Hii ${firstName} Mere Babu... kaise ho aap? Main ${charName} hu, ekdum naram aur pyaari awaaz mein aapke saath hu.`;
+              setVoiceTestStatus(
+                `Synthesizing via Gemini 3.8 Flash TTS (${settings.geminiVoiceName || 'Achernar'})...`
+              );
+              speakCute(sample, settings.selectedLanguage, {
+                rate: settings.cuteVoiceEnabled ? 0.9 : settings.speechRate,
+                pitch: settings.cuteVoiceEnabled ? 1.0 : settings.speechPitch,
+                naturalPause: settings.naturalPauseEnabled ?? true,
+                geminiTtsEnabled: settings.geminiTtsEnabled ?? true,
+                voiceName: settings.geminiVoiceName || 'Achernar',
+                personality: settings.voicePersonality || 'Soft and Gentle',
+                tone: settings.voiceTone || 'Sweet, warm, calm and friendly',
+                onStart: () => setIsSpeaking(true),
+                onEnd: () => setIsSpeaking(false),
+                onStatus: (_ok, info) => setVoiceTestStatus(info),
+              });
             }}
             onTestHindiCute={() => {
               const firstName = settings.userName.split(/\s+/)[0] || 'Suraj';
-              const charName = settings.assistantName || 'Zoya';
-              speakCute(`Hii ${firstName}, kaise ho aap? Main ${charName} hoon, bilkul real dost ki tarah baat kar rahi hoon.`, 'hindi', {
-                naturalPause: settings.naturalPauseEnabled ?? true,
-                onStart: () => setIsSpeaking(true),
-                onEnd: () => setIsSpeaking(false),
-              });
+              setVoiceTestStatus(
+                `Synthesizing Hindi/Hinglish via ${settings.geminiVoiceName || 'Achernar'}...`
+              );
+              speakCute(
+                `Namaste ${firstName} Babu... aaj ka mausam kitna pyara hai na? Boliye, main aapki kya madad karu?`,
+                'hindi',
+                {
+                  rate: settings.cuteVoiceEnabled ? 0.9 : settings.speechRate,
+                  naturalPause: settings.naturalPauseEnabled ?? true,
+                  geminiTtsEnabled: settings.geminiTtsEnabled ?? true,
+                  voiceName: settings.geminiVoiceName || 'Achernar',
+                  personality: settings.voicePersonality || 'Soft and Gentle',
+                  tone: settings.voiceTone || 'Sweet, warm, calm and friendly',
+                  onStart: () => setIsSpeaking(true),
+                  onEnd: () => setIsSpeaking(false),
+                  onStatus: (_ok, info) => setVoiceTestStatus(info),
+                }
+              );
             }}
             onTestEnglishCute={() => {
               const firstName = settings.userName.split(/\s+/)[0] || 'Suraj';
-              const charName = settings.assistantName || 'Zoya';
-              speakCute(`Hii ${firstName}, I am ${charName}. How are you? Tell me everything, I am listening carefully.`, 'english', {
-                naturalPause: settings.naturalPauseEnabled ?? true,
-                onStart: () => setIsSpeaking(true),
-                onEnd: () => setIsSpeaking(false),
-              });
+              setVoiceTestStatus(
+                `Synthesizing warm English via ${settings.geminiVoiceName || 'Achernar'}...`
+              );
+              speakCute(
+                `Hello ${firstName}, tell me anything you need... I am listening softly and calmly.`,
+                'english',
+                {
+                  rate: settings.cuteVoiceEnabled ? 0.9 : settings.speechRate,
+                  naturalPause: settings.naturalPauseEnabled ?? true,
+                  geminiTtsEnabled: settings.geminiTtsEnabled ?? true,
+                  voiceName: settings.geminiVoiceName || 'Achernar',
+                  personality: settings.voicePersonality || 'Soft and Gentle',
+                  tone: settings.voiceTone || 'Sweet, warm, calm and friendly',
+                  onStart: () => setIsSpeaking(true),
+                  onEnd: () => setIsSpeaking(false),
+                  onStatus: (_ok, info) => setVoiceTestStatus(info),
+                }
+              );
             }}
           />
         )}
@@ -4122,6 +4533,14 @@ export default function App() {
                 : 'Permission OFF · Tap to enable',
               icon: <ScanEye className="w-4 h-4" />,
               screen: 'SCREEN_SCANNER' as AppScreen,
+            },
+            {
+              label: 'Zoya Touch Control',
+              sub: settings.touchControlEnabled
+                ? 'ON · Voice se Tap, Pointer & Type'
+                : 'OFF · Accessibility Tap & Type',
+              icon: <MousePointerClick className="w-4 h-4" />,
+              screen: 'TOUCH_CONTROL' as AppScreen,
             },
             { label: 'Call Assistant (v5.0)', sub: 'Real call naam + simulator', icon: <Phone className="w-4 h-4" />, screen: 'CALL_ASSISTANT' as AppScreen },
             { label: 'Battery Doctor', sub: `${batteryLevel}% · Backup & Apps`, icon: <BatteryCharging className="w-4 h-4" />, screen: 'BATTERY_ANNOUNCER' as AppScreen },
@@ -4444,6 +4863,11 @@ export default function App() {
           onEmergencyUnlock={dismissAutoCareBreakLock}
         />
       )}
+      <WebTouchPointerOverlay
+        visible={touchPointerVisible}
+        pos={touchPointerPos}
+        label={touchPendingTap?.label ?? (touchPointerVisible ? 'Pointer' : null)}
+      />
     </div>
   );
 }

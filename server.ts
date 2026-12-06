@@ -12,24 +12,99 @@ const __dirname = path.dirname(__filename);
 
 const PORT = Number(process.env.PORT) || 3000;
 
-function getAiClient(customKey?: string): GoogleGenAI | null {
-  const override = customKey?.trim();
-  const key =
-    override && override !== 'MY_GEMINI_API_KEY'
-      ? override
-      : process.env.GEMINI_API_KEY?.trim();
+const DEFAULT_GEMINI_MODEL = 'gemini-3.5-flash-lite';
+const PRIMARY_TTS_MODEL = 'gemini-3.8-flash-tts';
+const FALLBACK_TTS_MODEL = 'gemini-3.8-flash-lite-tts';
+const DEFAULT_TTS_VOICE = 'Achernar';
+const DEFAULT_TTS_PERSONALITY = 'Soft and Gentle';
+const DEFAULT_TTS_TONE = 'Sweet, warm, calm and friendly';
+const DEFAULT_TTS_SPEED = 0.9;
+
+const ALLOWED_TTS_VOICES = [
+  'Achernar',
+  'Aoede',
+  'Leda',
+  'Kore',
+  'Zephyr',
+  'Autonoe',
+  'Callirrhoe',
+  'Despina',
+  'Erinome',
+  'Laomedeia',
+  'Pulcherrima',
+  'Sulafat',
+  'Vindemiatrix',
+] as const;
+
+const TTS_VOICE_CATALOG = [
+  { id: 'Achernar', label: 'Achernar (Default)', desc: 'Soft, gentle, warm & affectionate female' },
+  { id: 'Aoede', label: 'Aoede', desc: 'Sweet, melodic & expressive female' },
+  { id: 'Leda', label: 'Leda', desc: 'Calm, youthful & tender female' },
+  { id: 'Kore', label: 'Kore', desc: 'Clear, friendly & balanced female' },
+  { id: 'Zephyr', label: 'Zephyr', desc: 'Breezy, bright & cheerful female' },
+  { id: 'Sulafat', label: 'Sulafat', desc: 'Warm, soothing & comforting female' },
+  { id: 'Vindemiatrix', label: 'Vindemiatrix', desc: 'Gentle, poised & serene female' },
+];
+
+const TTS_PERSONALITIES = [
+  'Soft and Gentle',
+  'Sweet and Caring',
+  'Calm Bestie',
+  'Warm Companion',
+];
+
+const TTS_TONES = [
+  'Sweet, warm, calm and friendly',
+  'Tender, affectionate and soothing',
+  'Gentle, smiling and lighthearted',
+  'Peaceful, soft-spoken and reassuring',
+];
+
+let cachedAiClient: GoogleGenAI | null = null;
+let cachedAiKey = '';
+let cachedTtsClient: GoogleGenAI | null = null;
+let cachedTtsKey = '';
+
+function getBackendGeminiKey(): string | null {
+  const key = process.env.GEMINI_API_KEY?.trim();
   if (!key || key === 'MY_GEMINI_API_KEY') return null;
-  return new GoogleGenAI({
-    apiKey: key,
-    httpOptions: {
-      headers: {
-        'User-Agent': 'aistudio-build',
-      },
-    },
-  });
+  return key;
 }
 
-const DEFAULT_GEMINI_MODEL = 'gemini-3.5-flash-lite';
+function getAiClient(): GoogleGenAI | null {
+  const key = getBackendGeminiKey();
+  if (!key) return null;
+  if (!cachedAiClient || cachedAiKey !== key) {
+    cachedAiClient = new GoogleGenAI({
+      apiKey: key,
+      httpOptions: {
+        headers: {
+          'User-Agent': 'aistudio-build',
+        },
+      },
+    });
+    cachedAiKey = key;
+  }
+  return cachedAiClient;
+}
+
+function getTtsAiClient(): GoogleGenAI | null {
+  const key = getBackendGeminiKey();
+  if (!key) return null;
+  if (!cachedTtsClient || cachedTtsKey !== key) {
+    cachedTtsClient = new GoogleGenAI({
+      apiKey: key,
+      apiVersion: 'v1beta',
+      httpOptions: {
+        headers: {
+          'User-Agent': 'aistudio-build',
+        },
+      },
+    });
+    cachedTtsKey = key;
+  }
+  return cachedTtsClient;
+}
 
 function resolveValidModel(requested?: string): string {
   const clean = typeof requested === 'string' ? requested.trim() : '';
@@ -49,6 +124,99 @@ function getModelFallbackChain(requested?: string): string[] {
     'gemini-4-hydrogen',
   ];
   return Array.from(new Set(candidates));
+}
+
+function resolveValidVoice(requested?: unknown): string {
+  const clean = typeof requested === 'string' ? requested.trim() : '';
+  return (ALLOWED_TTS_VOICES as readonly string[]).includes(clean) ? clean : DEFAULT_TTS_VOICE;
+}
+
+function sanitizeTtsText(raw: string): string {
+  return raw
+    .replace(/[*_`~#]/g, '')
+    .replace(/https?:\/\/\S+/g, '')
+    .replace(/[\u{1F300}-\u{1FAFF}\u2600-\u27BF]/gu, '')
+    .replace(/[—–]+/g, ', ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function ensureWavBase64(base64Data: string, mimeType?: string): { audioBase64: string; mimeType: string } {
+  const rawBuffer = Buffer.from(base64Data, 'base64');
+  const isRiffWav =
+    rawBuffer.length >= 12 &&
+    rawBuffer.subarray(0, 4).toString('ascii') === 'RIFF' &&
+    rawBuffer.subarray(8, 12).toString('ascii') === 'WAVE';
+  if (isRiffWav) {
+    return { audioBase64: base64Data, mimeType: 'audio/wav' };
+  }
+
+  // Raw 24kHz mono 16-bit PCM fallback wrapping if upstream emits headerless L16
+  let sampleRate = 24000;
+  const rateMatch = /rate=(\d+)/i.exec(mimeType || '');
+  if (rateMatch) {
+    const parsed = Number(rateMatch[1]);
+    if (parsed >= 8000 && parsed <= 96000) sampleRate = parsed;
+  }
+  const numChannels = 1;
+  const bitsPerSample = 16;
+  const byteRate = (sampleRate * numChannels * bitsPerSample) / 8;
+  const blockAlign = (numChannels * bitsPerSample) / 8;
+  const dataSize = rawBuffer.length;
+  const header = Buffer.alloc(44);
+  header.write('RIFF', 0);
+  header.writeUInt32LE(36 + dataSize, 4);
+  header.write('WAVE', 8);
+  header.write('fmt ', 12);
+  header.writeUInt32LE(16, 16);
+  header.writeUInt16LE(1, 20);
+  header.writeUInt16LE(numChannels, 22);
+  header.writeUInt32LE(sampleRate, 24);
+  header.writeUInt32LE(byteRate, 28);
+  header.writeUInt16LE(blockAlign, 32);
+  header.writeUInt16LE(bitsPerSample, 34);
+  header.write('data', 36);
+  header.writeUInt32LE(dataSize, 40);
+
+  return {
+    audioBase64: Buffer.concat([header, rawBuffer]).toString('base64'),
+    mimeType: 'audio/wav',
+  };
+}
+
+function buildZoyaSpeechStyle(params: {
+  language: string;
+  personality: string;
+  tone: string;
+  speed: number;
+  naturalPauses: boolean;
+}): string {
+  const paceDesc =
+    params.speed <= 0.94
+      ? 'slightly slow, gentle, unhurried conversational pace'
+      : params.speed <= 1.05
+      ? 'warm, balanced natural pace'
+      : 'slightly brisk yet soft conversational pace';
+
+  const langDesc =
+    params.language === 'Urdu'
+      ? 'Speak natural conversational Urdu mixed warmly with Hindi and everyday English words.'
+      : params.language === 'English'
+      ? 'Speak natural, warm, gentle English with expressive softness and genuine friendliness.'
+      : 'Speak natural Hindi and Hinglish like a sweet young Indian woman, blending smooth Hindi phrasing and everyday English words effortlessly.';
+
+  const pauseDesc = params.naturalPauses
+    ? 'Use soft, natural conversational pauses at punctuation and gentle emotional expression—warm smile in the voice, soft breathing, never hurried or robotic.'
+    : 'Keep speech smooth, warm, gently expressive, and conversational.';
+
+  return [
+    'Natural female voice for Zoya AI assistant.',
+    `Voice personality: ${params.personality}.`,
+    `Tone: ${params.tone}.`,
+    `Speaking speed: ${paceDesc}.`,
+    langDesc,
+    pauseDesc,
+  ].join(' ');
 }
 
 async function generateWithFallback(
@@ -74,11 +242,153 @@ async function startServer() {
   app.use(express.json({ limit: '12mb' }));
 
   app.get('/api/health', (_req, res) => {
-    const key = process.env.GEMINI_API_KEY?.trim();
+    const configured = Boolean(getBackendGeminiKey());
     res.json({
       ok: true,
-      aiConfigured: Boolean(key && key !== 'MY_GEMINI_API_KEY'),
+      aiConfigured: configured,
+      ttsModel: PRIMARY_TTS_MODEL,
+      defaultVoice: DEFAULT_TTS_VOICE,
+      defaultPersonality: DEFAULT_TTS_PERSONALITY,
+      defaultTone: DEFAULT_TTS_TONE,
+      defaultSpeed: DEFAULT_TTS_SPEED,
     });
+  });
+
+  app.get('/api/zoya/status', (_req, res) => {
+    const configured = Boolean(getBackendGeminiKey());
+    res.json({
+      ok: configured,
+      aiConfigured: configured,
+      ttsModel: PRIMARY_TTS_MODEL,
+      defaultVoice: DEFAULT_TTS_VOICE,
+      message: configured
+        ? 'Connected securely via Zoya Backend (Gemini 3.8 Flash TTS • Achernar ready).'
+        : 'Backend GEMINI_API_KEY is not configured in server secrets.',
+    });
+  });
+
+  app.get('/api/zoya/tts/config', (_req, res) => {
+    res.json({
+      ok: true,
+      aiConfigured: Boolean(getBackendGeminiKey()),
+      primaryModel: PRIMARY_TTS_MODEL,
+      fallbackModel: FALLBACK_TTS_MODEL,
+      defaultVoice: DEFAULT_TTS_VOICE,
+      defaultPersonality: DEFAULT_TTS_PERSONALITY,
+      defaultTone: DEFAULT_TTS_TONE,
+      defaultSpeed: DEFAULT_TTS_SPEED,
+      defaultLanguage: 'Hindi',
+      voices: TTS_VOICE_CATALOG,
+      personalities: TTS_PERSONALITIES,
+      tones: TTS_TONES,
+    });
+  });
+
+  app.post('/api/zoya/tts', async (req, res) => {
+    const ttsAi = getTtsAiClient();
+    if (!ttsAi) {
+      return res.status(503).json({
+        ok: false,
+        error: 'Gemini TTS backend is not configured. Check server GEMINI_API_KEY secret.',
+      });
+    }
+
+    try {
+      const rawText = typeof req.body?.text === 'string' ? req.body.text : '';
+      const cleanText = sanitizeTtsText(rawText).slice(0, 1200);
+      if (!cleanText) {
+        return res.status(400).json({ ok: false, error: 'Speech text is required.' });
+      }
+
+      const voiceName = resolveValidVoice(req.body?.voiceName);
+      const rawLang = typeof req.body?.language === 'string' ? req.body.language.trim() : 'Hindi';
+      const language =
+        rawLang === 'English' || rawLang === 'Urdu' || rawLang === 'Hindi' ? rawLang : 'Hindi';
+
+      const rawPersonality =
+        typeof req.body?.personality === 'string' ? req.body.personality.trim() : '';
+      const personality = TTS_PERSONALITIES.includes(rawPersonality)
+        ? rawPersonality
+        : DEFAULT_TTS_PERSONALITY;
+
+      const rawTone = typeof req.body?.tone === 'string' ? req.body.tone.trim() : '';
+      const tone = TTS_TONES.includes(rawTone) ? rawTone : DEFAULT_TTS_TONE;
+
+      const rawSpeed = Number(req.body?.speed);
+      const speed = Number.isFinite(rawSpeed)
+        ? Math.max(0.7, Math.min(1.4, rawSpeed))
+        : DEFAULT_TTS_SPEED;
+      const naturalPauses = req.body?.naturalPauses !== false;
+
+      const stylePrompt = buildZoyaSpeechStyle({
+        language,
+        personality,
+        tone,
+        speed,
+        naturalPauses,
+      });
+
+      const ttsModels = [PRIMARY_TTS_MODEL, FALLBACK_TTS_MODEL];
+      let lastError: unknown = null;
+
+      for (const model of ttsModels) {
+        try {
+          const response = await ttsAi.models.generateContent({
+            model,
+            contents: [
+              {
+                role: 'user',
+                parts: [
+                  {
+                    text: cleanText,
+                    speechMetadata: { style: stylePrompt },
+                  } as unknown as { text: string },
+                ],
+              },
+            ],
+            config: {
+              responseModalities: ['AUDIO'],
+              speechConfig: {
+                voiceConfig: {
+                  prebuiltVoiceConfig: {
+                    voiceName,
+                  },
+                },
+              },
+            },
+          });
+
+          const parts = response.candidates?.[0]?.content?.parts ?? [];
+          const audioPart = parts.find((p) => p.inlineData?.data);
+          const inlineData = audioPart?.inlineData;
+          if (!inlineData?.data) {
+            lastError = new Error(`Empty audio returned by ${model}`);
+            continue;
+          }
+
+          const wav = ensureWavBase64(inlineData.data, inlineData.mimeType);
+          return res.json({
+            ok: true,
+            audioBase64: wav.audioBase64,
+            mimeType: wav.mimeType,
+            voiceName,
+            personality,
+            tone,
+            speed,
+            model,
+          });
+        } catch (err: unknown) {
+          lastError = err;
+        }
+      }
+
+      const message =
+        lastError instanceof Error ? lastError.message : 'Gemini 3.8 Flash TTS synthesis failed.';
+      return res.status(502).json({ ok: false, error: message });
+    } catch (err: unknown) {
+      const message = err instanceof Error ? err.message : 'TTS request failed.';
+      return res.status(502).json({ ok: false, error: message });
+    }
   });
 
   app.get('/api/zoya/weather', async (req, res) => {
@@ -175,43 +485,11 @@ async function startServer() {
     }
   });
 
-  app.post('/api/zoya/verify-key', async (req, res) => {
-    const rawKey = typeof req.body?.apiKey === 'string' ? req.body.apiKey.trim() : '';
-    if (!rawKey || rawKey === 'MY_GEMINI_API_KEY') {
-      return res.status(400).json({ ok: false, error: 'No key to check.' });
-    }
-
-    try {
-      const response = await fetch(
-        `https://generativelanguage.googleapis.com/v1beta/models?key=${encodeURIComponent(rawKey)}`,
-        {
-          method: 'GET',
-          headers: { 'User-Agent': 'aistudio-build' },
-        }
-      );
-      if (response.ok) {
-        return res.json({ ok: true, message: 'Working • Connected to Gemini.' });
-      }
-      const errData = (await response.json().catch(() => null)) as
-        | { error?: { message?: string } }
-        | null;
-      const errMsg = errData?.error?.message || `Key rejected (HTTP ${response.status}).`;
-      return res.status(400).json({ ok: false, error: errMsg });
-    } catch (err: unknown) {
-      const msg = err instanceof Error ? err.message : 'Network error while checking key.';
-      return res.status(502).json({ ok: false, error: msg });
-    }
-  });
-
   app.post('/api/zoya/chat', async (req, res) => {
-    const customKey =
-      typeof req.headers['x-gemini-api-key'] === 'string'
-        ? req.headers['x-gemini-api-key']
-        : undefined;
-    const ai = getAiClient(customKey);
+    const ai = getAiClient();
     if (!ai) {
       return res.status(503).json({
-        error: 'Gemini API key is not configured. Check Settings > Secrets.',
+        error: 'Gemini API key is not configured on backend. Check Settings > Secrets.',
       });
     }
 
@@ -420,14 +698,10 @@ If the user says "yaad rakhna" or shares a personal preference/fact to remember,
   });
 
   app.post('/api/zoya/vision', async (req, res) => {
-    const customKey =
-      typeof req.headers['x-gemini-api-key'] === 'string'
-        ? req.headers['x-gemini-api-key']
-        : undefined;
-    const ai = getAiClient(customKey);
+    const ai = getAiClient();
     if (!ai) {
       return res.status(503).json({
-        error: 'Gemini API key is not configured. Check Settings > Secrets.',
+        error: 'Gemini API key is not configured on backend. Check Settings > Secrets.',
       });
     }
 
@@ -482,14 +756,10 @@ If the user says "yaad rakhna" or shares a personal preference/fact to remember,
   });
 
   app.post('/api/zoya/briefing', async (req, res) => {
-    const customKey =
-      typeof req.headers['x-gemini-api-key'] === 'string'
-        ? req.headers['x-gemini-api-key']
-        : undefined;
-    const ai = getAiClient(customKey);
+    const ai = getAiClient();
     if (!ai) {
       return res.status(503).json({
-        error: 'Gemini API key is not configured. Check Settings > Secrets.',
+        error: 'Gemini API key is not configured on backend. Check Settings > Secrets.',
       });
     }
 
@@ -511,7 +781,7 @@ If the user says "yaad rakhna" or shares a personal preference/fact to remember,
 
       const { response } = await generateWithFallback(ai, requestedModel, (modelName) => ({
         model: modelName,
-        contents: `You are ${safeAssistantName} AI. Give a warm Good Morning briefing to ${userName} in ${moodName} mood (${moodBehavior}) in ${language}. Mention today's weather (24°C, clear sky), remind them of their schedule (${remindersText}), and add a motivational wish in 2-3 short sentences.`,
+        contents: `You are ${safeAssistantName} AI. Give a warm Good Morning briefing to ${userName} in ${moodName} mood (${moodBehavior}) in ${language}. Mention today's weather (24°C, clear sky), remind them of their tasks: ${remindersText}, and add a motivational wish in 2-3 short sentences.`,
       }));
 
       res.json({ reply: response.text ?? '' });

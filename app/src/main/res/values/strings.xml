@@ -1,5 +1,6 @@
 <resources>
     <string name="app_name">Zoya AI</string>
-    <string name="accessibility_service_description">Zoya AI hands-free assistant for opening apps, sending messages, voice navigation, and screen lock.</string>
+    <string name="accessibility_service_label">Zoya Touch Control</string>
+    <string name="accessibility_service_description">Zoya Touch Control — Isse Zoya aapke bolne par screen pe tap / type kar payegi, scroll aur navigation kar payegi.</string>
     <string name="notification_listener_description">Zoya AI Notification Assistant to read incoming messages and trigger auto-replies.</string>
 </resources>

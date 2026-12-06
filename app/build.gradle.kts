@@ -18,6 +18,11 @@ android {
     targetSdk = 36
     versionCode = 5
     versionName = "4.7.0"
+    buildConfigField(
+      "String",
+      "ZOYA_BACKEND_URL",
+      "\"https://ais-pre-z5553b265qo66qmmaapfk3-129933998084.asia-northeast1.run.app\""
+    )
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
   }
@@ -76,6 +81,7 @@ secrets {
   propertiesFileName = ".env"
   defaultPropertiesFileName = ".env.example"
   ignoreList.add("FIREBASE_APPCHECK_DEBUG_TOKEN")
+  ignoreList.add("GEMINI_API_KEY")
 }
 
 googleServices { missingGoogleServicesStrategy = MissingGoogleServicesStrategy.WARN }

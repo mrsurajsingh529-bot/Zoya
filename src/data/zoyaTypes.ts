@@ -25,6 +25,7 @@ export type AppScreen =
   | 'PHONE_COOLER'
   | 'AUTO_CARE'
   | 'SCREEN_SCANNER'
+  | 'TOUCH_CONTROL'
   | 'CREATOR_LINKS';
 
 export type TalkLanguage = 'Urdu' | 'Hindi' | 'English';
@@ -132,9 +133,12 @@ export interface ZoyaPersistentSettings {
   wakeWordEnabled: boolean;
   fastMode: boolean;
   selectedModel: string;
-  geminiApiKey: string;
   cuteVoiceEnabled: boolean;
   naturalPauseEnabled: boolean;
+  geminiTtsEnabled: boolean;
+  geminiVoiceName: string;
+  voicePersonality: string;
+  voiceTone: string;
   speechRate: number;
   speechPitch: number;
   orb3DEnabled: boolean;
@@ -156,6 +160,7 @@ export interface ZoyaPersistentSettings {
   autoCareScreenAutoOffEnabled: boolean;
   autoCareThresholdMinutes: number;
   screenPermissionEnabled: boolean;
+  touchControlEnabled?: boolean;
   voiceLockEnabled: boolean;
   voiceLockPin: string;
   voiceLockSecretWord: string;

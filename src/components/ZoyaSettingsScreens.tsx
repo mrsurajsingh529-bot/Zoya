@@ -30,6 +30,7 @@ import {
   MessageSquare,
   Mic,
   Moon,
+  MousePointerClick,
   Music,
   Paintbrush,
   Palette,
@@ -63,9 +64,12 @@ import {
 import {
   EDGE_COLOR_PRESETS,
   ZOYA_AVATARS,
+  ZOYA_GEMINI_VOICES,
   ZOYA_MOODS,
   ZOYA_PERMISSIONS,
   ZOYA_THEMES,
+  ZOYA_VOICE_PERSONALITIES,
+  ZOYA_VOICE_TONES,
   getAvatarById,
   getMoodById,
 } from '../data/zoyaCatalogs';
@@ -186,6 +190,12 @@ export const SettingsScreen: React.FC<{
       icon: <ScanEye className="w-5 h-5" />,
       target: 'SCREEN_SCANNER',
     },
+    {
+      title: 'Zoya Touch Control',
+      subtitle: state.touchControlEnabled ? 'ON · Voice se Tap, Pointer & Type' : 'OFF · Tap to allow Accessibility Touch Control',
+      icon: <MousePointerClick className="w-5 h-5" />,
+      target: 'TOUCH_CONTROL',
+    },
     { title: 'Voice se Unlock / Lock', subtitle: 'PIN/pattern, secret word', icon: <Lock className="w-5 h-5" />, target: 'VOICE_LOCK' },
     { title: 'Call Assistant (v5.0)', subtitle: 'Real call naam + utha lo / kaat do', icon: <Phone className="w-5 h-5" />, target: 'CALL_ASSISTANT' },
     { title: 'Reminders (v4.7)', subtitle: `"8 baje yaad dilana" · ${state.reminders.length} items`, icon: <AlarmClock className="w-5 h-5" />, target: 'REMINDERS' },
@@ -222,7 +232,7 @@ export const SettingsScreen: React.FC<{
     { title: 'Permissions', subtitle: `${allowedCount}/${ZOYA_PERMISSIONS.length} allowed`, icon: <ShieldCheck className="w-5 h-5" />, target: 'PERMISSIONS' },
     {
       title: 'Gemini AI & models',
-      subtitle: `${state.selectedModel} · ${state.geminiApiKey ? 'Key saved' : 'Add API key'}`,
+      subtitle: `${state.selectedModel} · Secure Backend + Gemini 3.8 Flash TTS`,
       icon: <Cpu className="w-5 h-5" />,
       target: 'GEMINI_MODELS',
     },
@@ -255,17 +265,19 @@ export const SettingsScreen: React.FC<{
             icon={<Volume2 className="w-5 h-5" />}
             title="Voice: Ladki ki Awaaz ON"
             subtitle={
-              state.cuteVoiceEnabled
-                ? 'Default Voice Active · Speed 1.0 · Pitch 1.0'
-                : 'Custom Voice Speed Active'
+              state.geminiTtsEnabled
+                ? `Gemini 3.8 Flash TTS · ${state.geminiVoiceName} (${state.speechRate.toFixed(2)}x)`
+                : `Fallback Voice Active (${state.speechRate.toFixed(2)}x)`
             }
             checked={state.cuteVoiceEnabled}
             theme={theme}
             onChange={(next) =>
               onUpdate({
                 cuteVoiceEnabled: next,
-                speechRate: next ? 1.0 : state.speechRate,
+                geminiTtsEnabled: next ? true : state.geminiTtsEnabled,
+                speechRate: next ? 0.9 : state.speechRate,
                 speechPitch: next ? 1.0 : state.speechPitch,
+                naturalPauseEnabled: next ? true : state.naturalPauseEnabled,
               })
             }
           />
@@ -553,6 +565,7 @@ export const PermissionsScreen: React.FC<{
       case 'write_settings': return <Sun className="w-5 h-5" />;
       case 'media_storage': return <Music className="w-5 h-5" />;
       case 'screen_scanner': return <ScanEye className="w-5 h-5" />;
+      case 'touch_control': return <MousePointerClick className="w-5 h-5" />;
       default: return <ShieldCheck className="w-5 h-5" />;
     }
   };
@@ -2423,26 +2436,50 @@ export const BatteryAnnouncerScreen: React.FC<{
 export const VoiceSpeedOverlayScreen: React.FC<{
   state: ZoyaPersistentSettings;
   theme: ZoyaTheme;
+  voiceTestStatus?: string;
   onBack: () => void;
   onUpdate: (patch: Partial<ZoyaPersistentSettings>) => void;
   onTestVoice: () => void;
   onTestHindiCute: () => void;
   onTestEnglishCute: () => void;
-}> = ({ state, theme, onBack, onUpdate, onTestVoice, onTestHindiCute, onTestEnglishCute }) => {
+}> = ({
+  state,
+  theme,
+  voiceTestStatus = '',
+  onBack,
+  onUpdate,
+  onTestVoice,
+  onTestHindiCute,
+  onTestEnglishCute,
+}) => {
   const cuteEnabled = state.cuteVoiceEnabled ?? true;
   const naturalPause = state.naturalPauseEnabled ?? true;
+  const geminiTtsEnabled = state.geminiTtsEnabled ?? true;
   const activePreset = getCuteVoicePreset(state.selectedLanguage);
   const displayRate = cuteEnabled ? activePreset.rate : state.speechRate;
   const displayPitch = cuteEnabled ? activePreset.pitch : state.speechPitch;
 
   return (
     <div className="flex flex-col h-full w-full max-w-2xl mx-auto">
-      <ZoyaSubScreenTopBar title="Awaaz, Speed & Overlay" subtitle="Default device voice • instant reply" onBack={onBack} />
+      <ZoyaSubScreenTopBar
+        title="Awaaz, Speed & Overlay"
+        subtitle={`Gemini 3.8 Flash TTS · ${state.geminiVoiceName} · ${state.voicePersonality}`}
+        onBack={onBack}
+      />
       <div className="flex-1 overflow-y-auto p-4 space-y-3">
         <ToggleRow
+          icon={<Sparkles className="w-5 h-5" />}
+          title="Gemini 3.8 Flash TTS (Natural Female)"
+          subtitle={`Voice: ${state.geminiVoiceName} · ${state.voiceTone}`}
+          checked={geminiTtsEnabled}
+          theme={theme}
+          onChange={(enabled) => onUpdate({ geminiTtsEnabled: enabled })}
+        />
+
+        <ToggleRow
           icon={<Heart className="w-5 h-5" />}
-          title="Default Voice (Normal)"
-          subtitle="Device Default Voice · Speed 1.0, Pitch 1.0 (sab voice allow)"
+          title="Soft & Gentle Preset (Slightly Slow)"
+          subtitle="Speed 0.90x · Sweet, warm, calm & friendly"
           checked={cuteEnabled}
           theme={theme}
           onChange={(enabled) => {
@@ -2450,6 +2487,8 @@ export const VoiceSpeedOverlayScreen: React.FC<{
               const preset = getCuteVoicePreset(state.selectedLanguage);
               onUpdate({
                 cuteVoiceEnabled: true,
+                geminiTtsEnabled: true,
+                naturalPauseEnabled: true,
                 speechRate: preset.rate,
                 speechPitch: preset.pitch,
               });
@@ -2461,35 +2500,109 @@ export const VoiceSpeedOverlayScreen: React.FC<{
 
         <ToggleRow
           icon={<AudioLines className="w-5 h-5" />}
-          title="Natural Sentence Pauses"
-          subtitle="Turant bina rukawat bolegi"
+          title="Natural Pauses & Gentle Expression"
+          subtitle="Warm conversational breathing & soft emotional phrasing"
           checked={naturalPause}
           theme={theme}
           onChange={(v) => onUpdate({ naturalPauseEnabled: v })}
         />
 
+        <div
+          className="rounded-2xl p-4 border space-y-3"
+          style={{ backgroundColor: theme.surface, borderColor: theme.surfaceBorder }}
+        >
+          <div className="text-sm font-bold text-white">
+            Voice Selection ({state.geminiVoiceName})
+          </div>
+          <div className="space-y-1.5">
+            {ZOYA_GEMINI_VOICES.map((voiceOpt) => {
+              const selected = state.geminiVoiceName === voiceOpt.id;
+              return (
+                <button
+                  key={voiceOpt.id}
+                  type="button"
+                  onClick={() => onUpdate({ geminiVoiceName: voiceOpt.id, geminiTtsEnabled: true })}
+                  className="w-full flex items-center justify-between gap-2 px-3 py-2.5 rounded-xl border text-left transition cursor-pointer"
+                  style={{
+                    backgroundColor: selected ? `${theme.accent}26` : 'rgba(255,255,255,0.04)',
+                    borderColor: selected ? theme.accent : theme.surfaceBorder,
+                  }}
+                >
+                  <div>
+                    <div className="text-xs font-bold text-white">{voiceOpt.label}</div>
+                    <div className="text-[11px] text-white/60">{voiceOpt.desc}</div>
+                  </div>
+                  {selected && <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />}
+                </button>
+              );
+            })}
+          </div>
+
+          <div className="text-xs font-bold text-white pt-1">Voice Personality</div>
+          <div className="grid grid-cols-2 gap-2">
+            {ZOYA_VOICE_PERSONALITIES.map((p) => {
+              const selected = state.voicePersonality === p;
+              return (
+                <button
+                  key={p}
+                  type="button"
+                  onClick={() => onUpdate({ voicePersonality: p })}
+                  className="py-2 px-2.5 rounded-xl text-xs font-semibold text-white border transition cursor-pointer"
+                  style={{
+                    backgroundColor: selected ? `${theme.accent}33` : 'rgba(255,255,255,0.05)',
+                    borderColor: selected ? theme.accent : theme.surfaceBorder,
+                  }}
+                >
+                  {p}
+                </button>
+              );
+            })}
+          </div>
+
+          <div className="text-xs font-bold text-white pt-1">Speaking Tone</div>
+          <div className="space-y-1.5">
+            {ZOYA_VOICE_TONES.map((t) => {
+              const selected = state.voiceTone === t;
+              return (
+                <button
+                  key={t}
+                  type="button"
+                  onClick={() => onUpdate({ voiceTone: t })}
+                  className="w-full py-2 px-3 rounded-xl text-xs text-left font-medium text-white border transition cursor-pointer"
+                  style={{
+                    backgroundColor: selected ? `${theme.accent}28` : 'rgba(255,255,255,0.04)',
+                    borderColor: selected ? theme.accent : theme.surfaceBorder,
+                  }}
+                >
+                  {t}
+                </button>
+              );
+            })}
+          </div>
+        </div>
+
         <div className="rounded-2xl p-4 border space-y-3" style={{ backgroundColor: theme.surface, borderColor: theme.surfaceBorder }}>
           <div className="flex justify-between text-sm text-white">
-            <span>Voice Speed</span>
+            <span>Speaking Speed {displayRate <= 0.94 ? '(Slightly Slow)' : ''}</span>
             <span className="font-mono tabular-nums" style={{ color: theme.accent }}>{displayRate.toFixed(2)}x</span>
           </div>
           <input
             type="range"
             min={0.7}
-            max={1.5}
+            max={1.4}
             step={0.01}
             value={displayRate}
             onChange={(e) => onUpdate({ cuteVoiceEnabled: false, speechRate: Number(e.target.value) })}
             className="w-full accent-[#FF6A1A] cursor-pointer"
           />
           <div className="flex justify-between text-sm text-white">
-            <span>Voice Pitch</span>
+            <span>Fallback Pitch</span>
             <span className="font-mono tabular-nums" style={{ color: theme.accent }}>{displayPitch.toFixed(2)}</span>
           </div>
           <input
             type="range"
             min={0.8}
-            max={1.5}
+            max={1.4}
             step={0.02}
             value={displayPitch}
             onChange={(e) => onUpdate({ cuteVoiceEnabled: false, speechPitch: Number(e.target.value) })}
@@ -2501,7 +2614,7 @@ export const VoiceSpeedOverlayScreen: React.FC<{
             className="w-full py-3 rounded-xl text-sm font-bold text-white cursor-pointer"
             style={{ backgroundColor: theme.accent }}
           >
-            Test Zoya Awaaz
+            Test Zoya Awaaz ({state.geminiVoiceName})
           </button>
           <div className="grid grid-cols-2 gap-2.5 pt-1">
             <button
@@ -2509,16 +2622,19 @@ export const VoiceSpeedOverlayScreen: React.FC<{
               onClick={onTestHindiCute}
               className="py-2.5 px-3 rounded-xl text-xs font-semibold text-white border border-white/15 bg-white/5 hover:bg-white/10 transition cursor-pointer"
             >
-              Test Hindi Natural
+              Test Hindi / Hinglish
             </button>
             <button
               type="button"
               onClick={onTestEnglishCute}
               className="py-2.5 px-3 rounded-xl text-xs font-semibold text-white border border-white/15 bg-white/5 hover:bg-white/10 transition cursor-pointer"
             >
-              Test English Natural
+              Test Warm English
             </button>
           </div>
+          {voiceTestStatus && (
+            <div className="text-xs font-medium text-sky-300 pt-0.5">{voiceTestStatus}</div>
+          )}
         </div>
 
         <ToggleRow
@@ -2561,64 +2677,40 @@ export const GeminiModelsScreen: React.FC<{
     { id: 'gemini-4-neon', desc: 'Gemini 4 Neon · Deep Reasoning' },
   ];
 
-  const [apiKeyInput, setApiKeyInput] = useState(state.geminiApiKey);
-  const [showKey, setShowKey] = useState(false);
   const [modelExpanded, setModelExpanded] = useState(false);
-  const [keyStatus, setKeyStatus] = useState<'UNSET' | 'CHECKING' | 'WORKING' | 'INVALID'>(
-    state.geminiApiKey ? 'WORKING' : 'UNSET'
-  );
-  const [statusMessage, setStatusMessage] = useState<string>(
-    state.geminiApiKey ? 'Working • Saved on this device.' : 'No key to check.'
-  );
+  const [backendStatus, setBackendStatus] = useState<'CHECKING' | 'WORKING' | 'INVALID'>('CHECKING');
+  const [statusMessage, setStatusMessage] = useState<string>('Checking secure backend...');
 
-  useEffect(() => {
-    if (!apiKeyInput && state.geminiApiKey) {
-      setApiKeyInput(state.geminiApiKey);
-      setKeyStatus('WORKING');
-      setStatusMessage('Working • Saved on this device.');
-    }
-  }, [state.geminiApiKey]);
-
-  const handleSaveKey = async () => {
-    const trimmed = apiKeyInput.trim();
-    setApiKeyInput(trimmed);
-    onUpdate({ geminiApiKey: trimmed });
-
-    if (!trimmed) {
-      setKeyStatus('UNSET');
-      setStatusMessage('No key to check.');
-      return;
-    }
-
-    setKeyStatus('CHECKING');
-    setStatusMessage('Checking Gemini API key...');
-
+  const checkBackend = async () => {
+    setBackendStatus('CHECKING');
+    setStatusMessage('Checking Zoya backend & Gemini 3.8 Flash TTS...');
     try {
-      const res = await fetch('/api/zoya/verify-key', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ apiKey: trimmed }),
-      });
-      const data = await res.json();
-      if (res.ok && data.ok) {
-        setKeyStatus('WORKING');
-        setStatusMessage(data.message || 'Working • Connected to Gemini.');
+      const res = await fetch('/api/zoya/status');
+      const data = (await res.json().catch(() => ({}))) as {
+        ok?: boolean;
+        aiConfigured?: boolean;
+        message?: string;
+      };
+      if (res.ok && data.aiConfigured) {
+        setBackendStatus('WORKING');
+        setStatusMessage(
+          data.message || 'Connected securely via Zoya Backend (Gemini 3.8 Flash TTS • Achernar ready).'
+        );
       } else {
-        setKeyStatus('INVALID');
-        setStatusMessage(data.error || 'Key verification failed.');
+        setBackendStatus('INVALID');
+        setStatusMessage(
+          data.message || 'Backend reachable, server GEMINI_API_KEY not configured yet.'
+        );
       }
     } catch {
-      setKeyStatus('INVALID');
-      setStatusMessage('Unable to verify key right now.');
+      setBackendStatus('INVALID');
+      setStatusMessage('Unable to reach Zoya backend server right now.');
     }
   };
 
-  const handleClearKey = () => {
-    setApiKeyInput('');
-    onUpdate({ geminiApiKey: '' });
-    setKeyStatus('UNSET');
-    setStatusMessage('No key to check.');
-  };
+  useEffect(() => {
+    void checkBackend();
+  }, []);
 
   const activeModelDesc = models.find((m) => m.id === state.selectedModel)?.desc ?? state.selectedModel;
 
@@ -2626,122 +2718,72 @@ export const GeminiModelsScreen: React.FC<{
     <div className="flex flex-col h-full w-full max-w-2xl mx-auto">
       <ZoyaSubScreenTopBar
         title="Gemini AI & models"
-        subtitle={`v4.7 · by ${state.userName || 'Suraj Boss'}`}
+        subtitle={`v4.7 · Secure Backend + Gemini 3.8 Flash TTS`}
         onBack={onBack}
       />
       <div className="flex-1 overflow-y-auto p-4 space-y-3.5">
         <p className="text-xs text-white/65 px-0.5 leading-relaxed">
-          Zoya talks and chats through your own Gemini key. Stored only on this device.
+          API credentials remain strictly on the backend server — never stored or exposed in browser or APK bundles.
         </p>
 
-        {/* LIA-style Gemini API Key Card */}
         <div
           className="rounded-2xl p-4 border space-y-3"
           style={{ backgroundColor: theme.surface, borderColor: theme.surfaceBorder }}
         >
           <div className="flex items-start justify-between gap-2">
             <div className="min-w-0">
-              <div className="text-base font-bold text-white">Gemini API key</div>
+              <div className="text-base font-bold text-white">Secure Zoya Backend</div>
               <div className="text-xs text-white/60 mt-0.5">
-                Powers live voice & AI replies · aistudio.google.com se free key
+                Voice Engine: Gemini 3.8 Flash TTS · {state.geminiVoiceName} ({state.voicePersonality})
               </div>
             </div>
             <div className="shrink-0 flex items-center gap-1.5 text-xs font-semibold pt-0.5">
-              {keyStatus === 'WORKING' && (
+              {backendStatus === 'WORKING' && (
                 <>
                   <CheckCircle2 className="w-4 h-4 text-emerald-400" />
-                  <span className="text-emerald-400">Working</span>
+                  <span className="text-emerald-400">Connected</span>
                 </>
               )}
-              {keyStatus === 'CHECKING' && (
+              {backendStatus === 'CHECKING' && (
                 <>
                   <Loader2 className="w-4 h-4 text-sky-400 animate-spin" />
                   <span className="text-sky-400">Checking...</span>
                 </>
               )}
-              {keyStatus === 'INVALID' && (
+              {backendStatus === 'INVALID' && (
                 <>
                   <AlertTriangle className="w-4 h-4 text-amber-400" />
-                  <span className="text-amber-400">Not working</span>
-                </>
-              )}
-              {keyStatus === 'UNSET' && (
-                <>
-                  <AlertTriangle className="w-4 h-4 text-amber-400" />
-                  <span className="text-amber-400">Add a key</span>
+                  <span className="text-amber-400">Unavailable</span>
                 </>
               )}
             </div>
           </div>
 
-          <div className="relative">
-            <input
-              type={showKey ? 'text' : 'password'}
-              value={apiKeyInput}
-              onChange={(e) => setApiKeyInput(e.target.value)}
-              placeholder="Paste your Gemini API key (Key yahan paste karo)"
-              autoComplete="off"
-              spellCheck={false}
-              className="w-full rounded-2xl bg-black/35 border px-4 py-3 pr-11 text-sm text-white placeholder:text-white/40 outline-none transition-colors"
-              style={{ borderColor: theme.surfaceBorder }}
-            />
-            <button
-              type="button"
-              onClick={() => setShowKey((prev) => !prev)}
-              aria-label={showKey ? 'Hide API key' : 'Show API key'}
-              className="absolute right-3 top-1/2 -translate-y-1/2 text-white/60 hover:text-white p-1 cursor-pointer"
-            >
-              {showKey ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
-            </button>
-          </div>
-
-          <div className="flex items-center gap-2.5">
-            <button
-              type="button"
-              onClick={handleSaveKey}
-              disabled={keyStatus === 'CHECKING'}
-              className="flex-1 py-3 rounded-full text-sm font-bold text-white shadow-lg transition-opacity disabled:opacity-60 cursor-pointer"
-              style={{
-                background: `linear-gradient(90deg, ${theme.accent}, ${theme.accentSecondary})`,
-              }}
-            >
-              {keyStatus === 'CHECKING' ? 'Checking...' : 'Save Gemini key'}
-            </button>
-            {state.geminiApiKey && (
-              <button
-                type="button"
-                onClick={handleClearKey}
-                className="px-4 py-3 rounded-full text-xs font-semibold text-white/80 border border-white/20 hover:bg-white/5 cursor-pointer"
-              >
-                Clear
-              </button>
-            )}
-          </div>
+          <button
+            type="button"
+            onClick={() => void checkBackend()}
+            disabled={backendStatus === 'CHECKING'}
+            className="w-full py-3 rounded-full text-sm font-bold text-white shadow-lg transition-opacity disabled:opacity-60 cursor-pointer"
+            style={{
+              background: `linear-gradient(90deg, ${theme.accent}, ${theme.accentSecondary})`,
+            }}
+          >
+            {backendStatus === 'CHECKING' ? 'Checking...' : 'Test Backend Connection'}
+          </button>
 
           <div
             className="text-xs font-medium"
             style={{
               color:
-                keyStatus === 'WORKING'
+                backendStatus === 'WORKING'
                   ? '#4ADE80'
-                  : keyStatus === 'CHECKING'
+                  : backendStatus === 'CHECKING'
                   ? '#60A5FA'
                   : '#FBBF24',
             }}
           >
             {statusMessage}
           </div>
-
-          <a
-            href="https://aistudio.google.com/apikey"
-            target="_blank"
-            rel="noopener noreferrer"
-            className="inline-flex items-center gap-1.5 text-xs font-semibold hover:underline"
-            style={{ color: theme.accent }}
-          >
-            <span>Get a free key at Google AI Studio</span>
-            <ExternalLink className="w-3.5 h-3.5" />
-          </a>
         </div>
 
         {/* Expandable Model Selector Row */}
@@ -5030,4 +5072,390 @@ export const WebSosEmergencyModal: React.FC<{
     </div>
   );
 };
+
+export const TouchControlScreen: React.FC<{
+  theme: ZoyaTheme;
+  touchControlEnabled: boolean;
+  pointerVisible: boolean;
+  pointerPos: { x: number; y: number };
+  pendingTapLabel: string | null;
+  typedText: string;
+  scrollOffset: number;
+  lastTouchLog: string | null;
+  onBack: () => void;
+  onTogglePermission: (enabled: boolean) => void;
+  onTogglePointer: (visible: boolean) => void;
+  onMovePointer: (dir: 'up' | 'down' | 'left' | 'right') => void;
+  onPrepareTap: (target?: string) => void;
+  onConfirmTap: () => void;
+  onCancelTap: () => void;
+  onTypeText: (text: string) => void;
+  onClearText: () => void;
+  onPrepareSend: () => void;
+  onScroll: (up: boolean) => void;
+  onBackAction: () => void;
+  onHomeAction: () => void;
+}> = ({
+  theme,
+  touchControlEnabled,
+  pointerVisible,
+  pointerPos,
+  pendingTapLabel,
+  typedText,
+  scrollOffset,
+  lastTouchLog,
+  onBack,
+  onTogglePermission,
+  onTogglePointer,
+  onMovePointer,
+  onPrepareTap,
+  onConfirmTap,
+  onCancelTap,
+  onTypeText,
+  onClearText,
+  onPrepareSend,
+  onScroll,
+  onBackAction,
+  onHomeAction,
+}) => {
+  const [showPermissionModal, setShowPermissionModal] = useState(false);
+  const [draftType, setDraftType] = useState('');
+
+  return (
+    <div className="flex flex-col h-full w-full max-w-2xl mx-auto">
+      <ZoyaSubScreenTopBar title="Zoya Touch Control" onBack={onBack} />
+      <div className="flex-1 overflow-y-auto p-4 space-y-3.5">
+        {/* Accessibility Gate Card */}
+        <div
+          className="rounded-2xl p-4 border space-y-2.5"
+          style={{
+            backgroundColor: touchControlEnabled ? 'rgba(14, 58, 38, 0.72)' : theme.surface,
+            borderColor: touchControlEnabled ? 'rgba(16, 185, 129, 0.55)' : theme.accent,
+          }}
+        >
+          <div className="flex items-center gap-3">
+            <span
+              className="w-10 h-10 rounded-xl flex items-center justify-center text-white shrink-0"
+              style={{ backgroundColor: touchControlEnabled ? '#10B981' : theme.accent }}
+            >
+              <MousePointerClick className="w-5 h-5" />
+            </span>
+            <div className="flex-1 min-w-0">
+              <div className="text-sm font-bold text-white">Zoya Touch Control (Accessibility)</div>
+              <div className="text-xs text-white/70">
+                {touchControlEnabled
+                  ? 'ON ✓ · Isse Zoya aapke bolne par screen pe tap / type kar sakti hai'
+                  : 'OFF · Isse Zoya aapke bolne par screen pe tap / type kar payegi'}
+              </div>
+            </div>
+          </div>
+
+          <button
+            type="button"
+            onClick={() => {
+              if (touchControlEnabled) {
+                onTogglePermission(false);
+              } else {
+                setShowPermissionModal(true);
+              }
+            }}
+            className="w-full py-2.5 px-4 rounded-xl text-xs font-extrabold text-white cursor-pointer"
+            style={{ backgroundColor: touchControlEnabled ? '#10B981' : theme.accent }}
+          >
+            {touchControlEnabled
+              ? 'Zoya Touch Control ON Hai ✅ (Tap to Turn OFF)'
+              : 'Zoya Touch Control ON Karo (Allow Permission)'}
+          </button>
+        </div>
+
+        {/* Pending Tap Confirmation Banner */}
+        {pendingTapLabel && (
+          <div
+            className="rounded-2xl p-4 border space-y-2.5"
+            style={{ backgroundColor: `${theme.accent}24`, borderColor: theme.accent }}
+          >
+            <div className="text-sm font-extrabold text-amber-300">
+              Yahan tap kar du Boss? ({pendingTapLabel})
+            </div>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={onConfirmTap}
+                className="flex-1 py-2.5 rounded-xl text-xs font-bold text-white bg-emerald-600 hover:bg-emerald-500 cursor-pointer"
+              >
+                Haan, Tap Karo
+              </button>
+              <button
+                type="button"
+                onClick={onCancelTap}
+                className="flex-1 py-2.5 rounded-xl text-xs font-bold text-white bg-red-600/80 hover:bg-red-500 cursor-pointer"
+              >
+                Nahi, Cancel
+              </button>
+            </div>
+          </div>
+        )}
+
+        {/* Screen Pointer & D-Pad */}
+        <div
+          className="rounded-2xl p-4 border space-y-3"
+          style={{ backgroundColor: theme.surface, borderColor: theme.surfaceBorder }}
+        >
+          <div className="flex items-center justify-between">
+            <span className="text-xs font-bold text-white">
+              Screen Pointer ({Math.round(pointerPos.x)}%, {Math.round(pointerPos.y)}%)
+            </span>
+            <button
+              type="button"
+              onClick={() => onTogglePointer(!pointerVisible)}
+              className="px-3 py-1.5 rounded-xl text-xs font-bold text-white cursor-pointer"
+              style={{ backgroundColor: pointerVisible ? '#475569' : theme.accent }}
+            >
+              {pointerVisible ? 'Pointer Hatao' : 'Pointer Dikhao'}
+            </button>
+          </div>
+
+          <div className="grid grid-cols-3 gap-2 max-w-xs mx-auto">
+            <div />
+            <button
+              type="button"
+              onClick={() => onMovePointer('up')}
+              className="py-2 rounded-xl text-xs font-bold text-white bg-white/10 hover:bg-white/15 cursor-pointer"
+            >
+              ↑ Upar
+            </button>
+            <div />
+            <button
+              type="button"
+              onClick={() => onMovePointer('left')}
+              className="py-2 rounded-xl text-xs font-bold text-white bg-white/10 hover:bg-white/15 cursor-pointer"
+            >
+              ← Left
+            </button>
+            <button
+              type="button"
+              onClick={() => onPrepareTap('')}
+              className="py-2 rounded-xl text-xs font-extrabold text-white cursor-pointer"
+              style={{ backgroundColor: theme.accent }}
+            >
+              Tap Kar
+            </button>
+            <button
+              type="button"
+              onClick={() => onMovePointer('right')}
+              className="py-2 rounded-xl text-xs font-bold text-white bg-white/10 hover:bg-white/15 cursor-pointer"
+            >
+              Right →
+            </button>
+            <div />
+            <button
+              type="button"
+              onClick={() => onMovePointer('down')}
+              className="py-2 rounded-xl text-xs font-bold text-white bg-white/10 hover:bg-white/15 cursor-pointer"
+            >
+              ↓ Neeche
+            </button>
+            <div />
+          </div>
+        </div>
+
+        {/* Interactive Test Area (Photo / Video / Search / Input / Send) */}
+        <div
+          className="rounded-2xl p-4 border space-y-3"
+          style={{ backgroundColor: theme.surface, borderColor: theme.surfaceBorder }}
+        >
+          <div className="flex items-center justify-between">
+            <span className="text-xs font-bold text-white">Interactive Touch & Type Sandbox</span>
+            <span className="text-[11px] text-white/60">Scroll: {scrollOffset}px</span>
+          </div>
+
+          <div className="grid grid-cols-3 gap-2">
+            {['Search', 'Photo', 'Video'].map((label) => (
+              <button
+                key={label}
+                type="button"
+                data-zoya-target={label.toLowerCase()}
+                onClick={() => onPrepareTap(label)}
+                className="py-2.5 px-2 rounded-xl text-xs font-bold text-white border border-white/15 bg-black/30 hover:bg-white/10 cursor-pointer"
+              >
+                {label}
+              </button>
+            ))}
+          </div>
+
+          <div className="flex items-center gap-2">
+            <input
+              type="text"
+              value={typedText}
+              onChange={(e) => onTypeText(e.target.value)}
+              placeholder='Voice box: "Yahan likh de - Suraj"'
+              className="flex-1 px-3 py-2 rounded-xl text-xs text-white bg-black/40 border border-white/15 outline-none"
+            />
+            <button
+              type="button"
+              data-zoya-target="send"
+              onClick={onPrepareSend}
+              className="px-3 py-2 rounded-xl text-xs font-bold text-white bg-emerald-600 hover:bg-emerald-500 cursor-pointer"
+            >
+              Send
+            </button>
+          </div>
+
+          <div className="flex items-center gap-2">
+            <input
+              type="text"
+              value={draftType}
+              onChange={(e) => setDraftType(e.target.value)}
+              placeholder="Test text (e.g. Suraj)"
+              className="flex-1 px-3 py-2 rounded-xl text-xs text-white bg-black/25 border border-white/10 outline-none"
+            />
+            <button
+              type="button"
+              onClick={() => onTypeText(draftType || 'Suraj')}
+              className="px-3 py-2 rounded-xl text-xs font-bold text-white cursor-pointer"
+              style={{ backgroundColor: theme.accent }}
+            >
+              Type Kar
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                onClearText();
+                setDraftType('');
+              }}
+              className="px-3 py-2 rounded-xl text-xs font-bold text-white bg-slate-600 hover:bg-slate-500 cursor-pointer"
+            >
+              Saaf Kar
+            </button>
+          </div>
+
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+            <button
+              type="button"
+              onClick={() => onScroll(true)}
+              className="py-2 rounded-xl text-xs font-semibold text-white bg-white/10 hover:bg-white/15 cursor-pointer"
+            >
+              Upar Scroll
+            </button>
+            <button
+              type="button"
+              onClick={() => onScroll(false)}
+              className="py-2 rounded-xl text-xs font-semibold text-white bg-white/10 hover:bg-white/15 cursor-pointer"
+            >
+              Neeche Scroll
+            </button>
+            <button
+              type="button"
+              onClick={onBackAction}
+              className="py-2 rounded-xl text-xs font-semibold text-white bg-blue-600/80 hover:bg-blue-500 cursor-pointer"
+            >
+              Wapas Ja
+            </button>
+            <button
+              type="button"
+              onClick={onHomeAction}
+              className="py-2 rounded-xl text-xs font-semibold text-white bg-purple-600/80 hover:bg-purple-500 cursor-pointer"
+            >
+              Home Pe Ja
+            </button>
+          </div>
+        </div>
+
+        {lastTouchLog && (
+          <div
+            className="rounded-2xl px-4 py-3 text-xs font-semibold border text-emerald-300"
+            style={{ backgroundColor: theme.surface, borderColor: `${theme.accent}66` }}
+          >
+            {lastTouchLog}
+          </div>
+        )}
+
+        <div
+          className="rounded-2xl p-4 border space-y-1.5"
+          style={{ backgroundColor: theme.surface, borderColor: theme.surfaceBorder }}
+        >
+          <div className="text-xs font-bold text-white">Voice Commands (Tap se pehle confirm)</div>
+          <ul className="text-[11px] text-white/75 space-y-1">
+            <li>• "Pointer dikhao" / "Thoda upar / neeche / left / right" / "Pointer hatao"</li>
+            <li>• "Yahan tap kar" / "Ispe click kar" / "Search pe tap kar" / "Us photo pe tap kar"</li>
+            <li>• "Yahan likh de - Suraj" / "Is box me type kar - hello"</li>
+            <li>• "Ye delete kar de / Saaf kar de" / "Bhej de / Send kar de"</li>
+            <li>• "Upar scroll kar" / "Neeche scroll kar" / "Wapas ja" / "Home pe ja"</li>
+          </ul>
+        </div>
+      </div>
+
+      {showPermissionModal && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/75 backdrop-blur-sm">
+          <div
+            className="w-full max-w-sm rounded-3xl border p-5 space-y-3 shadow-2xl"
+            style={{ backgroundColor: theme.bgMid, borderColor: theme.accent }}
+          >
+            <div className="flex items-center gap-2.5">
+              <span
+                className="w-10 h-10 rounded-xl flex items-center justify-center text-white shrink-0"
+                style={{ backgroundColor: theme.accent }}
+              >
+                <MousePointerClick className="w-5 h-5" />
+              </span>
+              <div>
+                <div className="text-sm font-extrabold text-white">Zoya Touch Control</div>
+                <div className="text-xs text-white/70">Accessibility Permission Required</div>
+              </div>
+            </div>
+            <p className="text-xs text-white/85 leading-relaxed">
+              Isse Zoya aapke bolne par screen pe tap / type kar payegi. Permission ke bina ye feature kaam nahi karega.
+            </p>
+            <div className="flex items-center gap-2 pt-1">
+              <button
+                type="button"
+                onClick={() => {
+                  setShowPermissionModal(false);
+                  onTogglePermission(true);
+                }}
+                className="flex-1 py-2.5 rounded-xl text-xs font-bold text-white cursor-pointer"
+                style={{ backgroundColor: theme.accent }}
+              >
+                Haan, Permission Do
+              </button>
+              <button
+                type="button"
+                onClick={() => setShowPermissionModal(false)}
+                className="px-4 py-2.5 rounded-xl text-xs font-semibold text-white/80 bg-white/10 hover:bg-white/15 cursor-pointer"
+              >
+                Abhi Nahi
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+};
+
+export const WebTouchPointerOverlay: React.FC<{
+  visible: boolean;
+  pos: { x: number; y: number };
+  label: string | null;
+}> = ({ visible, pos, label }) => {
+  if (!visible) return null;
+  return (
+    <div
+      className="fixed z-40 pointer-events-none transition-all duration-200 -translate-x-1/2 -translate-y-1/2"
+      style={{ left: `${pos.x}%`, top: `${pos.y}%` }}
+    >
+      <div className="relative flex flex-col items-center">
+        <div className="w-10 h-10 rounded-full border-2 border-pink-400 bg-pink-500/20 flex items-center justify-center shadow-[0_0_16px_rgba(244,114,182,0.7)]">
+          <div className="w-3 h-3 rounded-full bg-cyan-300 border border-white" />
+        </div>
+        {label && (
+          <span className="mt-1 px-2 py-0.5 rounded-md bg-black/80 border border-pink-400/60 text-[10px] font-bold text-white whitespace-nowrap">
+            {label}
+          </span>
+        )}
+      </div>
+    </div>
+  );
+};
+
 

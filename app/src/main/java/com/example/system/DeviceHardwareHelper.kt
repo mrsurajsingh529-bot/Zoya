@@ -34,6 +34,7 @@ import android.media.AudioFormat
 import android.media.AudioManager
 import android.media.AudioTrack
 import android.media.MediaPlayer
+import android.media.PlaybackParams
 import android.media.RingtoneManager
 import android.net.ConnectivityManager
 import android.net.Network
@@ -71,14 +72,17 @@ import androidx.core.content.ContextCompat
 import androidx.core.location.LocationManagerCompat
 import com.example.MainActivity
 import com.example.R
+import com.example.ai.GeminiClient
 import com.example.data.BatteryAppDrainItem
 import com.example.data.CoolerAppItem
 import com.example.data.LocalMediaTrack
 import com.example.data.TalkLanguage
 import com.example.data.ZoyaCatalogs
+import com.example.data.ZoyaPreferences
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
@@ -89,6 +93,7 @@ import java.net.HttpURLConnection
 import java.net.URL
 import java.net.URLEncoder
 import java.util.Locale
+import java.util.concurrent.atomic.AtomicLong
 import kotlin.math.abs
 import kotlin.math.roundToInt
 import kotlin.math.sin
@@ -119,6 +124,13 @@ class DeviceHardwareHelper(private val context: Context) {
     private var tts: TextToSpeech? = null
     private var ttsReady = false
     private var speakingCallback: ((Boolean) -> Unit)? = null
+    private val geminiTtsClient = GeminiClient(context.applicationContext)
+    private val geminiTtsPrefs = ZoyaPreferences(context.applicationContext)
+    private val ttsScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val ttsPlaybackEpoch = AtomicLong(0L)
+    private var geminiTtsJob: Job? = null
+    private var geminiTtsPlayer: MediaPlayer? = null
+    private var geminiTtsTempFile: File? = null
     private var speechRecognizer: SpeechRecognizer? = null
     private val speechHandler = Handler(Looper.getMainLooper())
     private var speechSessionToken: Long = 0L
@@ -185,18 +197,178 @@ class DeviceHardwareHelper(private val context: Context) {
     fun speak(
         text: String,
         language: TalkLanguage,
-        rate: Float,
-        pitch: Float,
+        rate: Float = DEFAULT_SPEECH_RATE,
+        pitch: Float = DEFAULT_SPEECH_PITCH,
         cuteVoiceEnabled: Boolean = true,
-        naturalPauseEnabled: Boolean = false
+        naturalPauseEnabled: Boolean = true,
+        voiceName: String? = null,
+        personality: String? = null,
+        tone: String? = null,
+        geminiTtsEnabled: Boolean? = null,
+        onGeminiTtsResult: ((Boolean, String) -> Unit)? = null
     ) {
-        if (text.isBlank()) return
-        stopSpeaking()
+        val cleanText = sanitizeForSpeech(text)
+        if (cleanText.isBlank()) return
 
-        val femaleText = enforceFemaleZoyaGrammar(text)
-        val effectiveRate = (if (cuteVoiceEnabled) DEFAULT_SPEECH_RATE else rate).coerceIn(0.65f, 1.5f)
-        val effectivePitch = (if (cuteVoiceEnabled) DEFAULT_SPEECH_PITCH else pitch).coerceIn(0.75f, 1.5f)
-        speakLocalTts(femaleText, language, effectiveRate, effectivePitch)
+        val epoch = stopPlaybackInternal(notifyIdle = false)
+        val syncCfg = geminiTtsPrefs.getVoiceConfigSync()
+        val useGeminiTts = geminiTtsEnabled ?: syncCfg.geminiTtsEnabled
+        val resolvedVoice = ZoyaPreferences.normalizeVoiceName(voiceName ?: syncCfg.voiceName)
+        val resolvedPersonality = ZoyaPreferences.normalizePersonality(personality ?: syncCfg.personality)
+        val resolvedTone = ZoyaPreferences.normalizeTone(tone ?: syncCfg.tone)
+        val effectiveRate = (if (cuteVoiceEnabled) syncCfg.speechRate else rate).coerceIn(0.70f, 1.40f)
+        val effectivePitch = (if (cuteVoiceEnabled) DEFAULT_SPEECH_PITCH else pitch).coerceIn(0.75f, 1.40f)
+
+        if (!useGeminiTts || !isNetworkAvailable()) {
+            onGeminiTtsResult?.invoke(
+                false,
+                if (!useGeminiTts) "Device offline voice fallback active." else "Offline mode • using device voice fallback."
+            )
+            speakLocalTts(cleanText, language, effectiveRate, effectivePitch)
+            return
+        }
+
+        speakingCallback?.invoke(true)
+        geminiTtsJob = ttsScope.launch {
+            val result = geminiTtsClient.synthesizeSpeech(
+                text = cleanText,
+                language = language,
+                voiceName = resolvedVoice,
+                personality = resolvedPersonality,
+                tone = resolvedTone,
+                speed = effectiveRate,
+                naturalPauses = naturalPauseEnabled
+            )
+            if (ttsPlaybackEpoch.get() != epoch) return@launch
+
+            val audioBytes = result.audioBytes
+            if (audioBytes != null && audioBytes.isNotEmpty()) {
+                val played = playGeminiWavBytes(audioBytes, epoch, effectiveRate)
+                if (played) {
+                    withContext(Dispatchers.Main) {
+                        onGeminiTtsResult?.invoke(
+                            true,
+                            "Playing ${result.modelUsed} • ${result.voiceName} ($resolvedPersonality)"
+                        )
+                    }
+                    return@launch
+                }
+            }
+
+            if (ttsPlaybackEpoch.get() != epoch) return@launch
+            withContext(Dispatchers.Main) {
+                onGeminiTtsResult?.invoke(
+                    false,
+                    result.error ?: "Gemini TTS unavailable, using device fallback."
+                )
+                speakLocalTts(cleanText, language, effectiveRate, effectivePitch)
+            }
+        }
+    }
+
+    private suspend fun playGeminiWavBytes(
+        wavBytes: ByteArray,
+        epoch: Long,
+        targetSpeed: Float
+    ): Boolean {
+        val tempFile = runCatching {
+            File(context.cacheDir, "zoya_tts_${epoch}.wav").apply {
+                writeBytes(wavBytes)
+            }
+        }.getOrNull() ?: return false
+
+        if (ttsPlaybackEpoch.get() != epoch) {
+            runCatching { tempFile.delete() }
+            return false
+        }
+
+        return withContext(Dispatchers.Main) {
+            if (ttsPlaybackEpoch.get() != epoch) {
+                runCatching { tempFile.delete() }
+                return@withContext false
+            }
+            var mp: MediaPlayer? = null
+            runCatching {
+                releaseGeminiPlayerOnly()
+                geminiTtsTempFile = tempFile
+                mp = MediaPlayer().apply {
+                    setAudioAttributes(
+                        AudioAttributes.Builder()
+                            .setUsage(AudioAttributes.USAGE_ASSISTANT)
+                            .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                            .build()
+                    )
+                    setDataSource(tempFile.absolutePath)
+                    prepare()
+                    // Baseline neural pacing at 0.90x is already slightly slow; scale gently if user customizes rate
+                    val ratio = (targetSpeed / DEFAULT_SPEECH_RATE).coerceIn(0.80f, 1.35f)
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && abs(ratio - 1.0f) > 0.04f) {
+                        runCatching {
+                            playbackParams = PlaybackParams().setSpeed(ratio)
+                        }
+                    }
+                    setOnCompletionListener { player ->
+                        runCatching { player.release() }
+                        if (geminiTtsPlayer === player) {
+                            geminiTtsPlayer = null
+                        }
+                        runCatching { tempFile.delete() }
+                        if (geminiTtsTempFile === tempFile) {
+                            geminiTtsTempFile = null
+                        }
+                        if (ttsPlaybackEpoch.get() == epoch) {
+                            speakingCallback?.invoke(false)
+                        }
+                    }
+                    setOnErrorListener { player, _, _ ->
+                        runCatching { player.release() }
+                        if (geminiTtsPlayer === player) {
+                            geminiTtsPlayer = null
+                        }
+                        runCatching { tempFile.delete() }
+                        if (ttsPlaybackEpoch.get() == epoch) {
+                            speakingCallback?.invoke(false)
+                        }
+                        true
+                    }
+                    geminiTtsPlayer = this
+                    start()
+                }
+                true
+            }.getOrElse {
+                runCatching { mp?.release() }
+                runCatching { tempFile.delete() }
+                false
+            }
+        }
+    }
+
+    private fun releaseGeminiPlayerOnly() {
+        runCatching {
+            geminiTtsPlayer?.let { mp ->
+                if (mp.isPlaying) mp.stop()
+                mp.release()
+            }
+        }
+        geminiTtsPlayer = null
+        runCatching { geminiTtsTempFile?.delete() }
+        geminiTtsTempFile = null
+    }
+
+    private fun stopPlaybackInternal(notifyIdle: Boolean): Long {
+        val epoch = ttsPlaybackEpoch.incrementAndGet()
+        geminiTtsJob?.cancel()
+        geminiTtsJob = null
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            releaseGeminiPlayerOnly()
+        } else {
+            speechHandler.post { releaseGeminiPlayerOnly() }
+        }
+        tts?.stop()
+        if (notifyIdle) {
+            speakingCallback?.invoke(false)
+        }
+        return epoch
     }
 
     private fun speakLocalTts(
@@ -212,7 +384,7 @@ class DeviceHardwareHelper(private val context: Context) {
         runCatching {
             tts?.setAudioAttributes(
                 AudioAttributes.Builder()
-                    .setUsage(AudioAttributes.USAGE_MEDIA)
+                    .setUsage(AudioAttributes.USAGE_ASSISTANT)
                     .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
                     .build()
             )
@@ -246,66 +418,67 @@ class DeviceHardwareHelper(private val context: Context) {
         language: TalkLanguage,
         rate: Float,
         pitch: Float,
-        cuteVoiceEnabled: Boolean = true
+        cuteVoiceEnabled: Boolean = true,
+        voiceName: String? = null,
+        personality: String? = null,
+        tone: String? = null,
+        geminiTtsEnabled: Boolean? = null
     ) {
         val segments = ZoyaCallSpeechFormatter.buildCallerSpeechSegments(callerName, callerNumber, language)
         if (segments.isEmpty()) return
-        stopSpeaking()
-        if (!ttsReady) {
-            speakingCallback?.invoke(false)
-            return
-        }
-
-        val effectiveRate = if (cuteVoiceEnabled) DEFAULT_SPEECH_RATE else rate
-        val effectivePitch = if (cuteVoiceEnabled) DEFAULT_SPEECH_PITCH else pitch
-        val locale = if (language == TalkLanguage.HINDI) {
-            Locale("hi", "IN")
-        } else {
-            Locale.forLanguageTag(language.localeTag)
-        }
-        val res = tts?.setLanguage(locale)
-        if (res == TextToSpeech.LANG_MISSING_DATA || res == TextToSpeech.LANG_NOT_SUPPORTED) {
-            tts?.setLanguage(Locale.getDefault())
-        }
-        tts?.setSpeechRate(effectiveRate.coerceIn(0.65f, 1.5f))
-        tts?.setPitch(effectivePitch.coerceIn(0.75f, 1.5f))
-
         val combinedText = segments.joinToString(". ") { it.text.trim() }.trim()
         if (combinedText.isBlank()) {
             speakingCallback?.invoke(false)
             return
         }
-        val stamp = System.currentTimeMillis()
-        speakingCallback?.invoke(true)
-        val speakResult = tts?.speak(combinedText, TextToSpeech.QUEUE_FLUSH, null, "zoya_end_$stamp")
-        if (speakResult == TextToSpeech.ERROR) {
-            speakingCallback?.invoke(false)
-        }
+        speak(
+            text = combinedText,
+            language = language,
+            rate = rate,
+            pitch = pitch,
+            cuteVoiceEnabled = cuteVoiceEnabled,
+            naturalPauseEnabled = true,
+            voiceName = voiceName,
+            personality = personality,
+            tone = tone,
+            geminiTtsEnabled = geminiTtsEnabled
+        )
     }
 
     fun speakCute(
         text: String,
         lang: String,
-        naturalPauseEnabled: Boolean = false
+        naturalPauseEnabled: Boolean = true,
+        voiceName: String? = null,
+        personality: String? = null,
+        tone: String? = null,
+        geminiTtsEnabled: Boolean? = null,
+        onGeminiTtsResult: ((Boolean, String) -> Unit)? = null
     ) {
         val talkLang = if (lang.equals("english", ignoreCase = true)) TalkLanguage.ENGLISH else TalkLanguage.HINDI
+        val syncCfg = geminiTtsPrefs.getVoiceConfigSync()
         speak(
             text = text,
             language = talkLang,
-            rate = DEFAULT_SPEECH_RATE,
+            rate = syncCfg.speechRate,
             pitch = DEFAULT_SPEECH_PITCH,
             cuteVoiceEnabled = true,
-            naturalPauseEnabled = naturalPauseEnabled
+            naturalPauseEnabled = naturalPauseEnabled,
+            voiceName = voiceName ?: syncCfg.voiceName,
+            personality = personality ?: syncCfg.personality,
+            tone = tone ?: syncCfg.tone,
+            geminiTtsEnabled = geminiTtsEnabled ?: syncCfg.geminiTtsEnabled,
+            onGeminiTtsResult = onGeminiTtsResult
         )
     }
 
     fun stopSpeaking() {
-        tts?.stop()
-        speakingCallback?.invoke(false)
+        stopPlaybackInternal(notifyIdle = true)
     }
 
     private fun destroyActiveRecognizerOnly() {
         runCatching {
+            speechRecognizer?.setRecognitionListener(null)
             speechRecognizer?.cancel()
             speechRecognizer?.destroy()
         }
@@ -2574,7 +2747,7 @@ class DeviceHardwareHelper(private val context: Context) {
             runCatching {
                 tts?.setAudioAttributes(
                     AudioAttributes.Builder()
-                        .setUsage(AudioAttributes.USAGE_ASSISTANCE_ACCESSIBILITY)
+                        .setUsage(AudioAttributes.USAGE_ASSISTANT)
                         .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
                         .build()
                 )
@@ -2583,7 +2756,7 @@ class DeviceHardwareHelper(private val context: Context) {
     }
 
     companion object {
-        const val DEFAULT_SPEECH_RATE = 1.0f
+        const val DEFAULT_SPEECH_RATE = 0.90f
         const val DEFAULT_SPEECH_PITCH = 1.0f
         const val EXTRA_FIND_MY_PHONE = "extra_find_my_phone"
         const val EXTRA_TAKE_PHOTO = "extra_take_photo"
@@ -2724,6 +2897,18 @@ class DeviceHardwareHelper(private val context: Context) {
                 Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
                 Uri.parse("package:${context.packageName}")
             )
+            "miui_autostart" -> {
+                openMiuiAutostartSettings()
+                return
+            }
+            "miui_battery" -> {
+                openMiuiBatterySaverSettings()
+                return
+            }
+            "miui_popup" -> {
+                openMiuiPopupOverlaySettings()
+                return
+            }
             "alarms" -> if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
                 Intent(Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM)
             } else {
@@ -2766,6 +2951,124 @@ class DeviceHardwareHelper(private val context: Context) {
         return launchIntent(intent, activity) || runCatching {
             launchIntent(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS), activity)
         }.getOrDefault(false)
+    }
+
+    fun isXiaomiMiuiDevice(): Boolean {
+        val manu = Build.MANUFACTURER.orEmpty().lowercase(Locale.ROOT)
+        val brand = Build.BRAND.orEmpty().lowercase(Locale.ROOT)
+        if (manu.contains("xiaomi") || manu.contains("redmi") || manu.contains("poco") ||
+            brand.contains("xiaomi") || brand.contains("redmi") || brand.contains("poco")
+        ) {
+            return true
+        }
+        val miuiVer = runCatching {
+            val spClass = Class.forName("android.os.SystemProperties")
+            val getMethod = spClass.getMethod("get", String::class.java)
+            (getMethod.invoke(null, "ro.miui.ui.version.name") as? String).orEmpty()
+        }.getOrDefault("")
+        return miuiVer.isNotBlank()
+    }
+
+    fun hasSeenMiuiBackgroundSetupPrompt(): Boolean {
+        return context.getSharedPreferences("zoya_system_setup_prefs", Context.MODE_PRIVATE)
+            .getBoolean("miui_autostart_prompt_shown", false)
+    }
+
+    fun markMiuiBackgroundSetupPromptShown() {
+        context.getSharedPreferences("zoya_system_setup_prefs", Context.MODE_PRIVATE)
+            .edit()
+            .putBoolean("miui_autostart_prompt_shown", true)
+            .apply()
+    }
+
+    fun openMiuiAutostartSettings(activity: Activity? = null): Boolean {
+        val candidates = listOf(
+            Intent().apply {
+                component = ComponentName(
+                    "com.miui.securitycenter",
+                    "com.miui.permcenter.autostart.AutoStartManagementActivity"
+                )
+            },
+            Intent("miui.intent.action.OP_AUTO_START").addCategory(Intent.CATEGORY_DEFAULT),
+            Intent("miui.intent.action.APP_PERM_EDITOR").apply {
+                setClassName(
+                    "com.miui.securitycenter",
+                    "com.miui.permcenter.permissions.PermissionsEditorActivity"
+                )
+                putExtra("extra_pkgname", context.packageName)
+            },
+            Intent("miui.intent.action.APP_PERM_EDITOR").apply {
+                setClassName(
+                    "com.miui.securitycenter",
+                    "com.miui.permcenter.permissions.AppPermissionsEditorActivity"
+                )
+                putExtra("extra_pkgname", context.packageName)
+            }
+        )
+        for (candidate in candidates) {
+            candidate.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            if (runCatching { candidate.resolveActivity(context.packageManager) != null }.getOrDefault(false) &&
+                launchIntent(candidate, activity)
+            ) {
+                return true
+            }
+        }
+        return launchIntent(
+            Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:${context.packageName}")),
+            activity
+        )
+    }
+
+    fun openMiuiBatterySaverSettings(activity: Activity? = null): Boolean {
+        val appLabel = runCatching {
+            context.applicationInfo.loadLabel(context.packageManager).toString()
+        }.getOrDefault("Zoya AI")
+        val powerKeeperIntent = Intent().apply {
+            component = ComponentName(
+                "com.miui.powerkeeper",
+                "com.miui.powerkeeper.ui.HiddenAppsConfigActivity"
+            )
+            putExtra("package_name", context.packageName)
+            putExtra("package_label", appLabel)
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        if (runCatching { powerKeeperIntent.resolveActivity(context.packageManager) != null }.getOrDefault(false) &&
+            launchIntent(powerKeeperIntent, activity)
+        ) {
+            return true
+        }
+        return requestIgnoreBatteryOptimizations(activity)
+    }
+
+    fun openMiuiPopupOverlaySettings(activity: Activity? = null): Boolean {
+        val candidates = listOf(
+            Intent("miui.intent.action.APP_PERM_EDITOR").apply {
+                setClassName(
+                    "com.miui.securitycenter",
+                    "com.miui.permcenter.permissions.PermissionsEditorActivity"
+                )
+                putExtra("extra_pkgname", context.packageName)
+            },
+            Intent("miui.intent.action.APP_PERM_EDITOR").apply {
+                setClassName(
+                    "com.miui.securitycenter",
+                    "com.miui.permcenter.permissions.AppPermissionsEditorActivity"
+                )
+                putExtra("extra_pkgname", context.packageName)
+            }
+        )
+        for (candidate in candidates) {
+            candidate.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            if (runCatching { candidate.resolveActivity(context.packageManager) != null }.getOrDefault(false) &&
+                launchIntent(candidate, activity)
+            ) {
+                return true
+            }
+        }
+        return launchIntent(
+            Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:${context.packageName}")),
+            activity
+        )
     }
 
     fun hasUsageStatsPermission(): Boolean {
@@ -3099,6 +3402,123 @@ class DeviceHardwareHelper(private val context: Context) {
             } else {
                 onFinished(false, "Boss, screenshot Gallery mein save nahi ho paya.", null)
             }
+        }
+    }
+
+    fun isTouchControlPermissionReady(userToggleEnabled: Boolean): Boolean {
+        return userToggleEnabled && isAccessibilityEnabled()
+    }
+
+    private fun getReadyTouchService(userToggleEnabled: Boolean): ZoyaAccessibilityService? {
+        val service = ZoyaAccessibilityService.instance
+        if (!userToggleEnabled || service == null || !isAccessibilityEnabled()) {
+            return null
+        }
+        return service
+    }
+
+    private fun touchPermissionDeniedResult(userToggleEnabled: Boolean): ActionExecutionResult {
+        if (userToggleEnabled && !isAccessibilityEnabled()) {
+            openSpecialPermissionSettings("accessibility")
+        }
+        return ActionExecutionResult(
+            false,
+            "Boss, pehle Zoya Touch Control ON karo. Isse Zoya aapke bolne par screen pe tap / type kar payegi"
+        )
+    }
+
+    fun showTouchPointer(userToggleEnabled: Boolean): ActionExecutionResult {
+        val service = getReadyTouchService(userToggleEnabled) ?: return touchPermissionDeniedResult(userToggleEnabled)
+        service.showScreenPointer("Pointer")
+        return ActionExecutionResult(true, "Pointer dikha diya Boss! Boliye thoda upar, neeche, left ya right.")
+    }
+
+    fun hideTouchPointer(): ActionExecutionResult {
+        ZoyaAccessibilityService.instance?.hideScreenPointer()
+        return ActionExecutionResult(true, "Pointer hata diya Boss.")
+    }
+
+    fun moveTouchPointer(
+        userToggleEnabled: Boolean,
+        direction: String,
+        strong: Boolean = false
+    ): ActionExecutionResult {
+        val service = getReadyTouchService(userToggleEnabled) ?: return touchPermissionDeniedResult(userToggleEnabled)
+        service.moveScreenPointer(direction, strong)
+        val dirLabel = when (direction.lowercase()) {
+            "up" -> "upar"
+            "down" -> "neeche"
+            "left" -> "left"
+            "right" -> "right"
+            else -> direction
+        }
+        return ActionExecutionResult(true, "Pointer $dirLabel le aayi hu Boss! Tap karne ke liye bolo: Tap kar")
+    }
+
+    fun prepareTouchTap(userToggleEnabled: Boolean, target: String): ActionExecutionResult {
+        val service = getReadyTouchService(userToggleEnabled) ?: return touchPermissionDeniedResult(userToggleEnabled)
+        val prep = service.prepareTapTarget(target)
+        return ActionExecutionResult(prep.ready, prep.reply)
+    }
+
+    fun prepareTouchSend(userToggleEnabled: Boolean): ActionExecutionResult {
+        val service = getReadyTouchService(userToggleEnabled) ?: return touchPermissionDeniedResult(userToggleEnabled)
+        val prep = service.prepareSendButtonTap()
+        return ActionExecutionResult(prep.ready, prep.reply)
+    }
+
+    fun confirmTouchTap(userToggleEnabled: Boolean): ActionExecutionResult {
+        val service = getReadyTouchService(userToggleEnabled) ?: return touchPermissionDeniedResult(userToggleEnabled)
+        val ok = service.confirmAndPerformTap()
+        return if (ok) {
+            ActionExecutionResult(true, "Tap kar diya Boss!")
+        } else {
+            ActionExecutionResult(false, "Boss, tap nahi ho paya. Pointer rakh kar phir boliye \"Yahan tap kar\".")
+        }
+    }
+
+    fun cancelTouchTap(): ActionExecutionResult {
+        ZoyaAccessibilityService.instance?.cancelPreparedTap()
+        return ActionExecutionResult(true, "Theek hai Boss, tap nahi kiya.")
+    }
+
+    fun typeWithTouchControl(userToggleEnabled: Boolean, text: String): ActionExecutionResult {
+        val service = getReadyTouchService(userToggleEnabled) ?: return touchPermissionDeniedResult(userToggleEnabled)
+        val clean = text.trim()
+        if (clean.isBlank()) {
+            return ActionExecutionResult(false, "Boss, kya type karna hai ye saaf boliye")
+        }
+        service.typeTextAtPointerOrBox(clean)
+        return ActionExecutionResult(true, "Type kar rahi hu Boss: $clean")
+    }
+
+    fun clearWithTouchControl(userToggleEnabled: Boolean): ActionExecutionResult {
+        val service = getReadyTouchService(userToggleEnabled) ?: return touchPermissionDeniedResult(userToggleEnabled)
+        val ok = service.clearFocusedOrNearestText()
+        return if (ok) {
+            ActionExecutionResult(true, "Text saaf kar diya Boss!")
+        } else {
+            ActionExecutionResult(false, "Boss, wahan koi editable text box nahi mila.")
+        }
+    }
+
+    fun scrollWithTouchControl(userToggleEnabled: Boolean, scrollUp: Boolean): ActionExecutionResult {
+        val service = getReadyTouchService(userToggleEnabled) ?: return touchPermissionDeniedResult(userToggleEnabled)
+        val ok = service.performScrollGesture(scrollUp)
+        return if (ok) {
+            ActionExecutionResult(true, if (scrollUp) "Upar scroll kar diya Boss" else "Neeche scroll kar diya Boss")
+        } else {
+            ActionExecutionResult(false, "Boss, ye page scroll nahi ho paya.")
+        }
+    }
+
+    fun backWithTouchControl(userToggleEnabled: Boolean): ActionExecutionResult {
+        val service = getReadyTouchService(userToggleEnabled) ?: return touchPermissionDeniedResult(userToggleEnabled)
+        val ok = service.goBack()
+        return if (ok) {
+            ActionExecutionResult(true, "Wapas aa gayi Boss")
+        } else {
+            ActionExecutionResult(false, "Boss, back nahi ho paya.")
         }
     }
 

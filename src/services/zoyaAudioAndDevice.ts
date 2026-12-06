@@ -5,6 +5,9 @@ let sirenCtx: AudioContext | null = null;
 let sirenTimer: number | null = null;
 let activeSpeechSession = 0;
 let activePauseTimer: number | null = null;
+let activeAudioEl: HTMLAudioElement | null = null;
+let activeAudioObjectUrl: string | null = null;
+let activeTtsAbort: AbortController | null = null;
 
 function warmVoices() {
   if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
@@ -24,7 +27,7 @@ export function getCuteVoicePreset(language: TalkLanguage | 'hindi' | 'english' 
   return {
     langTag,
     pitch: 1.0,
-    rate: 1.0,
+    rate: 0.9,
   };
 }
 
@@ -70,10 +73,10 @@ let liaCloserCursor = 0;
 export function decorateLiaWarmReply(raw: string, action?: string | null): string {
   const trimmed = raw.trim();
   if (!trimmed) return 'Haan Mere Babu, main sun rahi hu... haha 😊';
-  if (/^(?:Error:|Net nahi hai Boss|Boss,\s*Permission de do\?)/i.test(trimmed)) {
+  if (/^(?:Error:|Net nahi hai Boss|Boss,\s*Permission de do\?|Boss,\s*pehle Zoya Touch Control|Yahan tap kar du Boss\?)/i.test(trimmed)) {
     return trimmed;
   }
-  if (action === 'find_my_phone' || action === 'offline_net_required') {
+  if (action === 'find_my_phone' || action === 'offline_net_required' || action?.startsWith('touch_prepare_')) {
     return trimmed;
   }
 
@@ -140,6 +143,28 @@ interface SpeechChunk {
 let activeSpeakWatchdog: number | null = null;
 
 function clearPlaybackHandles() {
+  if (activeTtsAbort) {
+    activeTtsAbort.abort();
+    activeTtsAbort = null;
+  }
+  if (activeAudioEl) {
+    try {
+      activeAudioEl.pause();
+      activeAudioEl.removeAttribute('src');
+      activeAudioEl.load();
+    } catch {
+      // ignore audio teardown issues
+    }
+    activeAudioEl = null;
+  }
+  if (activeAudioObjectUrl) {
+    try {
+      URL.revokeObjectURL(activeAudioObjectUrl);
+    } catch {
+      // ignore revoke issues
+    }
+    activeAudioObjectUrl = null;
+  }
   if (activePauseTimer !== null) {
     window.clearTimeout(activePauseTimer);
     activePauseTimer = null;
@@ -165,42 +190,26 @@ export function unlockSpeechSynthesis() {
   }
 }
 
-export function speakCute(
-  text: string,
-  lang: 'hindi' | 'english' | 'urdu' | TalkLanguage = 'hindi',
-  options?: {
-    rate?: number;
-    pitch?: number;
-    volume?: number;
-    naturalPause?: boolean;
-    onStart?: () => void;
-    onEnd?: () => void;
-  }
+function playBrowserFallbackUtterance(
+  cleaned: string,
+  langTag: 'hi-IN' | 'en-US' | 'ur-PK',
+  effectiveRate: number,
+  effectivePitch: number,
+  volume: number,
+  sessionId: number,
+  onStart?: () => void,
+  onEnd?: () => void
 ) {
-  if (typeof window === 'undefined' || !('speechSynthesis' in window) || !text.trim()) {
-    options?.onEnd?.();
+  if (typeof window === 'undefined' || !('speechSynthesis' in window)) {
+    onEnd?.();
     return;
   }
-
-  activeSpeechSession += 1;
-  const sessionId = activeSpeechSession;
-  clearPlaybackHandles();
-
-  const cleaned = sanitizeForSpeech(text);
-  if (!cleaned) {
-    options?.onEnd?.();
-    return;
-  }
-
-  const preset = getCuteVoicePreset(lang);
-  const effectiveRate = Math.max(0.5, Math.min(2.0, options?.rate ?? preset.rate));
-  const effectivePitch = Math.max(0.5, Math.min(2.0, options?.pitch ?? preset.pitch));
 
   const msg = new SpeechSynthesisUtterance(cleaned);
-  msg.lang = preset.langTag;
+  msg.lang = langTag;
   msg.rate = effectiveRate;
   msg.pitch = effectivePitch;
-  msg.volume = Math.max(0.5, Math.min(1, options?.volume ?? 1));
+  msg.volume = volume;
 
   let settled = false;
   let started = false;
@@ -212,7 +221,7 @@ export function speakCute(
       activeSpeakWatchdog = null;
     }
     if (sessionId === activeSpeechSession) {
-      options?.onEnd?.();
+      onEnd?.();
     }
   };
 
@@ -220,7 +229,7 @@ export function speakCute(
     if (sessionId !== activeSpeechSession) return;
     if (!started) {
       started = true;
-      options?.onStart?.();
+      onStart?.();
     }
   };
   msg.onend = finishAll;
@@ -239,11 +248,223 @@ export function speakCute(
     window.speechSynthesis.speak(msg);
     if (!started) {
       started = true;
-      options?.onStart?.();
+      onStart?.();
     }
   } catch {
     finishAll();
   }
+}
+
+function playWavBase64Audio(
+  audioBase64: string,
+  mimeType: string,
+  targetRate: number,
+  volume: number,
+  sessionId: number,
+  onStart?: () => void,
+  onEnd?: () => void,
+  onError?: () => void
+) {
+  const binary = atob(audioBase64);
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i += 1) {
+    bytes[i] = binary.charCodeAt(i);
+  }
+  const blob = new Blob([bytes], { type: mimeType || 'audio/wav' });
+  const objectUrl = URL.createObjectURL(blob);
+  const audio = new Audio(objectUrl);
+  audio.volume = Math.max(0.2, Math.min(1.0, volume));
+
+  // Gemini 3.8 Flash TTS renders 0.90x slightly slow natively; apply subtle delta only if user adjusted speed
+  const ratio = Math.max(0.8, Math.min(1.35, targetRate / 0.9));
+  if (Math.abs(ratio - 1.0) > 0.04) {
+    audio.playbackRate = ratio;
+  }
+
+  activeAudioEl = audio;
+  activeAudioObjectUrl = objectUrl;
+
+  let settled = false;
+  const finishClean = () => {
+    if (settled) return;
+    settled = true;
+    if (activeSpeakWatchdog !== null) {
+      window.clearTimeout(activeSpeakWatchdog);
+      activeSpeakWatchdog = null;
+    }
+    if (activeAudioEl === audio) {
+      activeAudioEl = null;
+    }
+    if (activeAudioObjectUrl === objectUrl) {
+      URL.revokeObjectURL(objectUrl);
+      activeAudioObjectUrl = null;
+    }
+    if (sessionId === activeSpeechSession) {
+      onEnd?.();
+    }
+  };
+
+  audio.onended = finishClean;
+  audio.onerror = () => {
+    if (settled) return;
+    settled = true;
+    if (activeSpeakWatchdog !== null) {
+      window.clearTimeout(activeSpeakWatchdog);
+      activeSpeakWatchdog = null;
+    }
+    if (activeAudioEl === audio) activeAudioEl = null;
+    if (activeAudioObjectUrl === objectUrl) {
+      URL.revokeObjectURL(objectUrl);
+      activeAudioObjectUrl = null;
+    }
+    if (sessionId === activeSpeechSession) {
+      onError?.();
+    }
+  };
+
+  activeSpeakWatchdog = window.setTimeout(() => {
+    activeSpeakWatchdog = null;
+    finishClean();
+  }, 42000);
+
+  audio
+    .play()
+    .then(() => {
+      if (sessionId === activeSpeechSession) {
+        onStart?.();
+      }
+    })
+    .catch(() => {
+      audio.onerror?.(new Event('error'));
+    });
+}
+
+export function speakCute(
+  text: string,
+  lang: 'hindi' | 'english' | 'urdu' | TalkLanguage = 'hindi',
+  options?: {
+    rate?: number;
+    pitch?: number;
+    volume?: number;
+    naturalPause?: boolean;
+    geminiTtsEnabled?: boolean;
+    voiceName?: string;
+    personality?: string;
+    tone?: string;
+    onStart?: () => void;
+    onEnd?: () => void;
+    onStatus?: (ok: boolean, info: string) => void;
+  }
+) {
+  if (typeof window === 'undefined' || !text.trim()) {
+    options?.onEnd?.();
+    return;
+  }
+
+  activeSpeechSession += 1;
+  const sessionId = activeSpeechSession;
+  clearPlaybackHandles();
+
+  const cleaned = sanitizeForSpeech(text);
+  if (!cleaned) {
+    options?.onEnd?.();
+    return;
+  }
+
+  const preset = getCuteVoicePreset(lang);
+  const effectiveRate = Math.max(0.7, Math.min(1.4, options?.rate ?? preset.rate));
+  const effectivePitch = Math.max(0.75, Math.min(1.5, options?.pitch ?? preset.pitch));
+  const volume = Math.max(0.5, Math.min(1, options?.volume ?? 1));
+  const useGeminiTts = options?.geminiTtsEnabled ?? true;
+
+  if (!useGeminiTts) {
+    options?.onStatus?.(false, 'Browser fallback voice active.');
+    playBrowserFallbackUtterance(
+      cleaned,
+      preset.langTag,
+      effectiveRate,
+      effectivePitch,
+      volume,
+      sessionId,
+      options?.onStart,
+      options?.onEnd
+    );
+    return;
+  }
+
+  const controller = new AbortController();
+  activeTtsAbort = controller;
+  const apiLang: TalkLanguage =
+    lang.toLowerCase() === 'english' ? 'English' : lang.toLowerCase() === 'urdu' ? 'Urdu' : 'Hindi';
+
+  options?.onStart?.();
+  fetch('/api/zoya/tts', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    signal: controller.signal,
+    body: JSON.stringify({
+      text: cleaned,
+      voiceName: options?.voiceName || 'Achernar',
+      personality: options?.personality || 'Soft and Gentle',
+      tone: options?.tone || 'Sweet, warm, calm and friendly',
+      language: apiLang,
+      speed: effectiveRate,
+      naturalPauses: options?.naturalPause ?? true,
+    }),
+  })
+    .then(async (res) => {
+      const data = (await res.json().catch(() => ({}))) as {
+        ok?: boolean;
+        audioBase64?: string;
+        mimeType?: string;
+        model?: string;
+        voiceName?: string;
+        error?: string;
+      };
+      if (sessionId !== activeSpeechSession) return;
+      if (!res.ok || !data.ok || !data.audioBase64) {
+        throw new Error(data.error || `TTS HTTP ${res.status}`);
+      }
+      options?.onStatus?.(true, `Playing ${data.model || 'gemini-3.8-flash-tts'} • ${data.voiceName || 'Achernar'}`);
+      playWavBase64Audio(
+        data.audioBase64,
+        data.mimeType || 'audio/wav',
+        effectiveRate,
+        volume,
+        sessionId,
+        options?.onStart,
+        options?.onEnd,
+        () => {
+          options?.onStatus?.(false, 'Audio playback fallback used.');
+          playBrowserFallbackUtterance(
+            cleaned,
+            preset.langTag,
+            effectiveRate,
+            effectivePitch,
+            volume,
+            sessionId,
+            options?.onStart,
+            options?.onEnd
+          );
+        }
+      );
+    })
+    .catch((err: unknown) => {
+      if (sessionId !== activeSpeechSession) return;
+      if (err instanceof DOMException && err.name === 'AbortError') return;
+      const msg = err instanceof Error ? err.message : 'Gemini TTS unavailable, using browser fallback.';
+      options?.onStatus?.(false, msg);
+      playBrowserFallbackUtterance(
+        cleaned,
+        preset.langTag,
+        effectiveRate,
+        effectivePitch,
+        volume,
+        sessionId,
+        options?.onStart,
+        options?.onEnd
+      );
+    });
 }
 
 function playBrowserChunkList(
@@ -326,15 +547,25 @@ export function speakZoya(
   cuteVoiceEnabled = true,
   extra?: {
     naturalPause?: boolean;
+    geminiTtsEnabled?: boolean;
+    voiceName?: string;
+    personality?: string;
+    tone?: string;
+    onStatus?: (ok: boolean, info: string) => void;
   }
 ) {
   speakCute(text, language, {
-    rate: cuteVoiceEnabled ? 1.0 : rate,
+    rate: cuteVoiceEnabled ? 0.9 : rate,
     pitch: cuteVoiceEnabled ? 1.0 : pitch,
     volume: 1,
-    naturalPause: extra?.naturalPause ?? false,
+    naturalPause: extra?.naturalPause ?? true,
+    geminiTtsEnabled: extra?.geminiTtsEnabled ?? true,
+    voiceName: extra?.voiceName ?? 'Achernar',
+    personality: extra?.personality ?? 'Soft and Gentle',
+    tone: extra?.tone ?? 'Sweet, warm, calm and friendly',
     onStart,
     onEnd,
+    onStatus: extra?.onStatus,
   });
 }
 
@@ -465,7 +696,13 @@ export function speakCallerAnnouncement(
   pitch: number,
   cuteVoiceEnabled = true,
   onStart?: () => void,
-  onEnd?: () => void
+  onEnd?: () => void,
+  voiceOptions?: {
+    geminiTtsEnabled?: boolean;
+    voiceName?: string;
+    personality?: string;
+    tone?: string;
+  }
 ): { displayTitle: string; effectiveNumber: string; displayText: string } {
   const built = buildCallerAnnouncement(callerName, callerNumber, language);
   if (typeof window === 'undefined' || !built.chunks.length) {
@@ -473,22 +710,19 @@ export function speakCallerAnnouncement(
     return built;
   }
 
-  activeSpeechSession += 1;
-  const sessionId = activeSpeechSession;
-  clearPlaybackHandles();
-
-  const preset = getCuteVoicePreset(language);
-  const baseRate = Math.max(0.65, Math.min(1.6, cuteVoiceEnabled ? preset.rate : rate));
-  const basePitch = Math.max(0.75, Math.min(1.4, cuteVoiceEnabled ? preset.pitch : pitch));
-
-  playBrowserChunkList(
-    built.chunks,
-    preset.langTag,
-    baseRate,
-    basePitch,
-    { volume: 1, naturalPause: true, onStart, onEnd },
-    sessionId
-  );
+  const combinedText = built.chunks.map((c) => c.text).filter(Boolean).join('. ').trim();
+  speakCute(combinedText, language, {
+    rate: cuteVoiceEnabled ? 0.9 : rate,
+    pitch: cuteVoiceEnabled ? 1.0 : pitch,
+    volume: 1,
+    naturalPause: true,
+    geminiTtsEnabled: voiceOptions?.geminiTtsEnabled ?? true,
+    voiceName: voiceOptions?.voiceName ?? 'Achernar',
+    personality: voiceOptions?.personality ?? 'Soft and Gentle',
+    tone: voiceOptions?.tone ?? 'Sweet, warm, calm and friendly',
+    onStart,
+    onEnd,
+  });
 
   return {
     displayTitle: built.displayTitle,

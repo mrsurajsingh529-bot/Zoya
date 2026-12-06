@@ -30,6 +30,7 @@ enum class AppScreen {
     DEVICE_CONTROLS,
     AUTO_CARE,
     SCREEN_SCANNER,
+    TOUCH_CONTROL,
     CREATOR_LINKS
 }
 
@@ -166,6 +167,12 @@ data class VoiceOverlayBanner(
     val createdAt: Long = System.currentTimeMillis()
 )
 
+data class GeminiVoiceOption(
+    val id: String,
+    val label: String,
+    val description: String
+)
+
 enum class ApiKeyStatus {
     UNSET,
     CHECKING,
@@ -190,12 +197,17 @@ data class ZoyaUiState(
     val isSpeaking: Boolean = false,
     val fastMode: Boolean = true,
     val selectedModel: String = "gemini-3.5-flash-lite",
-    val geminiApiKey: String = "",
-    val apiKeyStatus: ApiKeyStatus = ApiKeyStatus.UNSET,
-    val apiKeyStatusMessage: String = "No key to check.",
+    val backendBaseUrl: String = "",
+    val apiKeyStatus: ApiKeyStatus = ApiKeyStatus.CHECKING,
+    val apiKeyStatusMessage: String = "Checking secure backend...",
     val cuteVoiceEnabled: Boolean = true,
-    val naturalPauseEnabled: Boolean = false,
-    val speechRate: Float = 1.0f,
+    val naturalPauseEnabled: Boolean = true,
+    val geminiTtsEnabled: Boolean = true,
+    val geminiVoiceName: String = "Achernar",
+    val voicePersonality: String = "Soft and Gentle",
+    val voiceTone: String = "Sweet, warm, calm and friendly",
+    val voiceTestStatus: String = "",
+    val speechRate: Float = 0.90f,
     val speechPitch: Float = 1.0f,
     val orb3DEnabled: Boolean = true,
     val floatingOrbOverlay: Boolean = true,
@@ -293,5 +305,8 @@ data class ZoyaUiState(
     val voiceUnderstoodFlash: Boolean = false,
     val offlineModeDemo: Boolean = false,
     val isDeviceOnline: Boolean = true,
-    val lockedApps: List<String> = emptyList()
+    val lockedApps: List<String> = emptyList(),
+    val touchControlEnabled: Boolean = false,
+    val touchPointerVisible: Boolean = false,
+    val touchPendingTapLabel: String? = null
 )

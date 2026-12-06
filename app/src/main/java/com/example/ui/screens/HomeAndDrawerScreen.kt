@@ -63,6 +63,7 @@ import androidx.compose.material.icons.rounded.ScreenRotation
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material.icons.rounded.Stop
+import androidx.compose.material.icons.rounded.TouchApp
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material.icons.rounded.VolumeUp
@@ -178,6 +179,7 @@ fun ZoyaDrawerContent(
                 Triple("Battery Doctor", Icons.Rounded.BatteryChargingFull, AppScreen.BATTERY_ANNOUNCER),
                 Triple("Phone Cooler", Icons.Rounded.AcUnit, AppScreen.PHONE_COOLER),
                 Triple("Screen Scanner (9B)", Icons.Rounded.Visibility, AppScreen.SCREEN_SCANNER),
+                Triple("Zoya Touch Control", Icons.Rounded.TouchApp, AppScreen.TOUCH_CONTROL),
                 Triple("Auto Care Mission", Icons.Rounded.HealthAndSafety, AppScreen.AUTO_CARE),
                 Triple("Settings", Icons.Rounded.Settings, AppScreen.SETTINGS),
                 Triple("Whiteboard", Icons.Rounded.Brush, AppScreen.WHITEBOARD),

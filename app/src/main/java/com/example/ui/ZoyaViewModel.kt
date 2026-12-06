@@ -105,7 +105,6 @@ class ZoyaViewModel(application: Application) : AndroidViewModel(application) {
         }
         viewModelScope.launch {
             val loaded = prefs.stateFlow.first()
-            val hasSavedKey = loaded.geminiApiKey.isNotBlank()
             val now = System.currentTimeMillis()
             val normalizedReminders = loaded.reminders.map { rem ->
                 if (rem.enabled && rem.triggerAtMillis <= 0L) {
@@ -153,8 +152,8 @@ class ZoyaViewModel(application: Application) : AndroidViewModel(application) {
                         wifiEnabled = hardware.isWifiEnabled()
                     ),
                     permissionGrantedMap = hardware.checkAllPermissions(),
-                    apiKeyStatus = if (hasSavedKey) ApiKeyStatus.WORKING else ApiKeyStatus.UNSET,
-                    apiKeyStatusMessage = if (hasSavedKey) "Working • Saved on this phone." else "No key to check."
+                    apiKeyStatus = ApiKeyStatus.CHECKING,
+                    apiKeyStatusMessage = "Connecting via Zoya Secure Backend..."
                 )
             }
             refreshBatteryDoctor()
@@ -165,6 +164,7 @@ class ZoyaViewModel(application: Application) : AndroidViewModel(application) {
             if (isAppInForeground && (loaded.alwaysListeningEnabled || loaded.wakeWordEnabled)) {
                 scheduleContinuousMic(450L)
             }
+            checkBackendHealth()
             networkCallback = hardware.registerNetworkCallback { online ->
                 handleConnectivityChanged(online)
             }
@@ -219,10 +219,10 @@ class ZoyaViewModel(application: Application) : AndroidViewModel(application) {
             FloatingOrbService.stopOrb(app)
         }
 
-        if (state.wakeWordEnabled || state.alwaysListeningEnabled) {
+        if ((state.wakeWordEnabled || state.alwaysListeningEnabled) && hasRecordAudioPermission()) {
             ZoyaVoiceService.startService(app, inForeground = inForeground)
         } else if (ZoyaVoiceService.isServiceRunning) {
-            ZoyaVoiceService.sendAction(app, ZoyaVoiceService.ACTION_PAUSE_MIC_ONLY)
+            ZoyaVoiceService.sendAction(app, ZoyaVoiceService.ACTION_STOP_LISTENING)
         }
     }
 
@@ -288,18 +288,17 @@ class ZoyaViewModel(application: Application) : AndroidViewModel(application) {
         if (state.floatingOrbOverlay && Settings.canDrawOverlays(app)) {
             FloatingOrbService.ensureOrbAlive(app)
         }
-        if (state.wakeWordEnabled || state.alwaysListeningEnabled || ZoyaVoiceService.isServiceRunning) {
-            if (hasRecordAudioPermission()) {
-                val intent = Intent(app, ZoyaVoiceService::class.java).apply {
-                    action = ZoyaVoiceService.ACTION_APP_BACKGROUND
-                    putExtra(ZoyaVoiceService.EXTRA_CONVERSATION_REMAINING_MS, remainingMs)
-                }
-                runCatching {
-                    if (ZoyaVoiceService.isServiceRunning) {
-                        app.startService(intent)
-                    } else {
-                        ContextCompat.startForegroundService(app, intent)
-                    }
+        val shouldRunVoice = (state.wakeWordEnabled || state.alwaysListeningEnabled) && hasRecordAudioPermission()
+        if (shouldRunVoice || ZoyaVoiceService.isServiceRunning) {
+            val intent = Intent(app, ZoyaVoiceService::class.java).apply {
+                action = ZoyaVoiceService.ACTION_APP_BACKGROUND
+                putExtra(ZoyaVoiceService.EXTRA_CONVERSATION_REMAINING_MS, remainingMs)
+            }
+            runCatching {
+                if (ZoyaVoiceService.isServiceRunning) {
+                    app.startService(intent)
+                } else if (shouldRunVoice) {
+                    ContextCompat.startForegroundService(app, intent)
                 }
             }
         }
@@ -319,7 +318,8 @@ class ZoyaViewModel(application: Application) : AndroidViewModel(application) {
             action == "call_sos" ||
             action.startsWith("send_whatsapp:") ||
             action == "open_whatsapp" ||
-            action == "go_home"
+            action == "go_home" ||
+            action == "global_home"
     }
 
     private fun prepareServicesForExternalAppLaunch() {
@@ -366,14 +366,18 @@ class ZoyaViewModel(application: Application) : AndroidViewModel(application) {
         val checked = hardware.checkAllPermissions().toMutableMap()
         val a11yReady = checked["accessibility"] == true
         checked["screen_scanner"] = _uiState.value.screenPermissionEnabled && a11yReady
+        checked["touch_control"] = _uiState.value.touchControlEnabled && a11yReady
         _uiState.update { it.copy(permissionGrantedMap = checked) }
         viewModelScope.launch {
             val latest = prefs.stateFlow.first()
+            val pointerOn = ZoyaAccessibilityService.instance?.isScreenPointerVisible() == true
+            val hasPendingTap = ZoyaAccessibilityService.instance?.hasPendingTap() == true
             _uiState.update { cur ->
                 val hasNewMessages = latest.chatMessages.size > cur.chatMessages.size ||
                     latest.chatMessages.lastOrNull()?.id != cur.chatMessages.lastOrNull()?.id
                 val syncedMap = cur.permissionGrantedMap.toMutableMap().apply {
                     this["screen_scanner"] = latest.screenPermissionEnabled && a11yReady
+                    this["touch_control"] = latest.touchControlEnabled && a11yReady
                 }
                 cur.copy(
                     alwaysListeningEnabled = latest.alwaysListeningEnabled,
@@ -381,8 +385,17 @@ class ZoyaViewModel(application: Application) : AndroidViewModel(application) {
                     floatingOrbOverlay = latest.floatingOrbOverlay,
                     orb3DEnabled = latest.orb3DEnabled,
                     selectedModel = latest.selectedModel,
-                    geminiApiKey = latest.geminiApiKey.ifBlank { cur.geminiApiKey },
+                    backendBaseUrl = latest.backendBaseUrl,
+                    geminiTtsEnabled = latest.geminiTtsEnabled,
+                    geminiVoiceName = latest.geminiVoiceName,
+                    voicePersonality = latest.voicePersonality,
+                    voiceTone = latest.voiceTone,
+                    speechRate = latest.speechRate,
+                    naturalPauseEnabled = latest.naturalPauseEnabled,
                     screenPermissionEnabled = latest.screenPermissionEnabled,
+                    touchControlEnabled = latest.touchControlEnabled,
+                    touchPointerVisible = pointerOn,
+                    touchPendingTapLabel = if (hasPendingTap) cur.touchPendingTapLabel else null,
                     permissionGrantedMap = syncedMap,
                     chatMessages = if (hasNewMessages) latest.chatMessages else cur.chatMessages,
                     lastLiveTranscript = if (hasNewMessages && latest.lastLiveTranscript.isNotBlank()) latest.lastLiveTranscript else cur.lastLiveTranscript,
@@ -483,6 +496,11 @@ class ZoyaViewModel(application: Application) : AndroidViewModel(application) {
 
     fun toggleAlwaysListening(enabled: Boolean? = null) {
         val next = enabled ?: !_uiState.value.alwaysListeningEnabled
+        val app = getApplication<Application>()
+        if (next && !hasRecordAudioPermission()) {
+            _uiState.update { it.copy(apiErrorBanner = "Microphone permission allow karein.") }
+            return
+        }
         _uiState.update {
             it.copy(
                 alwaysListeningEnabled = next,
@@ -490,14 +508,12 @@ class ZoyaViewModel(application: Application) : AndroidViewModel(application) {
             )
         }
         persist()
-        val app = getApplication<Application>()
         if (next) {
             syncVoiceService(inForeground = isAppInForeground)
+            ZoyaVoiceService.sendAction(app, ZoyaVoiceService.ACTION_START_LISTENING)
             FloatingOrbService.refreshOrb(app)
             if (isAppInForeground) {
                 scheduleContinuousMic(200L)
-            } else {
-                ZoyaVoiceService.sendAction(app, ZoyaVoiceService.ACTION_START_ORB_LISTENING)
             }
         } else {
             continuousMicJob?.cancel()
@@ -506,10 +522,28 @@ class ZoyaViewModel(application: Application) : AndroidViewModel(application) {
             hardware.stopListening()
             _uiState.update { it.copy(isListening = false, conversationModeActive = false, conversationSecondsLeft = 0) }
             if (ZoyaVoiceService.isServiceRunning) {
-                ZoyaVoiceService.sendAction(app, ZoyaVoiceService.ACTION_PAUSE_MIC_ONLY)
+                ZoyaVoiceService.sendAction(app, ZoyaVoiceService.ACTION_STOP_LISTENING)
             }
             FloatingOrbService.refreshOrb(app)
         }
+    }
+
+    fun resumeListeningFromNotification() {
+        val app = getApplication<Application>()
+        if (!hasRecordAudioPermission()) {
+            _uiState.update { it.copy(apiErrorBanner = "Microphone permission allow karein.") }
+            return
+        }
+        _uiState.update {
+            it.copy(
+                wakeWordEnabled = true,
+                alwaysListeningEnabled = true
+            )
+        }
+        persist()
+        syncVoiceService(inForeground = true)
+        ZoyaVoiceService.sendAction(app, ZoyaVoiceService.ACTION_START_LISTENING)
+        FloatingOrbService.refreshOrb(app)
     }
 
     fun setFastMode(enabled: Boolean) {
@@ -523,46 +557,46 @@ class ZoyaViewModel(application: Application) : AndroidViewModel(application) {
         persist()
     }
 
-    fun setGeminiApiKey(key: String) {
-        val clean = key.trim()
-        if (clean.isBlank()) {
-            _uiState.update {
-                it.copy(
-                    geminiApiKey = "",
-                    apiKeyStatus = ApiKeyStatus.UNSET,
-                    apiKeyStatusMessage = "No key to check.",
-                    apiErrorBanner = null
-                )
-            }
-            persist()
-            return
-        }
-
+    fun setBackendBaseUrl(url: String) {
+        val clean = prefs.setBackendBaseUrlSync(url)
         _uiState.update {
             it.copy(
-                geminiApiKey = clean,
+                backendBaseUrl = clean,
                 apiKeyStatus = ApiKeyStatus.CHECKING,
-                apiKeyStatusMessage = "Checking Gemini API key...",
+                apiKeyStatusMessage = "Checking backend connection...",
                 apiErrorBanner = null
             )
         }
         persist()
+        checkBackendHealth()
+    }
 
+    fun checkBackendHealth() {
+        _uiState.update {
+            it.copy(
+                apiKeyStatus = ApiKeyStatus.CHECKING,
+                apiKeyStatusMessage = "Checking secure backend..."
+            )
+        }
         viewModelScope.launch {
-            val (ok, msg) = gemini.verifyApiKey(clean)
-            if (_uiState.value.geminiApiKey == clean) {
-                _uiState.update {
-                    it.copy(
-                        apiKeyStatus = if (ok) ApiKeyStatus.WORKING else ApiKeyStatus.INVALID,
-                        apiKeyStatusMessage = msg
-                    )
-                }
+            val (ok, msg) = gemini.checkBackendStatus(_uiState.value.backendBaseUrl)
+            _uiState.update {
+                it.copy(
+                    apiKeyStatus = if (ok) ApiKeyStatus.WORKING else ApiKeyStatus.INVALID,
+                    apiKeyStatusMessage = msg
+                )
             }
         }
     }
 
     fun setVoiceSettings(rate: Float, pitch: Float) {
-        _uiState.update { it.copy(cuteVoiceEnabled = false, speechRate = rate, speechPitch = pitch) }
+        _uiState.update {
+            it.copy(
+                cuteVoiceEnabled = false,
+                speechRate = rate.coerceIn(0.70f, 1.40f),
+                speechPitch = pitch.coerceIn(0.80f, 1.40f)
+            )
+        }
         persist()
     }
 
@@ -570,16 +604,63 @@ class ZoyaViewModel(application: Application) : AndroidViewModel(application) {
         _uiState.update {
             it.copy(
                 cuteVoiceEnabled = enabled,
-                speechRate = if (enabled) 1.0f else it.speechRate,
-                speechPitch = if (enabled) 1.0f else it.speechPitch
+                geminiTtsEnabled = if (enabled) true else it.geminiTtsEnabled,
+                speechRate = if (enabled) ZoyaPreferences.DEFAULT_SPEECH_RATE else it.speechRate,
+                speechPitch = if (enabled) 1.0f else it.speechPitch,
+                naturalPauseEnabled = if (enabled) true else it.naturalPauseEnabled
             )
         }
+        persist()
+    }
+
+    fun setGeminiTtsEnabled(enabled: Boolean) {
+        _uiState.update { it.copy(geminiTtsEnabled = enabled) }
+        persist()
+    }
+
+    fun selectVoiceName(voiceId: String) {
+        val normalized = ZoyaPreferences.normalizeVoiceName(voiceId)
+        _uiState.update { it.copy(geminiVoiceName = normalized, geminiTtsEnabled = true) }
+        persist()
+    }
+
+    fun selectVoicePersonality(personality: String) {
+        val normalized = ZoyaPreferences.normalizePersonality(personality)
+        _uiState.update { it.copy(voicePersonality = normalized) }
+        persist()
+    }
+
+    fun selectVoiceTone(tone: String) {
+        val normalized = ZoyaPreferences.normalizeTone(tone)
+        _uiState.update { it.copy(voiceTone = normalized) }
         persist()
     }
 
     fun setNaturalPauseEnabled(enabled: Boolean) {
         _uiState.update { it.copy(naturalPauseEnabled = enabled) }
         persist()
+    }
+
+    fun testZoyaVoice(sampleText: String, languageOverride: TalkLanguage? = null) {
+        val s = _uiState.value
+        val targetLang = languageOverride ?: s.selectedLanguage
+        _uiState.update {
+            it.copy(voiceTestStatus = "Synthesizing with Gemini 3.8 Flash TTS (${s.geminiVoiceName})...")
+        }
+        hardware.speak(
+            text = sampleText,
+            language = targetLang,
+            rate = s.speechRate,
+            pitch = s.speechPitch,
+            cuteVoiceEnabled = s.cuteVoiceEnabled,
+            naturalPauseEnabled = s.naturalPauseEnabled,
+            voiceName = s.geminiVoiceName,
+            personality = s.voicePersonality,
+            tone = s.voiceTone,
+            geminiTtsEnabled = s.geminiTtsEnabled
+        ) { _, statusMessage ->
+            _uiState.update { it.copy(voiceTestStatus = statusMessage) }
+        }
     }
 
     fun set3DOrb(enabled: Boolean) {
@@ -709,6 +790,15 @@ class ZoyaViewModel(application: Application) : AndroidViewModel(application) {
                 when {
                     yes -> "open_downloaded_app:${state.pendingOpenDownloadedApp}"
                     no -> "cancel_open_downloaded_app"
+                    else -> null
+                }
+            }
+            (ZoyaAccessibilityService.instance?.hasPendingTap() == true || state.touchPendingTapLabel != null) -> {
+                val yes = Regex("(?i)^(?:haan|ha|han|ji|yes|ok|okay|tap\\s*kar|click\\s*kar|kar\\s*do|bhej\\s*do|please)\\b").containsMatchIn(clean)
+                val no = Regex("(?i)^(?:nahi|na|no|cancel|mat\\s*kar|rehne\\s*do|ruk|stop)\\b").containsMatchIn(clean)
+                when {
+                    yes -> "touch_confirm_tap"
+                    no -> "touch_cancel_tap"
                     else -> null
                 }
             }
@@ -968,8 +1058,7 @@ class ZoyaViewModel(application: Application) : AndroidViewModel(application) {
                 memories = state.memories,
                 history = state.chatMessages,
                 model = selectedModelFromPrefs,
-                fastMode = state.fastMode,
-                apiKeyOverride = state.geminiApiKey
+                fastMode = state.fastMode
             )
 
             if (result.error != null) {
@@ -1092,9 +1181,11 @@ class ZoyaViewModel(application: Application) : AndroidViewModel(application) {
     private fun extractWakeWord(spoken: String): Pair<Boolean, String> {
         val custom = _uiState.value.assistantName.trim().lowercase(Locale.ROOT).ifBlank { "zoya" }
         val aliases = listOf(
-            "hey $custom", "hi $custom", "ok $custom", "hello $custom", "oye $custom", "suno $custom", custom,
-            "hey zoya", "hi zoya", "ok zoya", "hello zoya", "oye zoya", "suno zoya", "zoya",
-            "हे जोया", "हे ज़ोया", "हाय जोया", "ओके जोया", "सुनो जोया", "जोया", "ज़ोया"
+            "hey $custom", "he $custom", "hi $custom", "ok $custom", "okay $custom",
+            "hello $custom", "oye $custom", "suno $custom", "sun $custom", custom,
+            "hey zoya", "he zoya", "a zoya", "hey joya", "hey zoa", "hey zoeya", "hey jaya", "hey zia", "hey so ya",
+            "hi zoya", "ok zoya", "okay zoya", "hello zoya", "oye zoya", "suno zoya", "sun zoya", "zoya", "joya",
+            "हे जोया", "हे ज़ोया", "हे झोया", "हाय जोया", "ओके जोया", "सुनो जोया", "जोया", "ज़ोया"
         ).distinct().sortedByDescending { it.length }
 
         val lower = spoken.trim().lowercase(Locale.ROOT)
@@ -1252,8 +1343,7 @@ class ZoyaViewModel(application: Application) : AndroidViewModel(application) {
                 assistantName = state.assistantName,
                 mood = mood,
                 language = state.selectedLanguage,
-                model = selectedModelFromPrefs,
-                apiKeyOverride = state.geminiApiKey
+                model = selectedModelFromPrefs
             )
             _uiState.update { it.copy(isThinking = false) }
             if (result.error != null) {
@@ -1299,8 +1389,7 @@ class ZoyaViewModel(application: Application) : AndroidViewModel(application) {
                 mood = mood,
                 language = state.selectedLanguage,
                 remindersText = remindersText,
-                model = selectedModelFromPrefs,
-                apiKeyOverride = state.geminiApiKey
+                model = selectedModelFromPrefs
             )
             val text = if (result.error != null || result.reply.isBlank()) {
                 buildLocalMorningGreeting()
@@ -1328,7 +1417,11 @@ class ZoyaViewModel(application: Application) : AndroidViewModel(application) {
             rate = s.speechRate,
             pitch = s.speechPitch,
             cuteVoiceEnabled = s.cuteVoiceEnabled,
-            naturalPauseEnabled = s.naturalPauseEnabled
+            naturalPauseEnabled = s.naturalPauseEnabled,
+            voiceName = s.geminiVoiceName,
+            personality = s.voicePersonality,
+            tone = s.voiceTone,
+            geminiTtsEnabled = s.geminiTtsEnabled
         )
     }
 
@@ -1337,7 +1430,11 @@ class ZoyaViewModel(application: Application) : AndroidViewModel(application) {
         hardware.speakCute(
             text = text,
             lang = lang,
-            naturalPauseEnabled = s.naturalPauseEnabled
+            naturalPauseEnabled = s.naturalPauseEnabled,
+            voiceName = s.geminiVoiceName,
+            personality = s.voicePersonality,
+            tone = s.voiceTone,
+            geminiTtsEnabled = s.geminiTtsEnabled
         )
     }
 
@@ -2318,6 +2415,7 @@ class ZoyaViewModel(application: Application) : AndroidViewModel(application) {
         val checked = hardware.checkAllPermissions().toMutableMap()
         val a11yReady = checked["accessibility"] == true
         checked["screen_scanner"] = enabled && a11yReady
+        checked["touch_control"] = _uiState.value.touchControlEnabled && a11yReady
         _uiState.update {
             it.copy(
                 screenPermissionEnabled = enabled,
@@ -2328,6 +2426,115 @@ class ZoyaViewModel(application: Application) : AndroidViewModel(application) {
         if (enabled && !a11yReady && openAccessibilityIfNeeded) {
             hardware.openSpecialPermissionSettings("accessibility")
         }
+    }
+
+    fun setTouchControlEnabled(enabled: Boolean, openAccessibilityIfNeeded: Boolean = true) {
+        val checked = hardware.checkAllPermissions().toMutableMap()
+        val a11yReady = checked["accessibility"] == true
+        checked["screen_scanner"] = _uiState.value.screenPermissionEnabled && a11yReady
+        checked["touch_control"] = enabled && a11yReady
+        if (!enabled) {
+            hardware.hideTouchPointer()
+        }
+        _uiState.update {
+            it.copy(
+                touchControlEnabled = enabled,
+                touchPointerVisible = if (!enabled) false else it.touchPointerVisible,
+                touchPendingTapLabel = if (!enabled) null else it.touchPendingTapLabel,
+                permissionGrantedMap = checked
+            )
+        }
+        persist()
+        if (enabled && !a11yReady && openAccessibilityIfNeeded) {
+            speakText("Isse Zoya aapke bolne par screen pe tap / type kar payegi")
+            hardware.openSpecialPermissionSettings("accessibility")
+        }
+    }
+
+    fun toggleTouchPointerFromUi(show: Boolean): String {
+        val enabled = _uiState.value.touchControlEnabled
+        val res = if (show) {
+            hardware.showTouchPointer(enabled)
+        } else {
+            hardware.hideTouchPointer()
+        }
+        _uiState.update {
+            it.copy(
+                touchPointerVisible = if (show) res.executed else false,
+                touchPendingTapLabel = if (!show) null else it.touchPendingTapLabel
+            )
+        }
+        return res.reply
+    }
+
+    fun moveTouchPointerFromUi(direction: String, strong: Boolean = false): String {
+        val res = hardware.moveTouchPointer(_uiState.value.touchControlEnabled, direction, strong)
+        if (res.executed) {
+            _uiState.update { it.copy(touchPointerVisible = true) }
+        }
+        return res.reply
+    }
+
+    fun prepareTouchTapFromUi(target: String = ""): String {
+        val res = hardware.prepareTouchTap(_uiState.value.touchControlEnabled, target)
+        if (res.executed) {
+            _uiState.update {
+                it.copy(
+                    touchPointerVisible = true,
+                    touchPendingTapLabel = target.ifBlank { "Yahan" }
+                )
+            }
+            speakText(res.reply)
+        } else {
+            speakText(res.reply)
+        }
+        return res.reply
+    }
+
+    fun confirmPendingTouchTapFromUi(): String {
+        val res = hardware.confirmTouchTap(_uiState.value.touchControlEnabled)
+        _uiState.update {
+            it.copy(
+                touchPendingTapLabel = null,
+                touchPointerVisible = ZoyaAccessibilityService.instance?.isScreenPointerVisible() == true
+            )
+        }
+        speakText(res.reply)
+        return res.reply
+    }
+
+    fun cancelPendingTouchTapFromUi(): String {
+        val res = hardware.cancelTouchTap()
+        _uiState.update { it.copy(touchPendingTapLabel = null) }
+        speakText(res.reply)
+        return res.reply
+    }
+
+    fun typeWithTouchControlFromUi(text: String): String {
+        val res = hardware.typeWithTouchControl(_uiState.value.touchControlEnabled, text)
+        if (res.executed) {
+            _uiState.update { it.copy(touchPointerVisible = true) }
+        }
+        speakText(res.reply)
+        return res.reply
+    }
+
+    fun clearWithTouchControlFromUi(): String {
+        val res = hardware.clearWithTouchControl(_uiState.value.touchControlEnabled)
+        speakText(res.reply)
+        return res.reply
+    }
+
+    fun scrollWithTouchControlFromUi(scrollUp: Boolean): String {
+        val res = hardware.scrollWithTouchControl(_uiState.value.touchControlEnabled, scrollUp)
+        speakText(res.reply)
+        return res.reply
+    }
+
+    fun backWithTouchControlFromUi(): String {
+        val res = hardware.backWithTouchControl(_uiState.value.touchControlEnabled)
+        speakText(res.reply)
+        return res.reply
     }
 
     fun isOfflineEffective(state: ZoyaUiState = _uiState.value): Boolean =
@@ -2899,6 +3106,28 @@ class ZoyaViewModel(application: Application) : AndroidViewModel(application) {
                 navigateTo(AppScreen.SCREEN_SCANNER)
                 return ActionExecutionResult(true, "Ho gaya Boss, Screen Scanner khol diya!")
             }
+            "enable_touch_control" -> {
+                setTouchControlEnabled(true, openAccessibilityIfNeeded = true)
+                return if (hardware.isTouchControlPermissionReady(true)) {
+                    ActionExecutionResult(
+                        true,
+                        "Ho gaya Boss, Zoya Touch Control ON kar diya! Ab main aapke bolne par screen pe tap / type kar sakti hu"
+                    )
+                } else {
+                    ActionExecutionResult(
+                        true,
+                        "Boss, Accessibility settings khol di hai, wahan Zoya Touch Control ON karo. Isse Zoya aapke bolne par screen pe tap / type kar payegi"
+                    )
+                }
+            }
+            "disable_touch_control" -> {
+                setTouchControlEnabled(false, openAccessibilityIfNeeded = false)
+                return ActionExecutionResult(true, "Ho gaya Boss, Zoya Touch Control OFF kar diya")
+            }
+            "open_touch_control" -> {
+                navigateTo(AppScreen.TOUCH_CONTROL)
+                return ActionExecutionResult(true, "Ho gaya Boss, Zoya Touch Control khol diya!")
+            }
             "screen_scan" -> {
                 val res = hardware.scanCurrentScreen(_uiState.value.screenPermissionEnabled)
                 _uiState.update { it.copy(lastScreenScanSummary = res.reply) }
@@ -3227,13 +3456,33 @@ class ZoyaViewModel(application: Application) : AndroidViewModel(application) {
                         }
                     }
                 }
-            }
+            },
+            touchControlEnabled = _uiState.value.touchControlEnabled
         )
 
         if (action == "brightness_full") {
             _uiState.update { it.copy(hardwareState = it.hardwareState.copy(brightness = 1.0f)) }
         } else if (action == "brightness_low") {
             _uiState.update { it.copy(hardwareState = it.hardwareState.copy(brightness = 0.25f)) }
+        }
+
+        if (action == "touch_confirm_tap" || action == "touch_cancel_tap" || action == "touch_pointer_hide") {
+            _uiState.update {
+                it.copy(
+                    touchPendingTapLabel = null,
+                    touchPointerVisible = ZoyaAccessibilityService.instance?.isScreenPointerVisible() == true
+                )
+            }
+        } else if ((action.startsWith("touch_prepare_tap:") || action == "touch_prepare_send") && outcome.executed) {
+            val lbl = if (action == "touch_prepare_send") "Send" else action.removePrefix("touch_prepare_tap:").trim().ifBlank { "Yahan" }
+            _uiState.update {
+                it.copy(
+                    touchPendingTapLabel = lbl,
+                    touchPointerVisible = true
+                )
+            }
+        } else if ((action == "touch_pointer_show" || action.startsWith("touch_pointer_move:") || action.startsWith("touch_type:")) && outcome.executed) {
+            _uiState.update { it.copy(touchPointerVisible = true) }
         }
 
         return outcome

@@ -125,7 +125,7 @@ export const ZOYA_PERMISSIONS: PermissionSpec[] = [
   { id: 'contacts_call_sms', title: 'Contacts, Call & SMS', subtitle: 'Naam se call/WhatsApp, SMS' },
   { id: 'camera', title: 'Camera', subtitle: 'Live camera: Zoya dekhti hai', browserApi: 'camera' },
   { id: 'bluetooth', title: 'Bluetooth (nearby devices)', subtitle: 'Bluetooth on/off khud' },
-  { id: 'accessibility', title: 'Accessibility (sab se zaroori)', subtitle: 'WhatsApp send, YouTube, lock' },
+  { id: 'accessibility', title: 'Zoya Touch Control (Accessibility)', subtitle: 'Isse Zoya aapke bolne par screen pe tap / type kar payegi' },
   { id: 'notification_access', title: 'Notification access', subtitle: 'Auto reply, edge lighting' },
   { id: 'overlay', title: 'Display over other apps', subtitle: 'Floating orb, edge lighting' },
   { id: 'battery', title: 'Battery: unrestricted', subtitle: 'Hey Zoya hamesha on' },
@@ -134,6 +134,7 @@ export const ZOYA_PERMISSIONS: PermissionSpec[] = [
   { id: 'write_settings', title: 'Modify system settings', subtitle: 'Voice se brightness' },
   { id: 'media_storage', title: 'Storage / Downloaded Music', subtitle: 'Vidmate downloaded gaane search & play' },
   { id: 'screen_scanner', title: 'Screen Dekhne Ki Permission', subtitle: 'Accessibility + Screen Capture (Zoya screen dekhegi)' },
+  { id: 'touch_control', title: 'Zoya Touch Control', subtitle: 'Isse Zoya aapke bolne par screen pe tap / type kar payegi' },
   { id: 'device_admin', title: 'Device Admin (Phone Lock)', subtitle: 'Device Admin se Phone Lock karne ke liye' },
 ];
 
@@ -179,6 +180,30 @@ export const DEFAULT_INITIAL_CHAT_MESSAGES = [
   },
 ];
 
+export const ZOYA_GEMINI_VOICES = [
+  { id: 'Achernar', label: 'Achernar (Default)', desc: 'Soft, gentle, warm & affectionate female' },
+  { id: 'Aoede', label: 'Aoede', desc: 'Sweet, melodic & expressive female' },
+  { id: 'Leda', label: 'Leda', desc: 'Calm, youthful & tender female' },
+  { id: 'Kore', label: 'Kore', desc: 'Clear, friendly & balanced female' },
+  { id: 'Zephyr', label: 'Zephyr', desc: 'Breezy, bright & cheerful female' },
+  { id: 'Sulafat', label: 'Sulafat', desc: 'Warm, soothing & comforting female' },
+  { id: 'Vindemiatrix', label: 'Vindemiatrix', desc: 'Gentle, poised & serene female' },
+] as const;
+
+export const ZOYA_VOICE_PERSONALITIES = [
+  'Soft and Gentle',
+  'Sweet and Caring',
+  'Calm Bestie',
+  'Warm Companion',
+] as const;
+
+export const ZOYA_VOICE_TONES = [
+  'Sweet, warm, calm and friendly',
+  'Tender, affectionate and soothing',
+  'Gentle, smiling and lighthearted',
+  'Peaceful, soft-spoken and reassuring',
+] as const;
+
 export const DEFAULT_PERSISTENT_STATE: ZoyaPersistentSettings = {
   userName: 'Suraj Boss',
   assistantName: 'Zoya',
@@ -190,10 +215,13 @@ export const DEFAULT_PERSISTENT_STATE: ZoyaPersistentSettings = {
   wakeWordEnabled: true,
   fastMode: true,
   selectedModel: 'gemini-3.5-flash-lite',
-  geminiApiKey: '',
   cuteVoiceEnabled: true,
   naturalPauseEnabled: true,
-  speechRate: 1.0,
+  geminiTtsEnabled: true,
+  geminiVoiceName: 'Achernar',
+  voicePersonality: 'Soft and Gentle',
+  voiceTone: 'Sweet, warm, calm and friendly',
+  speechRate: 0.9,
   speechPitch: 1.0,
   orb3DEnabled: true,
   floatingOrbOverlay: true,
@@ -214,6 +242,7 @@ export const DEFAULT_PERSISTENT_STATE: ZoyaPersistentSettings = {
   autoCareScreenAutoOffEnabled: true,
   autoCareThresholdMinutes: 45,
   screenPermissionEnabled: false,
+  touchControlEnabled: false,
   voiceLockEnabled: false,
   voiceLockPin: '4747',
   voiceLockSecretWord: 'Khul ja Zoya',
@@ -237,6 +266,7 @@ export const DEFAULT_PERSISTENT_STATE: ZoyaPersistentSettings = {
     write_settings: true,
     media_storage: true,
     screen_scanner: false,
+    touch_control: false,
     device_admin: true,
   },
   hardwareState: {

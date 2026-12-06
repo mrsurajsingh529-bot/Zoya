@@ -30,17 +30,23 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.DrawerValue
 import androidx.compose.material3.ModalNavigationDrawer
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberDrawerState
+import androidx.compose.ui.unit.dp
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
@@ -105,6 +111,7 @@ import com.example.ui.screens.RemindersScreen
 import com.example.ui.screens.ScreenScannerScreen
 import com.example.ui.screens.SettingsScreen
 import com.example.ui.screens.ThemesScreen
+import com.example.ui.screens.TouchControlScreen
 import com.example.ui.screens.TouchGuardAlarmOverlay
 import com.example.ui.screens.TouchGuardScreen
 import com.example.ui.screens.VoiceLockScreen
@@ -360,7 +367,11 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         actionHelper = DeviceHardwareHelper(this)
-        if (!hasMissingActionPermissions()) {
+        val hasMicPerm = ContextCompat.checkSelfPermission(
+            this,
+            Manifest.permission.RECORD_AUDIO
+        ) == PackageManager.PERMISSION_GRANTED
+        if (hasMicPerm) {
             ZoyaVoiceService.startService(this, inForeground = true)
             requestBatteryOptimizationExemptionIfNeeded()
         }
@@ -394,6 +405,47 @@ class MainActivity : ComponentActivity() {
                 val vm = ViewModelProvider(this)[ZoyaViewModel::class.java]
                 vm.activateConversationWindow(30)
                 vm.scheduleContinuousMic(250L)
+            }
+        }
+        if (intent?.getBooleanExtra(ZoyaVoiceService.EXTRA_REQUEST_AUDIO_PERMISSION, false) == true) {
+            intent.removeExtra(ZoyaVoiceService.EXTRA_REQUEST_AUDIO_PERMISSION)
+            val needed = buildList {
+                add(Manifest.permission.RECORD_AUDIO)
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    add(Manifest.permission.POST_NOTIFICATIONS)
+                }
+            }.filter {
+                ContextCompat.checkSelfPermission(this, it) != PackageManager.PERMISSION_GRANTED
+            }
+            if (needed.isNotEmpty()) {
+                actionPermissionLauncher.launch(needed.toTypedArray())
+            }
+        }
+        if (intent?.getBooleanExtra(ZoyaVoiceService.EXTRA_RESUME_LISTENING_FROM_NOTIFICATION, false) == true) {
+            intent.removeExtra(ZoyaVoiceService.EXTRA_RESUME_LISTENING_FROM_NOTIFICATION)
+            val hasMic = ContextCompat.checkSelfPermission(
+                this,
+                Manifest.permission.RECORD_AUDIO
+            ) == PackageManager.PERMISSION_GRANTED
+            if (!hasMic) {
+                val needed = buildList {
+                    add(Manifest.permission.RECORD_AUDIO)
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                        add(Manifest.permission.POST_NOTIFICATIONS)
+                    }
+                }.filter {
+                    ContextCompat.checkSelfPermission(this, it) != PackageManager.PERMISSION_GRANTED
+                }
+                if (needed.isNotEmpty()) {
+                    actionPermissionLauncher.launch(needed.toTypedArray())
+                }
+            } else {
+                runCatching {
+                    ViewModelProvider(this)[ZoyaViewModel::class.java].resumeListeningFromNotification()
+                }
+                window?.decorView?.postDelayed({
+                    runCatching { moveTaskToBack(true) }
+                }, 350L)
             }
         }
         if (intent?.getBooleanExtra(TouchGuardService.EXTRA_OPEN_TOUCH_GUARD, false) == true) {
@@ -625,6 +677,14 @@ fun ZoyaApp(viewModel: ZoyaViewModel = viewModel()) {
     val scope = rememberCoroutineScope()
     val hostActivity = LocalContext.current as? MainActivity
     var showStartupPermPrompt by remember { mutableStateOf(hostActivity?.hasMissingActionPermissions() == true) }
+    var showMiuiBackgroundPrompt by remember {
+        mutableStateOf(
+            hostActivity != null &&
+                hostActivity.hasMissingActionPermissions().not() &&
+                viewModel.hardware.isXiaomiMiuiDevice() &&
+                !viewModel.hardware.hasSeenMiuiBackgroundSetupPrompt()
+        )
+    }
 
     LaunchedEffect(isDarkMode) {
         val style = if (isDarkMode) {
@@ -732,6 +792,7 @@ fun ZoyaApp(viewModel: ZoyaViewModel = viewModel()) {
                         AppScreen.DEVICE_CONTROLS -> DeviceControlsScreen(state, theme, viewModel)
                         AppScreen.AUTO_CARE -> AutoCareScreen(state, theme, viewModel)
                         AppScreen.SCREEN_SCANNER -> ScreenScannerScreen(state, theme, viewModel)
+                        AppScreen.TOUCH_CONTROL -> TouchControlScreen(state, theme, viewModel)
                         AppScreen.CREATOR_LINKS -> CreatorLinksScreen(state, theme, viewModel)
                     }
                 }
@@ -946,6 +1007,75 @@ fun ZoyaApp(viewModel: ZoyaViewModel = viewModel()) {
                 },
                 dismissButton = {
                     TextButton(onClick = { showStartupPermPrompt = false }) {
+                        Text("Baad Mein", color = Color.White.copy(alpha = 0.72f))
+                    }
+                }
+            )
+        }
+        if (showMiuiBackgroundPrompt && !showStartupPermPrompt && !state.isPhoneLocked && !state.touchGuardAlarmActive && !state.findMyPhoneActive && !state.incomingCallActive) {
+            AlertDialog(
+                onDismissRequest = {
+                    viewModel.hardware.markMiuiBackgroundSetupPromptShown()
+                    showMiuiBackgroundPrompt = false
+                },
+                containerColor = theme.surface,
+                title = {
+                    Text(
+                        text = "Xiaomi / MIUI Background Setup",
+                        color = Color.White,
+                        fontWeight = FontWeight.Bold
+                    )
+                },
+                text = {
+                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Text(
+                            text = "YouTube ya WhatsApp kholne par Zoya band na ho iske liye MIUI Autostart ON aur Battery Saver 'No restrictions' par set karein:",
+                            color = Color.White.copy(alpha = 0.86f),
+                            fontSize = 13.sp
+                        )
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            OutlinedButton(
+                                onClick = {
+                                    viewModel.hardware.markMiuiBackgroundSetupPromptShown()
+                                    viewModel.hardware.openMiuiAutostartSettings(hostActivity)
+                                },
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Text("Autostart", color = Color.White, fontSize = 12.sp)
+                            }
+                            OutlinedButton(
+                                onClick = {
+                                    viewModel.hardware.markMiuiBackgroundSetupPromptShown()
+                                    viewModel.hardware.openMiuiBatterySaverSettings(hostActivity)
+                                },
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Text("No Battery Limit", color = Color.White, fontSize = 12.sp)
+                            }
+                        }
+                    }
+                },
+                confirmButton = {
+                    Button(
+                        onClick = {
+                            viewModel.hardware.markMiuiBackgroundSetupPromptShown()
+                            showMiuiBackgroundPrompt = false
+                        },
+                        colors = ButtonDefaults.buttonColors(containerColor = theme.accent)
+                    ) {
+                        Text("Samajh Gaya", color = Color.White, fontWeight = FontWeight.Bold)
+                    }
+                },
+                dismissButton = {
+                    TextButton(
+                        onClick = {
+                            viewModel.hardware.markMiuiBackgroundSetupPromptShown()
+                            showMiuiBackgroundPrompt = false
+                        }
+                    ) {
                         Text("Baad Mein", color = Color.White.copy(alpha = 0.72f))
                     }
                 }

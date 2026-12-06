@@ -1,5 +1,6 @@
 package com.example.system
 
+import android.Manifest
 import android.animation.ObjectAnimator
 import android.animation.PropertyValuesHolder
 import android.animation.ValueAnimator
@@ -10,6 +11,7 @@ import android.app.PendingIntent
 import android.app.Service
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
 import android.graphics.Color
 import android.graphics.Outline
@@ -109,8 +111,8 @@ class FloatingOrbService : Service() {
 
                 updateNotification()
 
-                if (isMicActive(state) && !ZoyaVoiceService.isServiceRunning) {
-                    ZoyaVoiceService.startService(applicationContext, inForeground = false)
+                if (isMicActive(state) && !ZoyaVoiceService.isServiceRunning && hasRecordAudioPermission()) {
+                    ZoyaVoiceService.startStandbyOrListeningFromBackground(applicationContext)
                 }
             }
         }
@@ -151,6 +153,13 @@ class FloatingOrbService : Service() {
 
     private fun isMicActive(state: ZoyaUiState): Boolean {
         return state.alwaysListeningEnabled || state.wakeWordEnabled
+    }
+
+    private fun hasRecordAudioPermission(): Boolean {
+        return ContextCompat.checkSelfPermission(
+            this,
+            Manifest.permission.RECORD_AUDIO
+        ) == PackageManager.PERMISSION_GRANTED
     }
 
     private fun createNotificationChannel() {
@@ -535,6 +544,14 @@ class FloatingOrbService : Service() {
     private fun toggleMicFromOrb() {
         val nextMicOn = !isMicActive(currentState)
         serviceScope.launch {
+            if (nextMicOn && !hasRecordAudioPermission()) {
+                val permIntent = Intent(this@FloatingOrbService, MainActivity::class.java).apply {
+                    flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP
+                    putExtra(ZoyaVoiceService.EXTRA_REQUEST_AUDIO_PERMISSION, true)
+                }
+                runCatching { startActivity(permIntent) }
+                return@launch
+            }
             val updated = currentState.copy(
                 alwaysListeningEnabled = nextMicOn,
                 wakeWordEnabled = nextMicOn
@@ -544,10 +561,9 @@ class FloatingOrbService : Service() {
             applyOrbVisualState()
             updateNotification()
             if (nextMicOn) {
-                ZoyaVoiceService.startService(applicationContext, inForeground = false)
-                ZoyaVoiceService.sendAction(applicationContext, ZoyaVoiceService.ACTION_START_ORB_LISTENING)
+                ZoyaVoiceService.sendAction(applicationContext, ZoyaVoiceService.ACTION_START_LISTENING)
             } else {
-                ZoyaVoiceService.sendAction(applicationContext, ZoyaVoiceService.ACTION_PAUSE_MIC_ONLY)
+                ZoyaVoiceService.sendAction(applicationContext, ZoyaVoiceService.ACTION_STOP_LISTENING)
             }
         }
     }

@@ -203,8 +203,14 @@ object ZoyaCatalogs {
         ),
         PermissionSpec(
             id = "accessibility",
-            title = "Accessibility (sab se zaroori)",
-            subtitle = "WhatsApp send, YouTube, lock",
+            title = "Zoya Touch Control (Accessibility)",
+            subtitle = "Isse Zoya aapke bolne par screen pe tap / type kar payegi",
+            specialKind = "accessibility"
+        ),
+        PermissionSpec(
+            id = "touch_control",
+            title = "Touch & Type Voice Control",
+            subtitle = "Isse Zoya aapke bolne par screen pe tap / type kar payegi",
             specialKind = "accessibility"
         ),
         PermissionSpec(
@@ -441,6 +447,30 @@ object ZoyaCatalogs {
         lastBoreIndex = chosen
         return boreActivities[chosen]
     }
+
+    val geminiVoices: List<GeminiVoiceOption> = listOf(
+        GeminiVoiceOption("Achernar", "Achernar (Default)", "Soft, gentle, warm & affectionate female"),
+        GeminiVoiceOption("Aoede", "Aoede", "Sweet, melodic & expressive female"),
+        GeminiVoiceOption("Leda", "Leda", "Calm, youthful & tender female"),
+        GeminiVoiceOption("Kore", "Kore", "Clear, friendly & balanced female"),
+        GeminiVoiceOption("Zephyr", "Zephyr", "Breezy, bright & cheerful female"),
+        GeminiVoiceOption("Sulafat", "Sulafat", "Warm, soothing & comforting female"),
+        GeminiVoiceOption("Vindemiatrix", "Vindemiatrix", "Gentle, poised & serene female")
+    )
+
+    val voicePersonalities: List<String> = listOf(
+        "Soft and Gentle",
+        "Sweet and Caring",
+        "Calm Bestie",
+        "Warm Companion"
+    )
+
+    val voiceTones: List<String> = listOf(
+        "Sweet, warm, calm and friendly",
+        "Tender, affectionate and soothing",
+        "Gentle, smiling and lighthearted",
+        "Peaceful, soft-spoken and reassuring"
+    )
 
     fun getTheme(id: String): ZoyaTheme = themes.find { it.id == id } ?: themes.first()
     fun getAvatar(id: String): ZoyaAvatar = avatars.find { it.id == id } ?: avatars.first()
