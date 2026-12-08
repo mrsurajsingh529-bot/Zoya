@@ -8,12 +8,14 @@ import android.app.AppOpsManager
 import android.app.DownloadManager
 import android.app.admin.DevicePolicyManager
 import android.app.usage.UsageStatsManager
+import android.content.BroadcastReceiver
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.content.pm.ApplicationInfo
 import android.content.pm.PackageManager
+import android.database.ContentObserver
 import android.graphics.Bitmap
 import android.hardware.Sensor
 import android.hardware.SensorEvent
@@ -30,6 +32,7 @@ import android.content.ContentUris
 import android.location.Location
 import android.location.LocationManager
 import android.media.AudioAttributes
+import android.media.AudioFocusRequest
 import android.media.AudioFormat
 import android.media.AudioManager
 import android.media.AudioTrack
@@ -62,6 +65,7 @@ import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
 import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
+import android.speech.tts.Voice
 import android.telecom.TelecomManager
 import android.telephony.SmsManager
 import android.view.KeyEvent
@@ -75,8 +79,10 @@ import com.example.R
 import com.example.ai.GeminiClient
 import com.example.data.BatteryAppDrainItem
 import com.example.data.CoolerAppItem
+import com.example.data.InstalledTtsVoiceInfo
 import com.example.data.LocalMediaTrack
 import com.example.data.TalkLanguage
+import com.example.data.TtsReadinessStatus
 import com.example.data.ZoyaCatalogs
 import com.example.data.ZoyaPreferences
 import kotlinx.coroutines.CoroutineScope
@@ -123,7 +129,9 @@ class DeviceHardwareHelper(private val context: Context) {
 
     private var tts: TextToSpeech? = null
     private var ttsReady = false
+    private var activeTtsEnginePackage: String = ""
     private var speakingCallback: ((Boolean) -> Unit)? = null
+    private var ttsReadyCallback: ((TtsReadinessStatus) -> Unit)? = null
     private val geminiTtsClient = GeminiClient(context.applicationContext)
     private val geminiTtsPrefs = ZoyaPreferences(context.applicationContext)
     private val ttsScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -156,10 +164,128 @@ class DeviceHardwareHelper(private val context: Context) {
     private val audioManager = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
     private val sensorManager = context.getSystemService(Context.SENSOR_SERVICE) as? SensorManager
 
-    fun initTts(onSpeakingChanged: (Boolean) -> Unit) {
-        speakingCallback = onSpeakingChanged
-        if (tts != null) return
-        val progressListener = object : UtteranceProgressListener() {
+    private var lastTtsBindMs: Long = 0L
+    @Volatile
+    private var ttsSettingsDirty: Boolean = false
+    private var pendingTtsAction: (() -> Unit)? = null
+    private var ttsReceiversRegistered: Boolean = false
+    private var ttsSettingsObserver: ContentObserver? = null
+    private var ttsDataReceiver: BroadcastReceiver? = null
+    private var activeSpeechFocusRequest: AudioFocusRequest? = null
+    private val speechFocusListener = AudioManager.OnAudioFocusChangeListener { }
+
+    private fun requestSpeechAudioFocus() {
+        val am = audioManager ?: return
+        runCatching {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                val req = activeSpeechFocusRequest ?: AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK)
+                    .setAudioAttributes(
+                        AudioAttributes.Builder()
+                            .setUsage(AudioAttributes.USAGE_ASSISTANT)
+                            .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                            .build()
+                    )
+                    .setAcceptsDelayedFocusGain(false)
+                    .setOnAudioFocusChangeListener(speechFocusListener)
+                    .build()
+                    .also { activeSpeechFocusRequest = it }
+                am.requestAudioFocus(req)
+            } else {
+                @Suppress("DEPRECATION")
+                am.requestAudioFocus(
+                    speechFocusListener,
+                    AudioManager.STREAM_MUSIC,
+                    AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK
+                )
+            }
+        }
+    }
+
+    private fun abandonSpeechAudioFocus() {
+        val am = audioManager ?: return
+        runCatching {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                activeSpeechFocusRequest?.let { am.abandonAudioFocusRequest(it) }
+            } else {
+                @Suppress("DEPRECATION")
+                am.abandonAudioFocus(speechFocusListener)
+            }
+        }
+    }
+
+    fun getPhoneTtsEnginePackage(): String {
+        val defaultSynth = runCatching {
+            Settings.Secure.getString(context.contentResolver, "tts_default_synth")?.trim().orEmpty()
+        }.getOrDefault("")
+        if (defaultSynth.isNotBlank() && isPackageInstalled(defaultSynth)) {
+            return defaultSynth
+        }
+        if (isPackageInstalled("com.google.android.tts")) {
+            return "com.google.android.tts"
+        }
+        return runCatching { tts?.defaultEngine.orEmpty() }.getOrDefault("")
+    }
+
+    fun getPhoneTtsRateAndPitch(): Pair<Float, Float> {
+        val rawRate = runCatching {
+            Settings.Secure.getInt(context.contentResolver, "tts_default_rate", 100)
+        }.getOrDefault(100)
+        val rawPitch = runCatching {
+            Settings.Secure.getInt(context.contentResolver, "tts_default_pitch", 100)
+        }.getOrDefault(100)
+        val phoneRate = (rawRate / 100f).coerceIn(0.40f, 2.50f)
+        val phonePitch = (rawPitch / 100f).coerceIn(0.50f, 2.00f)
+        return phoneRate to phonePitch
+    }
+
+    private fun registerPhoneTtsObservers() {
+        if (ttsReceiversRegistered) return
+        ttsReceiversRegistered = true
+        val obs = object : ContentObserver(speechHandler) {
+            override fun onChange(selfChange: Boolean) {
+                ttsSettingsDirty = true
+                if (geminiTtsPrefs.getVoiceConfigSync().systemVoiceHindiEnabled) {
+                    speechHandler.post {
+                        ttsReadyCallback?.invoke(getTtsReadinessStatus())
+                    }
+                }
+            }
+        }
+        ttsSettingsObserver = obs
+        listOf("tts_default_rate", "tts_default_pitch", "tts_default_synth", "tts_default_locale").forEach { key ->
+            runCatching {
+                context.contentResolver.registerContentObserver(
+                    Settings.Secure.getUriFor(key),
+                    false,
+                    obs
+                )
+            }
+        }
+        val rx = object : BroadcastReceiver() {
+            override fun onReceive(ctx: Context?, intent: Intent?) {
+                ttsSettingsDirty = true
+                speechHandler.post {
+                    refreshSystemTtsEngine(forceRebind = true)
+                }
+            }
+        }
+        ttsDataReceiver = rx
+        val filter = IntentFilter().apply {
+            addAction(TextToSpeech.Engine.ACTION_TTS_DATA_INSTALLED)
+            addAction(Intent.ACTION_LOCALE_CHANGED)
+        }
+        runCatching {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                context.registerReceiver(rx, filter, Context.RECEIVER_EXPORTED)
+            } else {
+                @Suppress("DEPRECATION")
+                context.registerReceiver(rx, filter)
+            }
+        }
+    }
+
+    private fun buildProgressListener(): UtteranceProgressListener {
+        return object : UtteranceProgressListener() {
             override fun onStart(utteranceId: String?) {
                 if (utteranceId?.startsWith("zoya_say_") == true || utteranceId?.startsWith("zoya_end_") == true) {
                     speakingCallback?.invoke(true)
@@ -168,28 +294,329 @@ class DeviceHardwareHelper(private val context: Context) {
 
             override fun onDone(utteranceId: String?) {
                 if (utteranceId?.startsWith("zoya_end_") == true) {
+                    abandonSpeechAudioFocus()
                     speakingCallback?.invoke(false)
                 }
             }
 
             @Deprecated("Deprecated in Java")
             override fun onError(utteranceId: String?) {
+                abandonSpeechAudioFocus()
                 speakingCallback?.invoke(false)
             }
         }
-        tts = TextToSpeech(context.applicationContext) { status ->
-            ttsReady = status == TextToSpeech.SUCCESS
-            if (ttsReady) {
-                tts?.setOnUtteranceProgressListener(progressListener)
+    }
+
+    fun refreshSystemTtsEngine(forceRebind: Boolean = false) {
+        if (!forceRebind && tts != null && ttsReady && !ttsSettingsDirty) {
+            ttsReadyCallback?.invoke(getTtsReadinessStatus())
+            return
+        }
+        val bindBlock = {
+            ttsSettingsDirty = false
+            ttsReady = false
+            runCatching { tts?.stop() }
+            runCatching { tts?.shutdown() }
+            tts = null
+            val preferredEngine = getPhoneTtsEnginePackage()
+            val progressListener = buildProgressListener()
+            val initHandler: (Int) -> Unit = { status ->
+                if (status == TextToSpeech.SUCCESS) {
+                    ttsReady = true
+                    lastTtsBindMs = System.currentTimeMillis()
+                    activeTtsEnginePackage = preferredEngine.ifBlank { runCatching { tts?.defaultEngine.orEmpty() }.getOrDefault("") }
+                    tts?.setOnUtteranceProgressListener(progressListener)
+                    ttsReadyCallback?.invoke(getTtsReadinessStatus())
+                    val queued = pendingTtsAction
+                    pendingTtsAction = null
+                    queued?.invoke()
+                } else {
+                    runCatching { tts?.shutdown() }
+                    activeTtsEnginePackage = ""
+                    tts = TextToSpeech(context.applicationContext) { fallbackStatus ->
+                        ttsReady = fallbackStatus == TextToSpeech.SUCCESS
+                        if (ttsReady) {
+                            lastTtsBindMs = System.currentTimeMillis()
+                            activeTtsEnginePackage = runCatching { tts?.defaultEngine.orEmpty() }.getOrDefault("")
+                            tts?.setOnUtteranceProgressListener(progressListener)
+                            ttsReadyCallback?.invoke(getTtsReadinessStatus())
+                            val queued = pendingTtsAction
+                            pendingTtsAction = null
+                            queued?.invoke()
+                        } else {
+                            pendingTtsAction = null
+                        }
+                    }
+                }
+            }
+            if (preferredEngine.isNotBlank()) {
+                activeTtsEnginePackage = preferredEngine
+                tts = TextToSpeech(context.applicationContext, initHandler, preferredEngine)
+            } else {
+                tts = TextToSpeech(context.applicationContext, initHandler)
             }
         }
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            bindBlock()
+        } else {
+            speechHandler.post(bindBlock)
+        }
+    }
+
+    fun openPhoneTtsSettings(): Boolean {
+        val candidates = listOf(
+            Intent("com.android.settings.TTS_SETTINGS").apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            },
+            Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            },
+            Intent(Settings.ACTION_SETTINGS).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+        )
+        for (intent in candidates) {
+            if (runCatching { context.startActivity(intent); true }.getOrDefault(false)) {
+                return true
+            }
+        }
+        return false
+    }
+
+    fun initTts(
+        onSpeakingChanged: (Boolean) -> Unit,
+        onTtsReady: ((TtsReadinessStatus) -> Unit)? = null
+    ) {
+        speakingCallback = onSpeakingChanged
+        if (onTtsReady != null) {
+            ttsReadyCallback = onTtsReady
+        }
+        registerPhoneTtsObservers()
+        if (tts != null) {
+            if (ttsReady) {
+                onTtsReady?.invoke(getTtsReadinessStatus())
+            }
+            return
+        }
+        refreshSystemTtsEngine(forceRebind = true)
+    }
+
+    private fun isFemaleVoiceLikely(voice: Voice): Boolean {
+        val nameLower = voice.name.lowercase(Locale.ROOT)
+        val featuresLower = runCatching {
+            voice.features?.joinToString(" ")?.lowercase(Locale.ROOT).orEmpty()
+        }.getOrDefault("")
+        val combined = "$nameLower $featuresLower"
+        val hasMaleMarker = Regex("\\b(?:male|man|boy|hemant|madhur|prabhat|rishi|neeraj)\\b").containsMatchIn(combined) ||
+            nameLower.contains("-hic") || nameLower.contains("-hid") || nameLower.contains("-hif") ||
+            nameLower.contains("-end") || nameLower.contains("-urd")
+        if (hasMaleMarker) return false
+        return combined.contains("female") || combined.contains("woman") ||
+            nameLower.contains("-hia") || nameLower.contains("-hie") ||
+            nameLower.contains("-ena") || nameLower.contains("-enc") || nameLower.contains("-ene") ||
+            nameLower.contains("-urb") || nameLower.contains("lekha") ||
+            nameLower.contains("heera") || nameLower.contains("kalpana") ||
+            nameLower.contains("swara") || nameLower.contains("neerja") ||
+            nameLower.contains("aditi") || nameLower.contains("kajal") ||
+            nameLower.contains("priya")
+    }
+
+    private fun scoreIndianFemaleVoice(voice: Voice, targetLanguage: TalkLanguage): Int {
+        val nameLower = voice.name.lowercase(Locale.ROOT)
+        val lang = voice.locale?.language?.lowercase(Locale.ROOT).orEmpty()
+        val country = voice.locale?.country?.lowercase(Locale.ROOT).orEmpty()
+        val featuresLower = runCatching {
+            voice.features?.joinToString(" ")?.lowercase(Locale.ROOT).orEmpty()
+        }.getOrDefault("")
+        val combined = "$nameLower $featuresLower"
+
+        var score = 0
+        if (!voice.isNetworkConnectionRequired) {
+            score += 180
+        } else {
+            score += 10
+        }
+
+        score += when (targetLanguage) {
+            TalkLanguage.ENGLISH -> when {
+                lang == "en" && country == "in" -> 130
+                lang == "en" -> 70
+                lang == "hi" && country == "in" -> 45
+                else -> 0
+            }
+            TalkLanguage.URDU -> when {
+                lang == "ur" -> 130
+                lang == "hi" && country == "in" -> 110
+                lang == "en" && country == "in" -> 80
+                else -> 0
+            }
+            TalkLanguage.HINDI -> when {
+                lang == "hi" && country == "in" -> 145
+                lang == "hi" -> 120
+                lang == "en" && country == "in" -> 95
+                lang == "ur" -> 75
+                else -> 0
+            }
+        }
+
+        val knownGoogleFemale = listOf(
+            "hi-in-x-hia", "hi-in-x-hie",
+            "en-in-x-ena", "en-in-x-enc", "en-in-x-ene",
+            "ur-pk-x-urb", "ur-in-x-urc"
+        )
+        if (knownGoogleFemale.any { nameLower.contains(it) }) {
+            score += 120
+        }
+        if (nameLower.endsWith("-local") || nameLower.contains("local")) {
+            score += 25
+        }
+        val femaleHits = combined.contains("female") || combined.contains("woman") ||
+            listOf("lekha", "heera", "kalpana", "swara", "neerja", "aditi", "kajal", "priya").any { combined.contains(it) }
+        if (femaleHits) {
+            score += 85
+        }
+        val malePenalty = Regex("\\b(?:male|man|boy|hemant|madhur|prabhat|rishi|neeraj)\\b").containsMatchIn(combined) ||
+            nameLower.contains("-hic") || nameLower.contains("-hid") || nameLower.contains("-hif") ||
+            nameLower.contains("-end") || nameLower.contains("-urd")
+        if (malePenalty) {
+            score -= 180
+        }
+        score += (voice.quality / 100) * 10
+        return score
+    }
+
+    private fun formatVoiceDisplayLabel(voice: Voice): String {
+        val loc = voice.locale?.let { l ->
+            val langName = when (l.language.lowercase(Locale.ROOT)) {
+                "hi" -> "Hindi"
+                "ur" -> "Urdu"
+                "en" -> if (l.country.equals("IN", true)) "Indian English" else "English"
+                else -> l.displayLanguage.ifBlank { l.language }
+            }
+            if (l.country.isNotBlank()) "$langName (${l.country})" else langName
+        } ?: "System Voice"
+        val genderTag = if (isFemaleVoiceLikely(voice)) "Female" else "Natural"
+        val netTag = if (!voice.isNetworkConnectionRequired) "Offline ✓" else "Online"
+        val shortId = voice.name.takeLast(14)
+        return "$loc • $genderTag • $netTag [$shortId]"
+    }
+
+    private fun selectBestLocalVoice(language: TalkLanguage, preferredVoiceName: String): Voice? {
+        val availableVoices = runCatching { tts?.voices?.toList().orEmpty() }.getOrDefault(emptyList())
+        if (availableVoices.isEmpty()) return null
+        val cleanPref = preferredVoiceName.trim()
+        if (cleanPref.isNotBlank()) {
+            availableVoices.firstOrNull { it.name.equals(cleanPref, ignoreCase = true) }?.let { return it }
+        }
+        val candidatePool = availableVoices.filter { v ->
+            val l = v.locale?.language?.lowercase(Locale.ROOT).orEmpty()
+            l == "hi" || l == "en" || l == "ur"
+        }.ifEmpty { availableVoices }
+        return candidatePool.maxByOrNull { scoreIndianFemaleVoice(it, language) }
+    }
+
+    fun getTtsReadinessStatus(
+        language: TalkLanguage = TalkLanguage.HINDI,
+        preferredVoiceName: String = geminiTtsPrefs.getVoiceConfigSync().preferredTtsVoiceName
+    ): TtsReadinessStatus {
+        val syncCfg = geminiTtsPrefs.getVoiceConfigSync()
+        val (phoneRate, phonePitch) = getPhoneTtsRateAndPitch()
+        val enginePkg = activeTtsEnginePackage.ifBlank { getPhoneTtsEnginePackage() }
+        val engineLabel = when (enginePkg) {
+            "com.google.android.tts" -> "Google Speech Services (Phone Settings)"
+            "" -> "Android System TTS"
+            else -> "System TTS ($enginePkg)"
+        }
+        if (!ttsReady || tts == null) {
+            return TtsReadinessStatus(
+                ttsReady = false,
+                engineLabel = engineLabel,
+                hindiSupported = false,
+                hindiOfflineAvailable = false,
+                systemSpeechRate = phoneRate,
+                systemSpeechPitch = phonePitch,
+                systemEnginePkg = enginePkg
+            )
+        }
+        val allVoices = runCatching { tts?.voices?.toList().orEmpty() }.getOrDefault(emptyList())
+        val hiLocaleAvail = runCatching { tts?.isLanguageAvailable(Locale("hi", "IN")) ?: TextToSpeech.LANG_NOT_SUPPORTED }
+            .getOrDefault(TextToSpeech.LANG_NOT_SUPPORTED)
+        val hindiSupported = hiLocaleAvail >= TextToSpeech.LANG_AVAILABLE ||
+            allVoices.any { it.locale?.language.equals("hi", ignoreCase = true) }
+        val hindiOfflineAvailable = allVoices.any {
+            it.locale?.language.equals("hi", ignoreCase = true) && !it.isNetworkConnectionRequired
+        } || (allVoices.isEmpty() && hindiSupported)
+
+        val relevantVoices = allVoices.filter { v ->
+            val lang = v.locale?.language?.lowercase(Locale.ROOT).orEmpty()
+            val country = v.locale?.country?.lowercase(Locale.ROOT).orEmpty()
+            lang == "hi" || lang == "ur" || (lang == "en" && country == "in")
+        }.ifEmpty {
+            allVoices.filter { it.locale?.language.equals("en", ignoreCase = true) }.take(4)
+        }.sortedByDescending { scoreIndianFemaleVoice(it, language) }
+            .take(12)
+            .map { v ->
+                InstalledTtsVoiceInfo(
+                    name = v.name,
+                    label = formatVoiceDisplayLabel(v),
+                    localeTag = v.locale?.toLanguageTag().orEmpty(),
+                    isOffline = !v.isNetworkConnectionRequired,
+                    isFemaleLikely = isFemaleVoiceLikely(v),
+                    qualityScore = scoreIndianFemaleVoice(v, language)
+                )
+            }
+
+        val activeVoice = if (syncCfg.systemVoiceHindiEnabled) null else selectBestLocalVoice(language, preferredVoiceName)
+        val activeLabel = if (syncCfg.systemVoiceHindiEnabled) {
+            "Phone System Voice (hi-IN • Voice I–V)"
+        } else {
+            activeVoice?.let { formatVoiceDisplayLabel(it) } ?: "System Default Voice"
+        }
+        return TtsReadinessStatus(
+            ttsReady = true,
+            engineLabel = engineLabel,
+            hindiSupported = hindiSupported,
+            hindiOfflineAvailable = hindiOfflineAvailable,
+            activeVoiceName = activeVoice?.name.orEmpty(),
+            activeVoiceLabel = activeLabel,
+            voices = relevantVoices,
+            systemSpeechRate = phoneRate,
+            systemSpeechPitch = phonePitch,
+            systemEnginePkg = enginePkg
+        )
+    }
+
+    fun openInstallTtsVoiceData(): Boolean {
+        val candidates = listOfNotNull(
+            if (isPackageInstalled("com.google.android.tts")) {
+                Intent(TextToSpeech.Engine.ACTION_INSTALL_TTS_DATA).apply {
+                    setPackage("com.google.android.tts")
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+            } else null,
+            Intent(TextToSpeech.Engine.ACTION_INSTALL_TTS_DATA).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            },
+            Intent("com.android.settings.TTS_SETTINGS").apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            },
+            Intent(Settings.ACTION_SETTINGS).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+        )
+        for (intent in candidates) {
+            if (runCatching { context.startActivity(intent); true }.getOrDefault(false)) {
+                return true
+            }
+        }
+        return false
     }
 
     private fun sanitizeForSpeech(raw: String): String {
         return enforceFemaleZoyaGrammar(raw)
             .replace(Regex("[*_`~#]"), "")
             .replace(Regex("https?://\\S+"), "")
-            .replace(Regex("[—–]+"), " ")
+            .replace(Regex("[—–]+"), ", ")
             .replace(Regex("\\s+"), " ")
             .trim()
     }
@@ -205,6 +632,8 @@ class DeviceHardwareHelper(private val context: Context) {
         personality: String? = null,
         tone: String? = null,
         geminiTtsEnabled: Boolean? = null,
+        preferredVoiceName: String? = null,
+        systemVoiceHindi: Boolean? = null,
         onGeminiTtsResult: ((Boolean, String) -> Unit)? = null
     ) {
         val cleanText = sanitizeForSpeech(text)
@@ -212,19 +641,60 @@ class DeviceHardwareHelper(private val context: Context) {
 
         val epoch = stopPlaybackInternal(notifyIdle = false)
         val syncCfg = geminiTtsPrefs.getVoiceConfigSync()
-        val useGeminiTts = geminiTtsEnabled ?: syncCfg.geminiTtsEnabled
+        val useSystemVoiceHindi = systemVoiceHindi ?: syncCfg.systemVoiceHindiEnabled
+        val useGeminiTts = !useSystemVoiceHindi && (geminiTtsEnabled ?: syncCfg.geminiTtsEnabled)
+        val resolvedPreferredVoice = preferredVoiceName?.trim() ?: syncCfg.preferredTtsVoiceName
         val resolvedVoice = ZoyaPreferences.normalizeVoiceName(voiceName ?: syncCfg.voiceName)
         val resolvedPersonality = ZoyaPreferences.normalizePersonality(personality ?: syncCfg.personality)
         val resolvedTone = ZoyaPreferences.normalizeTone(tone ?: syncCfg.tone)
-        val effectiveRate = (if (cuteVoiceEnabled) syncCfg.speechRate else rate).coerceIn(0.70f, 1.40f)
-        val effectivePitch = (if (cuteVoiceEnabled) DEFAULT_SPEECH_PITCH else pitch).coerceIn(0.75f, 1.40f)
+        val (phoneRate, phonePitch) = getPhoneTtsRateAndPitch()
+        val effectiveRate = if (useSystemVoiceHindi) phoneRate else rate.coerceIn(0.60f, 1.50f)
+        val effectivePitch = if (useSystemVoiceHindi) phonePitch else pitch.coerceIn(0.75f, 1.50f)
 
-        if (!useGeminiTts || !isNetworkAvailable()) {
-            onGeminiTtsResult?.invoke(
-                false,
-                if (!useGeminiTts) "Device offline voice fallback active." else "Offline mode • using device voice fallback."
+        if (useSystemVoiceHindi) {
+            val shouldRebind = tts == null || !ttsReady || ttsSettingsDirty ||
+                (System.currentTimeMillis() - lastTtsBindMs > 5_000L)
+            if (shouldRebind) {
+                speakingCallback?.invoke(true)
+                pendingTtsAction = {
+                    val usedLabel = speakLocalTts(
+                        text = cleanText,
+                        language = TalkLanguage.HINDI,
+                        rate = phoneRate,
+                        pitch = phonePitch,
+                        preferredVoiceName = "",
+                        useSystemVoiceHindi = true
+                    )
+                    onGeminiTtsResult?.invoke(true, "Speaking via $usedLabel")
+                }
+                refreshSystemTtsEngine(forceRebind = true)
+            } else {
+                val usedLabel = speakLocalTts(
+                    text = cleanText,
+                    language = TalkLanguage.HINDI,
+                    rate = phoneRate,
+                    pitch = phonePitch,
+                    preferredVoiceName = "",
+                    useSystemVoiceHindi = true
+                )
+                onGeminiTtsResult?.invoke(true, "Speaking via $usedLabel")
+            }
+            return
+        }
+
+        if (!useGeminiTts || !geminiTtsClient.hasCustomBackendConfigured() || !isNetworkAvailable()) {
+            val usedLabel = speakLocalTts(
+                text = cleanText,
+                language = language,
+                rate = effectiveRate,
+                pitch = effectivePitch,
+                preferredVoiceName = resolvedPreferredVoice,
+                useSystemVoiceHindi = false
             )
-            speakLocalTts(cleanText, language, effectiveRate, effectivePitch)
+            onGeminiTtsResult?.invoke(
+                true,
+                "Speaking via $usedLabel"
+            )
             return
         }
 
@@ -257,11 +727,18 @@ class DeviceHardwareHelper(private val context: Context) {
 
             if (ttsPlaybackEpoch.get() != epoch) return@launch
             withContext(Dispatchers.Main) {
-                onGeminiTtsResult?.invoke(
-                    false,
-                    result.error ?: "Gemini TTS unavailable, using device fallback."
+                val usedLabel = speakLocalTts(
+                    text = cleanText,
+                    language = language,
+                    rate = effectiveRate,
+                    pitch = effectivePitch,
+                    preferredVoiceName = resolvedPreferredVoice,
+                    useSystemVoiceHindi = false
                 )
-                speakLocalTts(cleanText, language, effectiveRate, effectivePitch)
+                onGeminiTtsResult?.invoke(
+                    true,
+                    "Built-in Voice Active ($usedLabel)"
+                )
             }
         }
     }
@@ -365,6 +842,7 @@ class DeviceHardwareHelper(private val context: Context) {
             speechHandler.post { releaseGeminiPlayerOnly() }
         }
         tts?.stop()
+        abandonSpeechAudioFocus()
         if (notifyIdle) {
             speakingCallback?.invoke(false)
         }
@@ -375,11 +853,13 @@ class DeviceHardwareHelper(private val context: Context) {
         text: String,
         language: TalkLanguage,
         rate: Float,
-        pitch: Float
-    ) {
+        pitch: Float,
+        preferredVoiceName: String = "",
+        useSystemVoiceHindi: Boolean = geminiTtsPrefs.getVoiceConfigSync().systemVoiceHindiEnabled
+    ): String {
         if (!ttsReady) {
             speakingCallback?.invoke(false)
-            return
+            return "TTS initializing..."
         }
         runCatching {
             tts?.setAudioAttributes(
@@ -389,27 +869,74 @@ class DeviceHardwareHelper(private val context: Context) {
                     .build()
             )
         }
-        val locale = if (language == TalkLanguage.HINDI) Locale("hi", "IN") else Locale.forLanguageTag(language.localeTag)
-        val res = tts?.setLanguage(locale)
-        if (res == TextToSpeech.LANG_MISSING_DATA || res == TextToSpeech.LANG_NOT_SUPPORTED) {
-            tts?.setLanguage(Locale.getDefault())
-        }
-
-        tts?.setSpeechRate(rate.coerceIn(0.65f, 1.5f))
-        tts?.setPitch(pitch.coerceIn(0.75f, 1.5f))
-
         val cleanText = sanitizeForSpeech(text)
         if (cleanText.isBlank()) {
             speakingCallback?.invoke(false)
-            return
+            return "Phone System Voice (hi-IN)"
         }
 
+        if (useSystemVoiceHindi) {
+            // Lock strictly to Hindi (India) without overriding tts.voice so Phone Settings Voice I–V applies directly
+            val hiIn = Locale("hi", "IN")
+            val res = tts?.setLanguage(hiIn)
+            if (res == TextToSpeech.LANG_MISSING_DATA || res == TextToSpeech.LANG_NOT_SUPPORTED) {
+                val fallback = tts?.setLanguage(Locale("hi"))
+                if (fallback == TextToSpeech.LANG_MISSING_DATA || fallback == TextToSpeech.LANG_NOT_SUPPORTED) {
+                    tts?.setLanguage(Locale.getDefault())
+                }
+            }
+            val (phoneRate, phonePitch) = getPhoneTtsRateAndPitch()
+            tts?.setSpeechRate(phoneRate)
+            tts?.setPitch(phonePitch)
+
+            val stamp = System.currentTimeMillis()
+            requestSpeechAudioFocus()
+            speakingCallback?.invoke(true)
+            val speakResult = tts?.speak(cleanText, TextToSpeech.QUEUE_FLUSH, null, "zoya_end_$stamp")
+            if (speakResult == TextToSpeech.ERROR) {
+                abandonSpeechAudioFocus()
+                speakingCallback?.invoke(false)
+            }
+            return "Phone System Voice (hi-IN • ${String.format(Locale.US, "%.2fx", phoneRate)} / ${String.format(Locale.US, "%.2f", phonePitch)})"
+        }
+
+        val locale = if (language == TalkLanguage.HINDI) Locale("hi", "IN") else Locale.forLanguageTag(language.localeTag)
+        val bestVoice = selectBestLocalVoice(language, preferredVoiceName)
+        if (bestVoice != null) {
+            runCatching {
+                bestVoice.locale?.let { tts?.setLanguage(it) }
+                tts?.voice = bestVoice
+            }.onFailure {
+                val res = tts?.setLanguage(locale)
+                if (res == TextToSpeech.LANG_MISSING_DATA || res == TextToSpeech.LANG_NOT_SUPPORTED) {
+                    val enInRes = tts?.setLanguage(Locale("en", "IN"))
+                    if (enInRes == TextToSpeech.LANG_MISSING_DATA || enInRes == TextToSpeech.LANG_NOT_SUPPORTED) {
+                        tts?.setLanguage(Locale.getDefault())
+                    }
+                }
+            }
+        } else {
+            val res = tts?.setLanguage(locale)
+            if (res == TextToSpeech.LANG_MISSING_DATA || res == TextToSpeech.LANG_NOT_SUPPORTED) {
+                val enInRes = tts?.setLanguage(Locale("en", "IN"))
+                if (enInRes == TextToSpeech.LANG_MISSING_DATA || enInRes == TextToSpeech.LANG_NOT_SUPPORTED) {
+                    tts?.setLanguage(Locale.getDefault())
+                }
+            }
+        }
+
+        tts?.setSpeechRate(rate.coerceIn(0.60f, 1.50f))
+        tts?.setPitch(pitch.coerceIn(0.75f, 1.50f))
+
         val stamp = System.currentTimeMillis()
+        requestSpeechAudioFocus()
         speakingCallback?.invoke(true)
         val speakResult = tts?.speak(cleanText, TextToSpeech.QUEUE_FLUSH, null, "zoya_end_$stamp")
         if (speakResult == TextToSpeech.ERROR) {
+            abandonSpeechAudioFocus()
             speakingCallback?.invoke(false)
         }
+        return bestVoice?.let { formatVoiceDisplayLabel(it) } ?: "System ${locale.displayName}"
     }
 
     fun speakCallerAnnouncement(
@@ -422,7 +949,8 @@ class DeviceHardwareHelper(private val context: Context) {
         voiceName: String? = null,
         personality: String? = null,
         tone: String? = null,
-        geminiTtsEnabled: Boolean? = null
+        geminiTtsEnabled: Boolean? = null,
+        systemVoiceHindi: Boolean? = null
     ) {
         val segments = ZoyaCallSpeechFormatter.buildCallerSpeechSegments(callerName, callerNumber, language)
         if (segments.isEmpty()) return
@@ -441,7 +969,8 @@ class DeviceHardwareHelper(private val context: Context) {
             voiceName = voiceName,
             personality = personality,
             tone = tone,
-            geminiTtsEnabled = geminiTtsEnabled
+            geminiTtsEnabled = geminiTtsEnabled,
+            systemVoiceHindi = systemVoiceHindi
         )
     }
 
@@ -453,6 +982,7 @@ class DeviceHardwareHelper(private val context: Context) {
         personality: String? = null,
         tone: String? = null,
         geminiTtsEnabled: Boolean? = null,
+        systemVoiceHindi: Boolean? = null,
         onGeminiTtsResult: ((Boolean, String) -> Unit)? = null
     ) {
         val talkLang = if (lang.equals("english", ignoreCase = true)) TalkLanguage.ENGLISH else TalkLanguage.HINDI
@@ -461,13 +991,15 @@ class DeviceHardwareHelper(private val context: Context) {
             text = text,
             language = talkLang,
             rate = syncCfg.speechRate,
-            pitch = DEFAULT_SPEECH_PITCH,
-            cuteVoiceEnabled = true,
+            pitch = syncCfg.speechPitch,
+            cuteVoiceEnabled = syncCfg.cuteVoiceEnabled,
             naturalPauseEnabled = naturalPauseEnabled,
             voiceName = voiceName ?: syncCfg.voiceName,
             personality = personality ?: syncCfg.personality,
             tone = tone ?: syncCfg.tone,
             geminiTtsEnabled = geminiTtsEnabled ?: syncCfg.geminiTtsEnabled,
+            preferredVoiceName = syncCfg.preferredTtsVoiceName,
+            systemVoiceHindi = systemVoiceHindi ?: syncCfg.systemVoiceHindiEnabled,
             onGeminiTtsResult = onGeminiTtsResult
         )
     }
@@ -681,6 +1213,9 @@ class DeviceHardwareHelper(private val context: Context) {
                     putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 2000L)
                     putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 2000L)
                     putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_MINIMUM_LENGTH_MILLIS, 2000L)
+                    if (!isNetworkAvailable()) {
+                        putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, true)
+                    }
                 }
                 recognizer.startListening(intent)
             }.onFailure {
@@ -704,14 +1239,30 @@ class DeviceHardwareHelper(private val context: Context) {
         destroyActiveRecognizerOnly()
     }
 
+    fun hasCameraPermission(): Boolean {
+        return ContextCompat.checkSelfPermission(
+            context,
+            Manifest.permission.CAMERA
+        ) == PackageManager.PERMISSION_GRANTED
+    }
+
     fun setTorch(enabled: Boolean): Boolean {
+        if (!hasCameraPermission()) return false
         return try {
-            val camId = cameraManager?.cameraIdList?.firstOrNull { id ->
-                cameraManager.getCameraCharacteristics(id)
+            val mgr = cameraManager ?: return false
+            val ids = mgr.cameraIdList
+            val rearFlashId = ids.firstOrNull { id ->
+                val chars = mgr.getCameraCharacteristics(id)
+                chars.get(android.hardware.camera2.CameraCharacteristics.FLASH_INFO_AVAILABLE) == true &&
+                    chars.get(android.hardware.camera2.CameraCharacteristics.LENS_FACING) ==
+                    android.hardware.camera2.CameraCharacteristics.LENS_FACING_BACK
+            }
+            val anyFlashId = rearFlashId ?: ids.firstOrNull { id ->
+                mgr.getCameraCharacteristics(id)
                     .get(android.hardware.camera2.CameraCharacteristics.FLASH_INFO_AVAILABLE) == true
             }
-            if (camId != null) {
-                cameraManager?.setTorchMode(camId, enabled)
+            if (anyFlashId != null) {
+                mgr.setTorchMode(anyFlashId, enabled)
                 true
             } else false
         } catch (_: Exception) {
@@ -795,7 +1346,7 @@ class DeviceHardwareHelper(private val context: Context) {
         openSpecialPermissionSettings("overlay")
         return ActionExecutionResult(
             true,
-            "Boss, Orb ke liye Display over other apps wali permission ON kar do, fir har jagah khul jayega"
+            "Babu, ye wali permission de do na, fir me iPhone jaisi ban jaungi"
         )
     }
 
@@ -2490,13 +3041,30 @@ class DeviceHardwareHelper(private val context: Context) {
                     .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
                     .build()
             )
-            val locale = if (language == TalkLanguage.HINDI) Locale("hi", "IN") else Locale.forLanguageTag(language.localeTag)
-            val res = tts?.setLanguage(locale)
-            if (res == TextToSpeech.LANG_MISSING_DATA || res == TextToSpeech.LANG_NOT_SUPPORTED) {
-                tts?.setLanguage(Locale.getDefault())
+            val syncCfg = geminiTtsPrefs.getVoiceConfigSync()
+            if (syncCfg.systemVoiceHindiEnabled) {
+                val res = tts?.setLanguage(Locale("hi", "IN"))
+                if (res == TextToSpeech.LANG_MISSING_DATA || res == TextToSpeech.LANG_NOT_SUPPORTED) {
+                    tts?.setLanguage(Locale.getDefault())
+                }
+                val (phoneRate, phonePitch) = getPhoneTtsRateAndPitch()
+                tts?.setSpeechRate(phoneRate)
+                tts?.setPitch(phonePitch)
+            } else {
+                val locale = if (language == TalkLanguage.HINDI) Locale("hi", "IN") else Locale.forLanguageTag(language.localeTag)
+                val bestVoice = selectBestLocalVoice(language, syncCfg.preferredTtsVoiceName)
+                if (bestVoice != null) {
+                    bestVoice.locale?.let { tts?.setLanguage(it) }
+                    tts?.voice = bestVoice
+                } else {
+                    val res = tts?.setLanguage(locale)
+                    if (res == TextToSpeech.LANG_MISSING_DATA || res == TextToSpeech.LANG_NOT_SUPPORTED) {
+                        tts?.setLanguage(Locale.getDefault())
+                    }
+                }
+                tts?.setSpeechRate(syncCfg.speechRate.coerceIn(0.60f, 1.50f))
+                tts?.setPitch(syncCfg.speechPitch.coerceIn(0.75f, 1.50f))
             }
-            tts?.setSpeechRate(DEFAULT_SPEECH_RATE)
-            tts?.setPitch(DEFAULT_SPEECH_PITCH)
             val params = Bundle().apply {
                 putString(TextToSpeech.Engine.KEY_PARAM_STREAM, AudioManager.STREAM_ALARM.toString())
                 putFloat(TextToSpeech.Engine.KEY_PARAM_VOLUME, 1.0f)
@@ -2757,7 +3325,7 @@ class DeviceHardwareHelper(private val context: Context) {
 
     companion object {
         const val DEFAULT_SPEECH_RATE = 0.90f
-        const val DEFAULT_SPEECH_PITCH = 1.0f
+        const val DEFAULT_SPEECH_PITCH = 1.08f
         const val EXTRA_FIND_MY_PHONE = "extra_find_my_phone"
         const val EXTRA_TAKE_PHOTO = "extra_take_photo"
         const val EXTRA_OPEN_PHONE_COOLER = "extra_open_phone_cooler"
@@ -3788,6 +4356,19 @@ class DeviceHardwareHelper(private val context: Context) {
         stopFindMyPhone()
         disarmTouchGuard()
         stopListening()
+        stopPlaybackInternal(notifyIdle = false)
+        pendingTtsAction = null
+        if (ttsReceiversRegistered) {
+            ttsReceiversRegistered = false
+            ttsSettingsObserver?.let { obs ->
+                runCatching { context.contentResolver.unregisterContentObserver(obs) }
+            }
+            ttsDataReceiver?.let { rx ->
+                runCatching { context.unregisterReceiver(rx) }
+            }
+        }
+        ttsSettingsObserver = null
+        ttsDataReceiver = null
         tts?.shutdown()
         tts = null
     }

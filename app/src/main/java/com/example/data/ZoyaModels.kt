@@ -173,6 +173,28 @@ data class GeminiVoiceOption(
     val description: String
 )
 
+data class InstalledTtsVoiceInfo(
+    val name: String,
+    val label: String,
+    val localeTag: String,
+    val isOffline: Boolean,
+    val isFemaleLikely: Boolean,
+    val qualityScore: Int
+)
+
+data class TtsReadinessStatus(
+    val ttsReady: Boolean = false,
+    val engineLabel: String = "Android Built-in TTS",
+    val hindiSupported: Boolean = false,
+    val hindiOfflineAvailable: Boolean = false,
+    val activeVoiceName: String = "",
+    val activeVoiceLabel: String = "Auto (Best Soft Indian Female)",
+    val voices: List<InstalledTtsVoiceInfo> = emptyList(),
+    val systemSpeechRate: Float = 1.0f,
+    val systemSpeechPitch: Float = 1.0f,
+    val systemEnginePkg: String = ""
+)
+
 enum class ApiKeyStatus {
     UNSET,
     CHECKING,
@@ -196,19 +218,22 @@ data class ZoyaUiState(
     val isThinking: Boolean = false,
     val isSpeaking: Boolean = false,
     val fastMode: Boolean = true,
-    val selectedModel: String = "gemini-3.5-flash-lite",
+    val selectedModel: String = "free-local-brain",
     val backendBaseUrl: String = "",
-    val apiKeyStatus: ApiKeyStatus = ApiKeyStatus.CHECKING,
-    val apiKeyStatusMessage: String = "Checking secure backend...",
+    val apiKeyStatus: ApiKeyStatus = ApiKeyStatus.WORKING,
+    val apiKeyStatusMessage: String = "Permanently Free Mode • Built-in Android TTS & Offline Brain",
     val cuteVoiceEnabled: Boolean = true,
+    val systemVoiceHindiEnabled: Boolean = false,
     val naturalPauseEnabled: Boolean = true,
-    val geminiTtsEnabled: Boolean = true,
+    val geminiTtsEnabled: Boolean = false,
     val geminiVoiceName: String = "Achernar",
+    val preferredTtsVoiceName: String = "",
+    val ttsReadiness: TtsReadinessStatus = TtsReadinessStatus(),
     val voicePersonality: String = "Soft and Gentle",
     val voiceTone: String = "Sweet, warm, calm and friendly",
     val voiceTestStatus: String = "",
     val speechRate: Float = 0.90f,
-    val speechPitch: Float = 1.0f,
+    val speechPitch: Float = 1.08f,
     val orb3DEnabled: Boolean = true,
     val floatingOrbOverlay: Boolean = true,
     val edgeLightingEnabled: Boolean = true,

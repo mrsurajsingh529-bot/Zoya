@@ -292,9 +292,12 @@ export const FloatingOrbBubble: React.FC<{
   theme: ZoyaTheme;
   assistantName?: string;
   alwaysListening?: boolean;
+  isSpeaking?: boolean;
+  isListening?: boolean;
   orb3DEnabled?: boolean;
   conversationSeconds?: number;
   onClick: () => void;
+  onOpenChat?: () => void;
   onToggleMic?: () => void;
   onCloseOrb?: () => void;
 }> = ({
@@ -302,9 +305,12 @@ export const FloatingOrbBubble: React.FC<{
   theme,
   assistantName = 'Zoya',
   alwaysListening = true,
+  isSpeaking = false,
+  isListening = false,
   orb3DEnabled = true,
   conversationSeconds = 0,
   onClick,
+  onOpenChat,
   onToggleMic,
   onCloseOrb,
 }) => {
@@ -490,7 +496,8 @@ export const FloatingOrbBubble: React.FC<{
     }
   };
 
-  const micOn = alwaysListening || conversationSeconds > 0;
+  const micOn = alwaysListening || conversationSeconds > 0 || isListening;
+  const isSleeping = !isSpeaking && !micOn;
   const isOnLeft = pos ? pos.x < window.innerWidth / 2 : false;
 
   return (
@@ -519,19 +526,55 @@ export const FloatingOrbBubble: React.FC<{
       }}
       role="button"
       tabIndex={0}
-      aria-label={`Floating ${assistantName} Orb — tap to open chat or long press for options`}
-      className={`fixed z-50 w-[76px] h-[76px] flex items-center justify-center touch-none select-none ${
-        isDragging ? 'scale-105 cursor-grabbing' : 'transition-[left,top,transform] duration-200 cursor-grab'
+      aria-label={`Floating ${assistantName} Orb — tap to speak or long press for options`}
+      className={`fixed z-50 w-[84px] h-[84px] flex items-center justify-center touch-none select-none ${
+        isDragging ? 'cursor-grabbing' : 'transition-[left,top,transform,opacity] duration-250 cursor-grab'
       } ${pos ? '' : 'bottom-24 right-3'}`}
-      style={pos ? { left: `${pos.x}px`, top: `${pos.y}px` } : undefined}
+      style={{
+        ...(pos ? { left: `${pos.x}px`, top: `${pos.y}px` } : {}),
+        transform: isDragging
+          ? 'scale(1.06)'
+          : isSpeaking
+            ? 'scale(1.04)'
+            : isSleeping
+              ? 'scale(0.78)'
+              : 'scale(1)',
+        opacity: isSleeping ? 0.48 : 1,
+      }}
     >
-      {/* Pink outer breathing glow when Mic is ON */}
-      {micOn && (
+      {/* Orange-Pink moving wave rings when Zoya speaks */}
+      {isSpeaking && (
+        <>
+          <span
+            className="absolute inset-1 rounded-full pointer-events-none"
+            style={{
+              border: '3px solid transparent',
+              background:
+                'conic-gradient(from 0deg, #FF6A1A, #FF4DA6, #FF8A00, #FF2A85, #FF6A1A) border-box',
+              WebkitMask: 'linear-gradient(#fff 0 0) padding-box, linear-gradient(#fff 0 0)',
+              WebkitMaskComposite: 'xor',
+              maskComposite: 'exclude',
+              animation: 'orbWaveSpin 1.1s linear infinite, orbOrangePinkWave 0.9s ease-out infinite',
+            }}
+          />
+          <span
+            className="absolute inset-0 rounded-full pointer-events-none"
+            style={{
+              background:
+                'radial-gradient(circle, rgba(255,106,26,0.5) 0%, rgba(255,77,166,0.34) 52%, transparent 74%)',
+              animation: 'orbOrangePinkWave 1.15s ease-out infinite',
+            }}
+          />
+        </>
+      )}
+
+      {/* Pink outer breathing pulse when listening */}
+      {!isSpeaking && micOn && (
         <span
-          className="absolute inset-0 rounded-full pointer-events-none"
+          className="absolute inset-1 rounded-full pointer-events-none"
           style={{
-            background: 'radial-gradient(circle, rgba(255,77,166,0.58) 0%, rgba(236,72,153,0.22) 55%, transparent 74%)',
-            animation: 'orbPulse 1.9s ease-in-out infinite',
+            background: 'radial-gradient(circle, rgba(255,77,166,0.56) 0%, rgba(236,72,153,0.22) 55%, transparent 74%)',
+            animation: 'orbPulse 1.85s ease-in-out infinite',
           }}
         />
       )}
@@ -541,34 +584,50 @@ export const FloatingOrbBubble: React.FC<{
         className="relative w-[65px] h-[65px] rounded-full overflow-hidden border-[3px] shrink-0 pointer-events-none transition-all duration-300"
         style={{
           backgroundColor: theme.surface,
-          borderColor: micOn ? '#FF4DA6' : '#6B7280',
-          opacity: micOn ? 1 : 0.62,
-          boxShadow: micOn
-            ? '0 0 18px rgba(255, 77, 166, 0.72), 0 8px 20px rgba(0, 0, 0, 0.55)'
-            : '0 4px 12px rgba(0, 0, 0, 0.45)',
-          transform: micOn && orb3DEnabled ? 'perspective(260px) rotateY(4deg) scale(1.02)' : 'scale(1)',
+          borderColor: isSpeaking ? '#FF6A1A' : micOn ? '#FF4DA6' : '#6B7280',
+          boxShadow: isSpeaking
+            ? '0 0 22px rgba(255, 106, 26, 0.78), 0 0 34px rgba(255, 77, 166, 0.55)'
+            : micOn
+              ? '0 0 18px rgba(255, 77, 166, 0.72), 0 8px 20px rgba(0, 0, 0, 0.55)'
+              : '0 4px 10px rgba(0, 0, 0, 0.4)',
+          transform: !isSleeping && orb3DEnabled ? 'perspective(260px) rotateY(4deg) scale(1.02)' : 'scale(1)',
         }}
       >
         <ZoyaAvatarImage avatar={avatar} className="w-full h-full pointer-events-none" />
       </div>
 
-      {/* Small green live dot (grey when Mic OFF) */}
+      {/* Live status dot (orange when speaking, green when listening, grey when sleeping) */}
       <span
-        className="absolute top-1.5 right-1.5 w-3.5 h-3.5 rounded-full border-2 border-white pointer-events-none shadow"
-        style={{ backgroundColor: micOn ? '#10B981' : '#6B7280' }}
+        className="absolute top-2 right-2 w-3.5 h-3.5 rounded-full border-2 border-white pointer-events-none shadow"
+        style={{ backgroundColor: isSpeaking ? '#FF6A1A' : micOn ? '#10B981' : '#6B7280' }}
       />
 
-      {/* Long-press / context menu: Mic ON/OFF & Close Orb */}
+      {/* Long-press / context menu */}
       {menuOpen && (
         <div
           onPointerDown={(e) => e.stopPropagation()}
           onClick={(e) => e.stopPropagation()}
-          className={`absolute top-0 ${isOnLeft ? 'left-[82px]' : 'right-[82px]'} w-40 rounded-2xl border p-1.5 shadow-2xl backdrop-blur-md z-50`}
+          className={`absolute top-0 ${isOnLeft ? 'left-[86px]' : 'right-[86px]'} w-40 rounded-2xl border p-1.5 shadow-2xl backdrop-blur-md z-50`}
           style={{
             backgroundColor: 'rgba(22, 10, 15, 0.96)',
             borderColor: 'rgba(255, 77, 166, 0.6)',
           }}
         >
+          {onOpenChat && (
+            <>
+              <button
+                type="button"
+                onClick={() => {
+                  setMenuOpen(false);
+                  onOpenChat();
+                }}
+                className="w-full text-left px-3 py-2 rounded-xl text-xs font-semibold text-white hover:bg-white/10 cursor-pointer"
+              >
+                💬 Open Zoya
+              </button>
+              <div className="my-1 h-px bg-white/10" />
+            </>
+          )}
           <button
             type="button"
             onClick={() => {

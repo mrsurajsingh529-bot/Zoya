@@ -13,15 +13,21 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
+import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Outline
+import android.graphics.Paint
 import android.graphics.PixelFormat
+import android.graphics.RectF
+import android.graphics.SweepGradient
 import android.graphics.drawable.GradientDrawable
 import android.os.Build
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
 import android.provider.Settings
+import kotlin.math.PI
+import kotlin.math.sin
 import android.util.TypedValue
 import android.view.Gravity
 import android.view.HapticFeedbackConstants
@@ -63,6 +69,7 @@ class FloatingOrbService : Service() {
     private var windowManager: WindowManager? = null
     private var orbRoot: FrameLayout? = null
     private var orbParams: WindowManager.LayoutParams? = null
+    private var orbWaveView: OrbWaveView? = null
     private var orbGlowRing: View? = null
     private var orbBorderFrame: FrameLayout? = null
     private var orbBorderDrawable: GradientDrawable? = null
@@ -73,11 +80,13 @@ class FloatingOrbService : Service() {
     private var menuBackdrop: FrameLayout? = null
     private var pulseAnimator: ObjectAnimator? = null
     private var tilt3DAnimator: ObjectAnimator? = null
+    private var waveAnimator: ValueAnimator? = null
     private var snapAnimator: ValueAnimator? = null
 
     override fun onCreate() {
         super.onCreate()
         isOrbServiceRunning = true
+        activeInstance = this
         prefs = ZoyaPreferences(applicationContext)
         windowManager = getSystemService(WINDOW_SERVICE) as? WindowManager
 
@@ -144,6 +153,7 @@ class FloatingOrbService : Service() {
 
     override fun onDestroy() {
         isOrbServiceRunning = false
+        if (activeInstance === this) activeInstance = null
         mainHandler.removeCallbacksAndMessages(null)
         prefsJob?.cancel()
         removeOrbAndMenu()
@@ -232,13 +242,20 @@ class FloatingOrbService : Service() {
         val wm = windowManager ?: return
 
         val orbPx = dp(65)
-        val containerPx = dp(77) // extra 6dp around 65dp orb for pink outer glow
+        val containerPx = dp(86) // extra room around 65dp orb for orange-pink wave rings
         val dotPx = dp(14)
 
         val root = FrameLayout(this).apply {
             clipChildren = false
             clipToPadding = false
         }
+
+        // Animated Orange-Pink wave view when Zoya speaks
+        val waveView = OrbWaveView(this).apply {
+            visibility = View.INVISIBLE
+        }
+        orbWaveView = waveView
+        root.addView(waveView, FrameLayout.LayoutParams(containerPx, containerPx, Gravity.CENTER))
 
         // Outer breathing pink glow halo
         val glowBg = GradientDrawable(
@@ -255,9 +272,9 @@ class FloatingOrbService : Service() {
             background = glowBg
         }
         orbGlowRing = glowView
-        root.addView(glowView, FrameLayout.LayoutParams(containerPx, containerPx, Gravity.CENTER))
+        root.addView(glowView, FrameLayout.LayoutParams(dp(77), dp(77), Gravity.CENTER))
 
-        // 65dp x 65dp round orb container with pink border
+        // 65dp x 65dp round orb container with gradient border
         val borderDrawable = GradientDrawable().apply {
             shape = GradientDrawable.OVAL
             setColor(Color.parseColor("#FF180A0E"))
@@ -392,7 +409,7 @@ class FloatingOrbService : Service() {
                     if (hasMoved) {
                         snapOrbToNearestEdge(root, params, containerPx)
                     } else if (!longPressTriggered && event.actionMasked == MotionEvent.ACTION_UP) {
-                        openZoyaMainChat()
+                        onOrbTapped()
                     }
                     true
                 }
@@ -431,6 +448,28 @@ class FloatingOrbService : Service() {
             .apply()
     }
 
+    private fun onOrbTapped() {
+        dismissMenu()
+        orbRoot?.performHapticFeedback(HapticFeedbackConstants.CONTEXT_CLICK)
+        if (!hasRecordAudioPermission()) {
+            val permIntent = Intent(this@FloatingOrbService, MainActivity::class.java).apply {
+                flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP
+                putExtra(ZoyaVoiceService.EXTRA_REQUEST_AUDIO_PERMISSION, true)
+            }
+            runCatching { startActivity(permIntent) }
+            return
+        }
+        serviceScope.launch {
+            val updated = currentState.copy(
+                wakeWordEnabled = true,
+                alwaysListeningEnabled = true
+            )
+            currentState = updated
+            prefs.saveSettings(updated)
+            ZoyaVoiceService.sendOrbTap(applicationContext)
+        }
+    }
+
     private fun openZoyaMainChat() {
         dismissMenu()
         val intent = Intent(this, MainActivity::class.java).apply {
@@ -467,6 +506,20 @@ class FloatingOrbService : Service() {
             isClickable = true
         }
 
+        val openAppRow = TextView(this).apply {
+            text = "💬  Open Zoya"
+            setTextColor(Color.WHITE)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
+            setPadding(dp(10), dp(10), dp(14), dp(10))
+            setOnClickListener {
+                openZoyaMainChat()
+            }
+        }
+
+        val dividerTop = View(this).apply {
+            setBackgroundColor(Color.parseColor("#26FFFFFF"))
+        }
+
         val micCurrentlyOn = isMicActive(currentState)
         val micToggleRow = TextView(this).apply {
             text = if (micCurrentlyOn) "🎙️  Mic OFF" else "🎙️  Mic ON"
@@ -494,6 +547,8 @@ class FloatingOrbService : Service() {
             }
         }
 
+        menuCard.addView(openAppRow)
+        menuCard.addView(dividerTop, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(1)))
         menuCard.addView(micToggleRow)
         menuCard.addView(divider, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(1)))
         menuCard.addView(closeOrbRow)
@@ -585,74 +640,183 @@ class FloatingOrbService : Service() {
 
     private fun applyOrbVisualState() {
         val micOn = isMicActive(currentState)
+        val speaking = orbIsSpeaking
+        val listening = micOn && (orbIsListening || hasRecordAudioPermission())
+        val sleeping = !speaking && !listening
         val use3D = currentState.orb3DEnabled
 
         pulseAnimator?.cancel()
         tilt3DAnimator?.cancel()
+        waveAnimator?.cancel()
 
-        if (micOn) {
-            orbRoot?.alpha = 1.0f
-            orbAvatarImage?.alpha = 1.0f
-            orbGlowRing?.visibility = View.VISIBLE
-            orbBorderDrawable?.setStroke(dp(3), Color.parseColor("#FFFF4DA6"))
-            orbStatusDotDrawable?.setColor(Color.parseColor("#10B981"))
+        when {
+            speaking -> {
+                // Speaking state: animated Orange-Pink Wave
+                orbRoot?.animate()?.scaleX(1.04f)?.scaleY(1.04f)?.alpha(1.0f)?.setDuration(180L)?.start()
+                orbAvatarImage?.alpha = 1.0f
+                orbGlowRing?.visibility = View.VISIBLE
+                orbWaveView?.visibility = View.VISIBLE
+                orbBorderDrawable?.setStroke(dp(3), Color.parseColor("#FFFF6A1A"))
+                orbStatusDotDrawable?.setColor(Color.parseColor("#FFFF6A1A"))
 
-            orbBorderFrame?.let { frame ->
-                pulseAnimator = ObjectAnimator.ofPropertyValuesHolder(
-                    frame,
-                    PropertyValuesHolder.ofFloat(View.SCALE_X, 1.0f, 1.08f, 1.0f),
-                    PropertyValuesHolder.ofFloat(View.SCALE_Y, 1.0f, 1.08f, 1.0f)
-                ).apply {
-                    duration = 1900L
-                    repeatCount = ObjectAnimator.INFINITE
+                waveAnimator = ValueAnimator.ofFloat(0f, (2f * PI).toFloat()).apply {
+                    duration = 880L
+                    repeatCount = ValueAnimator.INFINITE
                     interpolator = AccelerateDecelerateInterpolator()
+                    addUpdateListener { anim ->
+                        val phase = anim.animatedValue as Float
+                        orbWaveView?.updatePhase(phase)
+                        val waveScale = 1.0f + 0.06f * kotlin.math.abs(sin(phase))
+                        orbBorderFrame?.scaleX = waveScale
+                        orbBorderFrame?.scaleY = waveScale
+                    }
                     start()
                 }
+                orbGlowRing?.animate()?.alpha(0.95f)?.setDuration(180L)?.start()
+                if (use3D) {
+                    orbAvatarImage?.let { img ->
+                        img.cameraDistance = 12f * resources.displayMetrics.density * 100f
+                        tilt3DAnimator = ObjectAnimator.ofFloat(img, View.ROTATION_Y, -10f, 10f, -10f).apply {
+                            duration = 2200L
+                            repeatCount = ObjectAnimator.INFINITE
+                            interpolator = AccelerateDecelerateInterpolator()
+                            start()
+                        }
+                    }
+                }
             }
-            orbGlowRing?.let { glow ->
-                glow.animate().alpha(1f).setDuration(250L).start()
-            }
-            if (use3D) {
-                orbAvatarImage?.let { img ->
-                    img.cameraDistance = 12f * resources.displayMetrics.density * 100f
-                    tilt3DAnimator = ObjectAnimator.ofFloat(img, View.ROTATION_Y, -9f, 9f, -9f).apply {
-                        duration = 3400L
+            listening -> {
+                // Listening state: gentle soft breathing pulse
+                orbWaveView?.visibility = View.INVISIBLE
+                orbRoot?.animate()?.scaleX(1.0f)?.scaleY(1.0f)?.alpha(1.0f)?.setDuration(220L)?.start()
+                orbAvatarImage?.alpha = 1.0f
+                orbGlowRing?.visibility = View.VISIBLE
+                orbBorderDrawable?.setStroke(dp(3), Color.parseColor("#FFFF4DA6"))
+                orbStatusDotDrawable?.setColor(Color.parseColor("#10B981"))
+
+                orbBorderFrame?.let { frame ->
+                    pulseAnimator = ObjectAnimator.ofPropertyValuesHolder(
+                        frame,
+                        PropertyValuesHolder.ofFloat(View.SCALE_X, 1.0f, 1.07f, 1.0f),
+                        PropertyValuesHolder.ofFloat(View.SCALE_Y, 1.0f, 1.07f, 1.0f)
+                    ).apply {
+                        duration = 1800L
                         repeatCount = ObjectAnimator.INFINITE
                         interpolator = AccelerateDecelerateInterpolator()
                         start()
                     }
                 }
-            } else {
-                orbAvatarImage?.rotationY = 0f
+                orbGlowRing?.let { glow ->
+                    glow.animate().alpha(0.85f).setDuration(220L).start()
+                }
+                if (use3D) {
+                    orbAvatarImage?.let { img ->
+                        img.cameraDistance = 12f * resources.displayMetrics.density * 100f
+                        tilt3DAnimator = ObjectAnimator.ofFloat(img, View.ROTATION_Y, -8f, 8f, -8f).apply {
+                            duration = 3400L
+                            repeatCount = ObjectAnimator.INFINITE
+                            interpolator = AccelerateDecelerateInterpolator()
+                            start()
+                        }
+                    }
+                } else {
+                    orbAvatarImage?.rotationY = 0f
+                }
             }
-        } else {
-            // Mic OFF -> Grey / dim state
-            orbRoot?.alpha = 0.62f
-            orbAvatarImage?.alpha = 0.7f
-            orbAvatarImage?.rotationY = 0f
-            orbBorderFrame?.scaleX = 1f
-            orbBorderFrame?.scaleY = 1f
-            orbGlowRing?.visibility = View.INVISIBLE
-            orbBorderDrawable?.setStroke(dp(3), Color.parseColor("#FF6B7280"))
-            orbStatusDotDrawable?.setColor(Color.parseColor("#FF6B7280"))
+            else -> {
+                // Sleeping / Mic OFF state -> Smaller & dim
+                orbWaveView?.visibility = View.INVISIBLE
+                orbRoot?.animate()?.scaleX(0.78f)?.scaleY(0.78f)?.alpha(if (sleeping) 0.48f else 0.62f)?.setDuration(260L)?.start()
+                orbAvatarImage?.alpha = 0.65f
+                orbAvatarImage?.rotationY = 0f
+                orbBorderFrame?.scaleX = 1f
+                orbBorderFrame?.scaleY = 1f
+                orbGlowRing?.visibility = View.INVISIBLE
+                orbBorderDrawable?.setStroke(dp(3), Color.parseColor("#FF6B7280"))
+                orbStatusDotDrawable?.setColor(Color.parseColor("#FF6B7280"))
+            }
         }
     }
 
     private fun removeOrbAndMenu() {
         pulseAnimator?.cancel()
         tilt3DAnimator?.cancel()
+        waveAnimator?.cancel()
         snapAnimator?.cancel()
         dismissMenu()
         val view = orbRoot ?: return
         runCatching { windowManager?.removeView(view) }
         orbRoot = null
         orbParams = null
+        orbWaveView = null
         orbGlowRing = null
         orbBorderFrame = null
         orbBorderDrawable = null
         orbAvatarImage = null
         orbStatusDot = null
         orbStatusDotDrawable = null
+    }
+
+    private inner class OrbWaveView(context: Context) : View(context) {
+        private var phase: Float = 0f
+        private val ringPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.STROKE
+            strokeCap = Paint.Cap.ROUND
+        }
+        private val arcRect = RectF()
+        private var sweepShader: SweepGradient? = null
+
+        fun updatePhase(newPhase: Float) {
+            phase = newPhase
+            invalidate()
+        }
+
+        override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
+            super.onSizeChanged(w, h, oldw, oldh)
+            if (w > 0 && h > 0) {
+                sweepShader = SweepGradient(
+                    w / 2f,
+                    h / 2f,
+                    intArrayOf(
+                        Color.parseColor("#FFFF6A1A"),
+                        Color.parseColor("#FFFF4DA6"),
+                        Color.parseColor("#FFFF8A00"),
+                        Color.parseColor("#FFFF2A85"),
+                        Color.parseColor("#FFFF6A1A")
+                    ),
+                    null
+                )
+            }
+        }
+
+        override fun onDraw(canvas: Canvas) {
+            super.onDraw(canvas)
+            val cx = width / 2f
+            val cy = height / 2f
+            val maxR = minOf(cx, cy) - dp(2)
+            val baseR = dp(32).toFloat()
+
+            val wave1Progress = ((sin(phase.toDouble()) + 1.0) / 2.0).toFloat()
+            val wave2Progress = ((sin((phase + PI * 0.7).toDouble()) + 1.0) / 2.0).toFloat()
+
+            // Expanding Orange-Pink Wave Ring 1
+            ringPaint.shader = sweepShader
+            ringPaint.strokeWidth = dp(3).toFloat()
+            ringPaint.alpha = (210 * (1f - wave1Progress * 0.65f)).toInt().coerceIn(40, 230)
+            val r1 = baseR + (maxR - baseR) * wave1Progress
+            canvas.drawCircle(cx, cy, r1, ringPaint)
+
+            // Secondary Orange-Pink Ripple Wave Ring 2
+            ringPaint.strokeWidth = dp(2).toFloat()
+            ringPaint.alpha = (180 * (1f - wave2Progress * 0.7f)).toInt().coerceIn(30, 200)
+            val r2 = baseR + (maxR - baseR) * wave2Progress
+            arcRect.set(cx - r2, cy - r2, cx + r2, cy + r2)
+            canvas.save()
+            canvas.rotate((phase * 180f / PI.toFloat()), cx, cy)
+            canvas.drawArc(arcRect, 0f, 150f, false, ringPaint)
+            canvas.drawArc(arcRect, 180f, 150f, false, ringPaint)
+            canvas.restore()
+        }
     }
 
     private fun dp(value: Int): Int {
@@ -678,6 +842,28 @@ class FloatingOrbService : Service() {
         @Volatile
         var isOrbServiceRunning: Boolean = false
             private set
+
+        @Volatile
+        var orbIsSpeaking: Boolean = false
+            private set
+
+        @Volatile
+        var orbIsListening: Boolean = true
+            private set
+
+        @Volatile
+        private var activeInstance: FloatingOrbService? = null
+
+        fun updateMotionState(speaking: Boolean, listening: Boolean) {
+            orbIsSpeaking = speaking
+            orbIsListening = listening
+            val inst = activeInstance ?: return
+            inst.mainHandler.post {
+                if (inst.orbRoot != null) {
+                    inst.applyOrbVisualState()
+                }
+            }
+        }
 
         fun startOrb(context: Context) {
             if (!Settings.canDrawOverlays(context)) return

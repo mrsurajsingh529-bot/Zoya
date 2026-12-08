@@ -99,8 +99,8 @@ object AutoCarePersonaHelper {
 
         val message = when (effectiveId) {
             "caring" -> {
-                if (isNight && selectedMoodId == "caring") {
-                    "Boss, raat ho gayi hai aur bahut der se phone chala rahe ho, thoda break le lo na, warna tabiyat kharab ho jayegi. 5 minute aankhein band kar lo."
+                if (isNight) {
+                    "Boss, 11 baj gaye, ab so jao, kal subah sab kar dungi. Thoda break le lo na, warna tabiyat kharab ho jayegi."
                 } else {
                     "Boss, bahut der se phone chala rahe ho, thoda break le lo na, warna tabiyat kharab ho jayegi. 5 minute aankhein band kar lo."
                 }
@@ -109,8 +109,20 @@ object AutoCarePersonaHelper {
             "sassy" -> "Boss, phone ko bhi saans lene do, $cleanMinutes minute se chipke hue ho! Thoda break le lo."
             "coach" -> "Boss! Focus! $cleanMinutes minute ho gaye! 5 minute break, paani piyo, fir wapas kaam pe lag jao!"
             "desi_ammi" -> "Beta, bahut der ho gayi phone chalate hue, ab aankhein dukh jayengi. Phone rakh ke so jao!"
-            "sleepy" -> "Boss, mujhe bhi neend aa rahi hai, aap bhi so jao na, kal subah baat karenge."
-            else -> "Boss, bahut der se phone chala rahe ho, thoda break le lo na, warna tabiyat kharab ho jayegi. 5 minute aankhein band kar lo."
+            "sleepy" -> {
+                if (isNight) {
+                    "Boss, 11 baj gaye, ab so jao, kal subah sab kar dungi. Mujhe bhi neend aa rahi hai ❤️"
+                } else {
+                    "Boss, mujhe bhi neend aa rahi hai, aap bhi so jao na, kal subah baat karenge."
+                }
+            }
+            else -> {
+                if (isNight) {
+                    "Boss, 11 baj gaye, ab so jao, kal subah sab kar dungi."
+                } else {
+                    "Boss, bahut der se phone chala rahe ho, thoda break le lo na, warna tabiyat kharab ho jayegi. 5 minute aankhein band kar lo."
+                }
+            }
         }
 
         val label = if (selectedMoodId == "auto") {

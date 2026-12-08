@@ -245,15 +245,34 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    private val actionPermissionLauncher = registerForActivityResult(
-        ActivityResultContracts.RequestMultiplePermissions()
+    private val overlayPermissionLauncher = registerForActivityResult(
+        ActivityResultContracts.StartActivityForResult()
     ) {
         runCatching {
             val vm = ViewModelProvider(this)[ZoyaViewModel::class.java]
             vm.refreshPermissions()
             vm.syncVoiceService(inForeground = true)
+            if (Settings.canDrawOverlays(this)) {
+                FloatingOrbService.ensureOrbAlive(this)
+            }
         }
         requestBatteryOptimizationExemptionIfNeeded()
+    }
+
+    private val actionPermissionLauncher = registerForActivityResult(
+        ActivityResultContracts.RequestMultiplePermissions()
+    ) { results ->
+        runCatching {
+            val vm = ViewModelProvider(this)[ZoyaViewModel::class.java]
+            vm.refreshPermissions()
+            vm.syncVoiceService(inForeground = true)
+            if (results.values.any { !it }) {
+                vm.speakText("Babu, ye wali permission de do na, fir me iPhone jaisi ban jaungi")
+            }
+        }
+        if (!requestOverlayPermissionIfNeeded()) {
+            requestBatteryOptimizationExemptionIfNeeded()
+        }
     }
 
     private val bluetoothPermissionLauncher = registerForActivityResult(
@@ -627,6 +646,12 @@ class MainActivity : ComponentActivity() {
 
     fun hasMissingActionPermissions(): Boolean = missingActionPermissions().isNotEmpty()
 
+    fun hasMissingStartupPermissions(): Boolean {
+        return missingActionPermissions().isNotEmpty() ||
+            !Settings.canDrawOverlays(this) ||
+            !actionHelper.isIgnoringBatteryOptimizations()
+    }
+
     fun requestMissingActionPermissions(): Boolean {
         val needed = missingActionPermissions()
         return if (needed.isNotEmpty()) {
@@ -634,6 +659,27 @@ class MainActivity : ComponentActivity() {
             true
         } else {
             false
+        }
+    }
+
+    fun requestOverlayPermissionIfNeeded(): Boolean {
+        if (Settings.canDrawOverlays(this)) return false
+        return runCatching {
+            val intent = Intent(
+                Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                Uri.parse("package:$packageName")
+            )
+            overlayPermissionLauncher.launch(intent)
+            true
+        }.getOrDefault(false)
+    }
+
+    fun startAllStartupPermissionsFlow() {
+        val launchedRuntime = requestMissingActionPermissions()
+        if (!launchedRuntime) {
+            if (!requestOverlayPermissionIfNeeded()) {
+                requestBatteryOptimizationExemptionIfNeeded()
+            }
         }
     }
 
@@ -651,14 +697,7 @@ class MainActivity : ComponentActivity() {
     fun playYouTubeSearch(query: String) = actionHelper.openYouTubeSearch(query, this)
     fun playMusicApp(query: String = "") = actionHelper.openMusicPlayer(query, this)
     fun searchOnGoogle(query: String) = actionHelper.openGoogleSearch(query, this)
-    fun setTorchState(enabled: Boolean): Boolean {
-        val camMgr = getSystemService(CAMERA_SERVICE) as? CameraManager ?: return false
-        return runCatching {
-            val id = camMgr.cameraIdList.firstOrNull() ?: return false
-            camMgr.setTorchMode(id, enabled)
-            true
-        }.getOrDefault(false)
-    }
+    fun setTorchState(enabled: Boolean): Boolean = actionHelper.setTorch(enabled)
     fun setDeviceAlarm(timeText: String, title: String) = actionHelper.setAlarmClock(timeText, title, this)
     fun openAccessibilitySettings() = startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
     fun openNotificationAccessSettings() = startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
@@ -676,11 +715,11 @@ fun ZoyaApp(viewModel: ZoyaViewModel = viewModel()) {
     val drawerState = rememberDrawerState(initialValue = DrawerValue.Closed)
     val scope = rememberCoroutineScope()
     val hostActivity = LocalContext.current as? MainActivity
-    var showStartupPermPrompt by remember { mutableStateOf(hostActivity?.hasMissingActionPermissions() == true) }
+    var showStartupPermPrompt by remember { mutableStateOf(hostActivity?.hasMissingStartupPermissions() == true) }
     var showMiuiBackgroundPrompt by remember {
         mutableStateOf(
             hostActivity != null &&
-                hostActivity.hasMissingActionPermissions().not() &&
+                hostActivity.hasMissingStartupPermissions().not() &&
                 viewModel.hardware.isXiaomiMiuiDevice() &&
                 !viewModel.hardware.hasSeenMiuiBackgroundSetupPrompt()
         )
@@ -697,7 +736,7 @@ fun ZoyaApp(viewModel: ZoyaViewModel = viewModel()) {
 
     LaunchedEffect(showStartupPermPrompt) {
         if (showStartupPermPrompt) {
-            viewModel.speakText("Boss, Permission de do?")
+            viewModel.speakText("Babu, ye wali permission de do na, fir me iPhone jaisi ban jaungi")
         }
     }
 
@@ -816,8 +855,10 @@ fun ZoyaApp(viewModel: ZoyaViewModel = viewModel()) {
                         avatar = avatar,
                         theme = theme,
                         isMicOn = state.alwaysListeningEnabled || state.wakeWordEnabled,
+                        isSpeaking = state.isSpeaking,
+                        isListening = state.isListening || state.alwaysListeningEnabled || state.wakeWordEnabled || state.conversationModeActive,
                         orb3DEnabled = state.orb3DEnabled,
-                        onTap = { viewModel.navigateTo(AppScreen.HOME) },
+                        onTap = { viewModel.onOrbTapped(hostActivity) },
                         onToggleMic = { viewModel.toggleAlwaysListening() },
                         onCloseOrb = { viewModel.setFloatingOrbOverlay(false) }
                     )
@@ -982,14 +1023,14 @@ fun ZoyaApp(viewModel: ZoyaViewModel = viewModel()) {
                 containerColor = theme.surface,
                 title = {
                     Text(
-                        text = "Boss, Permission de do?",
+                        text = "Babu, Permission de do na ❤️",
                         color = Color.White,
                         fontWeight = FontWeight.Bold
                     )
                 },
                 text = {
                     Text(
-                        text = "Mic, Call, Camera aur Notification permission allow karein taaki APK phone me sab features bina ruke chal sakein.",
+                        text = "Mic, Camera, Floating Bubble (Display over other apps) aur Battery Optimization Ignore ek saath allow kar do — fir me iPhone Siri jaisi har jagah kaam karungi!",
                         color = Color.White.copy(alpha = 0.86f),
                         fontSize = 13.sp
                     )
@@ -998,7 +1039,7 @@ fun ZoyaApp(viewModel: ZoyaViewModel = viewModel()) {
                     Button(
                         onClick = {
                             showStartupPermPrompt = false
-                            hostActivity?.requestMissingActionPermissions()
+                            hostActivity?.startAllStartupPermissionsFlow()
                         },
                         colors = ButtonDefaults.buttonColors(containerColor = theme.accent)
                     ) {

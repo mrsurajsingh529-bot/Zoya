@@ -21,7 +21,7 @@ android {
     buildConfigField(
       "String",
       "ZOYA_BACKEND_URL",
-      "\"https://ais-pre-z5553b265qo66qmmaapfk3-129933998084.asia-northeast1.run.app\""
+      "\"\""
     )
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"

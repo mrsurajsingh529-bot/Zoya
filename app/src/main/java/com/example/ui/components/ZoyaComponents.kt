@@ -593,6 +593,8 @@ fun FloatingOrbBubble(
     avatar: ZoyaAvatar,
     theme: ZoyaTheme,
     isMicOn: Boolean = true,
+    isSpeaking: Boolean = false,
+    isListening: Boolean = isMicOn,
     orb3DEnabled: Boolean = true,
     onTap: () -> Unit,
     onToggleMic: () -> Unit = {},
@@ -600,7 +602,7 @@ fun FloatingOrbBubble(
 ) {
     val configuration = LocalConfiguration.current
     val density = LocalDensity.current
-    val containerSizeDp = 76.dp
+    val containerSizeDp = 86.dp
     val orbSizeDp = 65.dp
     val containerPx = with(density) { containerSizeDp.toPx() }
     val padPx = with(density) { 8.dp.toPx() }
@@ -617,6 +619,24 @@ fun FloatingOrbBubble(
         label = "orbSnapX"
     )
 
+    val effectiveListening = isMicOn || isListening
+    val isSleeping = !isSpeaking && !effectiveListening
+
+    val stateScale by animateFloatAsState(
+        targetValue = when {
+            isSpeaking -> 1.05f
+            isSleeping -> 0.78f
+            else -> 1.0f
+        },
+        animationSpec = tween(durationMillis = 260, easing = FastOutSlowInEasing),
+        label = "orbStateScale"
+    )
+    val stateAlpha by animateFloatAsState(
+        targetValue = if (isSleeping) 0.48f else 1.0f,
+        animationSpec = tween(durationMillis = 260),
+        label = "orbStateAlpha"
+    )
+
     val infinite = rememberInfiniteTransition(label = "floatingOrbAnim")
     val pulseScale by infinite.animateFloat(
         initialValue = 1.0f,
@@ -626,6 +646,15 @@ fun FloatingOrbBubble(
             repeatMode = RepeatMode.Reverse
         ),
         label = "floatingPulse"
+    )
+    val wavePhase by infinite.animateFloat(
+        initialValue = 0f,
+        targetValue = (2f * PI).toFloat(),
+        animationSpec = infiniteRepeatable(
+            animation = tween(900, easing = LinearEasing),
+            repeatMode = RepeatMode.Restart
+        ),
+        label = "floatingWavePhase"
     )
     val tiltY by infinite.animateFloat(
         initialValue = -8f,
@@ -638,6 +667,7 @@ fun FloatingOrbBubble(
     )
 
     val pinkBorder = Color(0xFFFF4DA6)
+    val orangeWave = Color(0xFFFF6A1A)
     val dimGrey = Color(0xFF6B7280)
 
     Box(
@@ -645,6 +675,11 @@ fun FloatingOrbBubble(
         modifier = Modifier
             .offset { IntOffset(animatedX.roundToInt(), offsetY.roundToInt()) }
             .size(containerSizeDp)
+            .graphicsLayer {
+                scaleX = stateScale
+                scaleY = stateScale
+                alpha = stateAlpha
+            }
             .pointerInput(maxX, maxY) {
                 detectDragGestures(
                     onDragEnd = {
@@ -660,10 +695,32 @@ fun FloatingOrbBubble(
                 }
             }
     ) {
-        if (isMicOn) {
+        if (isSpeaking) {
+            Canvas(modifier = Modifier.fillMaxSize()) {
+                val baseR = (orbSizeDp.toPx() * 0.5f)
+                val maxR = (size.minDimension * 0.5f) - 2f
+                val w1 = ((sin(wavePhase.toDouble()) + 1.0) / 2.0).toFloat()
+                val w2 = ((sin((wavePhase + PI * 0.7).toDouble()) + 1.0) / 2.0).toFloat()
+                val waveBrush = Brush.sweepGradient(
+                    colors = listOf(orangeWave, pinkBorder, Color(0xFFFF8A00), pinkBorder, orangeWave)
+                )
+                drawCircle(
+                    brush = waveBrush,
+                    radius = baseR + (maxR - baseR) * w1,
+                    alpha = (0.85f * (1f - w1 * 0.55f)).coerceIn(0.18f, 0.9f),
+                    style = Stroke(width = 3.dp.toPx(), cap = StrokeCap.Round)
+                )
+                drawCircle(
+                    brush = waveBrush,
+                    radius = baseR + (maxR - baseR) * w2,
+                    alpha = (0.72f * (1f - w2 * 0.6f)).coerceIn(0.12f, 0.75f),
+                    style = Stroke(width = 2.dp.toPx(), cap = StrokeCap.Round)
+                )
+            }
+        } else if (effectiveListening) {
             Box(
                 modifier = Modifier
-                    .size(containerSizeDp)
+                    .size(76.dp)
                     .graphicsLayer {
                         scaleX = pulseScale
                         scaleY = pulseScale
@@ -677,23 +734,33 @@ fun FloatingOrbBubble(
             )
         }
 
+        val activeBorderBrush = if (isSpeaking) {
+            Brush.sweepGradient(listOf(orangeWave, pinkBorder, orangeWave))
+        } else if (effectiveListening) {
+            Brush.sweepGradient(listOf(pinkBorder, pinkBorder))
+        } else {
+            Brush.sweepGradient(listOf(dimGrey, dimGrey))
+        }
+
         Box(
             modifier = Modifier
                 .size(orbSizeDp)
                 .graphicsLayer {
-                    alpha = if (isMicOn) 1f else 0.62f
-                    if (isMicOn) {
-                        scaleX = pulseScale
-                        scaleY = pulseScale
+                    val dynamicScale = when {
+                        isSpeaking -> 1.0f + 0.06f * kotlin.math.abs(sin(wavePhase))
+                        effectiveListening -> pulseScale
+                        else -> 1.0f
                     }
-                    if (orb3DEnabled && isMicOn) {
+                    scaleX = dynamicScale
+                    scaleY = dynamicScale
+                    if (orb3DEnabled && !isSleeping) {
                         rotationY = tiltY
                         cameraDistance = 12f * density.density
                     }
                 }
                 .clip(CircleShape)
                 .background(theme.surface)
-                .border(3.dp, if (isMicOn) pinkBorder else dimGrey, CircleShape)
+                .border(3.dp, activeBorderBrush, CircleShape)
                 .combinedClickable(
                     onClick = onTap,
                     onLongClick = { showMenu = true }
@@ -710,10 +777,16 @@ fun FloatingOrbBubble(
         Box(
             modifier = Modifier
                 .align(Alignment.TopEnd)
-                .padding(top = 6.dp, end = 6.dp)
+                .padding(top = 8.dp, end = 8.dp)
                 .size(13.dp)
                 .clip(CircleShape)
-                .background(if (isMicOn) Color(0xFF10B981) else dimGrey)
+                .background(
+                    when {
+                        isSpeaking -> orangeWave
+                        effectiveListening -> Color(0xFF10B981)
+                        else -> dimGrey
+                    }
+                )
                 .border(2.dp, Color.White, CircleShape)
         )
 

@@ -17,11 +17,15 @@ import org.json.JSONObject
 private val Context.dataStore by preferencesDataStore(name = "zoya_ai_prefs")
 
 data class VoiceConfigSnapshot(
-    val geminiTtsEnabled: Boolean = true,
+    val geminiTtsEnabled: Boolean = false,
+    val systemVoiceHindiEnabled: Boolean = false,
     val voiceName: String = ZoyaPreferences.DEFAULT_VOICE_NAME,
+    val preferredTtsVoiceName: String = "",
     val personality: String = ZoyaPreferences.DEFAULT_VOICE_PERSONALITY,
     val tone: String = ZoyaPreferences.DEFAULT_VOICE_TONE,
     val speechRate: Float = ZoyaPreferences.DEFAULT_SPEECH_RATE,
+    val speechPitch: Float = ZoyaPreferences.DEFAULT_SPEECH_PITCH,
+    val cuteVoiceEnabled: Boolean = true,
     val naturalPauseEnabled: Boolean = true
 )
 
@@ -42,9 +46,11 @@ class ZoyaPreferences(private val context: Context) {
         val MODEL = stringPreferencesKey("model")
         val BACKEND_BASE_URL = stringPreferencesKey("backend_base_url")
         val CUTE_VOICE = booleanPreferencesKey("cute_voice")
+        val SYSTEM_VOICE_HINDI = booleanPreferencesKey("system_voice_hindi")
         val NATURAL_PAUSE = booleanPreferencesKey("natural_pause")
         val GEMINI_TTS_ENABLED = booleanPreferencesKey("gemini_tts_enabled")
         val GEMINI_VOICE_NAME = stringPreferencesKey("gemini_voice_name")
+        val PREFERRED_TTS_VOICE = stringPreferencesKey("preferred_tts_voice")
         val VOICE_PERSONALITY = stringPreferencesKey("voice_personality")
         val VOICE_TONE = stringPreferencesKey("voice_tone")
         val SPEECH_RATE = floatPreferencesKey("speech_rate")
@@ -86,11 +92,13 @@ class ZoyaPreferences(private val context: Context) {
 
     val stateFlow: Flow<ZoyaUiState> = context.dataStore.data.map { prefs ->
         val voiceName = normalizeVoiceName(prefs[Keys.GEMINI_VOICE_NAME])
+        val preferredTtsVoice = prefs[Keys.PREFERRED_TTS_VOICE]?.trim().orEmpty()
         val personality = normalizePersonality(prefs[Keys.VOICE_PERSONALITY])
         val tone = normalizeTone(prefs[Keys.VOICE_TONE])
-        val ttsEnabled = prefs[Keys.GEMINI_TTS_ENABLED] ?: true
+        val ttsEnabled = prefs[Keys.GEMINI_TTS_ENABLED] ?: false
         val naturalPause = prefs[Keys.NATURAL_PAUSE] ?: true
-        val speechRate = (prefs[Keys.SPEECH_RATE] ?: DEFAULT_SPEECH_RATE).coerceIn(0.70f, 1.40f)
+        val speechRate = (prefs[Keys.SPEECH_RATE] ?: DEFAULT_SPEECH_RATE).coerceIn(0.60f, 1.50f)
+        val speechPitch = (prefs[Keys.SPEECH_PITCH] ?: DEFAULT_SPEECH_PITCH).coerceIn(0.75f, 1.50f)
         val backendUrl = prefs[Keys.BACKEND_BASE_URL] ?: getBackendBaseUrlSync()
 
         ZoyaUiState(
@@ -108,13 +116,15 @@ class ZoyaPreferences(private val context: Context) {
             selectedModel = normalizeModel(prefs[Keys.MODEL] ?: getSelectedModelSync()),
             backendBaseUrl = backendUrl,
             cuteVoiceEnabled = prefs[Keys.CUTE_VOICE] ?: true,
+            systemVoiceHindiEnabled = prefs[Keys.SYSTEM_VOICE_HINDI] ?: false,
             naturalPauseEnabled = naturalPause,
             geminiTtsEnabled = ttsEnabled,
             geminiVoiceName = voiceName,
+            preferredTtsVoiceName = preferredTtsVoice,
             voicePersonality = personality,
             voiceTone = tone,
             speechRate = speechRate,
-            speechPitch = (prefs[Keys.SPEECH_PITCH] ?: 1.0f).coerceIn(0.80f, 1.40f),
+            speechPitch = speechPitch,
             orb3DEnabled = prefs[Keys.ORB_3D] ?: true,
             floatingOrbOverlay = prefs[Keys.FLOATING_ORB] ?: true,
             edgeLightingEnabled = prefs[Keys.EDGE_ENABLED] ?: true,
@@ -139,7 +149,7 @@ class ZoyaPreferences(private val context: Context) {
             voiceLockEnabled = prefs[Keys.VOICE_LOCK] ?: false,
             voiceLockPin = prefs[Keys.VOICE_PIN] ?: "4747",
             voiceLockSecretWord = prefs[Keys.VOICE_SECRET] ?: "Khul ja Zoya",
-            memories = decodeMemories(prefs[Keys.MEMORIES_JSON]),
+            memories = ZoyaMemoryFileStore.loadMemories(context, decodeMemories(prefs[Keys.MEMORIES_JSON])),
             reminders = decodeReminders(prefs[Keys.REMINDERS_JSON]),
             chatMessages = decodeChats(prefs[Keys.CHATS_JSON]),
             intruderLogs = decodeIntruders(prefs[Keys.INTRUDERS_JSON]),
@@ -157,20 +167,27 @@ class ZoyaPreferences(private val context: Context) {
 
     suspend fun saveSettings(state: ZoyaUiState) {
         val normalizedVoice = normalizeVoiceName(state.geminiVoiceName)
+        val cleanPreferredTtsVoice = state.preferredTtsVoiceName.trim()
         val normalizedPersonality = normalizePersonality(state.voicePersonality)
         val normalizedTone = normalizeTone(state.voiceTone)
-        val clampedRate = state.speechRate.coerceIn(0.70f, 1.40f)
+        val clampedRate = state.speechRate.coerceIn(0.60f, 1.50f)
+        val clampedPitch = state.speechPitch.coerceIn(0.75f, 1.50f)
         setVoiceConfigSync(
             VoiceConfigSnapshot(
                 geminiTtsEnabled = state.geminiTtsEnabled,
+                systemVoiceHindiEnabled = state.systemVoiceHindiEnabled,
                 voiceName = normalizedVoice,
+                preferredTtsVoiceName = cleanPreferredTtsVoice,
                 personality = normalizedPersonality,
                 tone = normalizedTone,
                 speechRate = clampedRate,
+                speechPitch = clampedPitch,
+                cuteVoiceEnabled = state.cuteVoiceEnabled,
                 naturalPauseEnabled = state.naturalPauseEnabled
             )
         )
         setBackendBaseUrlSync(state.backendBaseUrl)
+        ZoyaMemoryFileStore.saveMemories(context, state.memories)
 
         context.dataStore.edit { prefs ->
             prefs[Keys.USER_NAME] = state.userName
@@ -187,13 +204,15 @@ class ZoyaPreferences(private val context: Context) {
             prefs[Keys.MODEL] = normalizedModel
             prefs[Keys.BACKEND_BASE_URL] = state.backendBaseUrl.trim()
             prefs[Keys.CUTE_VOICE] = state.cuteVoiceEnabled
+            prefs[Keys.SYSTEM_VOICE_HINDI] = state.systemVoiceHindiEnabled
             prefs[Keys.NATURAL_PAUSE] = state.naturalPauseEnabled
             prefs[Keys.GEMINI_TTS_ENABLED] = state.geminiTtsEnabled
             prefs[Keys.GEMINI_VOICE_NAME] = normalizedVoice
+            prefs[Keys.PREFERRED_TTS_VOICE] = cleanPreferredTtsVoice
             prefs[Keys.VOICE_PERSONALITY] = normalizedPersonality
             prefs[Keys.VOICE_TONE] = normalizedTone
             prefs[Keys.SPEECH_RATE] = clampedRate
-            prefs[Keys.SPEECH_PITCH] = state.speechPitch.coerceIn(0.80f, 1.40f)
+            prefs[Keys.SPEECH_PITCH] = clampedPitch
             prefs[Keys.ORB_3D] = state.orb3DEnabled
             prefs[Keys.FLOATING_ORB] = state.floatingOrbOverlay
             prefs[Keys.EDGE_ENABLED] = state.edgeLightingEnabled
@@ -410,35 +429,93 @@ class ZoyaPreferences(private val context: Context) {
     }
 
     fun getBackendBaseUrlSync(): String {
-        return syncPrefs.getString(SYNC_BACKEND_URL_KEY, "")?.trim().orEmpty()
+        if (syncPrefs.contains(SYNC_BACKEND_URL_KEY)) {
+            syncPrefs.edit().remove(SYNC_BACKEND_URL_KEY).apply()
+        }
+        return ""
     }
 
     fun setBackendBaseUrlSync(url: String): String {
-        val clean = url.trim().trimEnd('/')
-        syncPrefs.edit().putString(SYNC_BACKEND_URL_KEY, clean).apply()
-        return clean
+        syncPrefs.edit().remove(SYNC_BACKEND_URL_KEY).apply()
+        return ""
     }
 
     fun getVoiceConfigSync(): VoiceConfigSnapshot {
         return VoiceConfigSnapshot(
-            geminiTtsEnabled = syncPrefs.getBoolean(SYNC_GEMINI_TTS_KEY, true),
+            geminiTtsEnabled = syncPrefs.getBoolean(SYNC_GEMINI_TTS_KEY, false),
+            systemVoiceHindiEnabled = syncPrefs.getBoolean(SYNC_SYSTEM_VOICE_HINDI_KEY, false),
             voiceName = normalizeVoiceName(syncPrefs.getString(SYNC_VOICE_NAME_KEY, DEFAULT_VOICE_NAME)),
+            preferredTtsVoiceName = syncPrefs.getString(SYNC_PREFERRED_TTS_VOICE_KEY, "")?.trim().orEmpty(),
             personality = normalizePersonality(syncPrefs.getString(SYNC_VOICE_PERSONALITY_KEY, DEFAULT_VOICE_PERSONALITY)),
             tone = normalizeTone(syncPrefs.getString(SYNC_VOICE_TONE_KEY, DEFAULT_VOICE_TONE)),
-            speechRate = syncPrefs.getFloat(SYNC_SPEECH_RATE_KEY, DEFAULT_SPEECH_RATE).coerceIn(0.70f, 1.40f),
+            speechRate = syncPrefs.getFloat(SYNC_SPEECH_RATE_KEY, DEFAULT_SPEECH_RATE).coerceIn(0.60f, 1.50f),
+            speechPitch = syncPrefs.getFloat(SYNC_SPEECH_PITCH_KEY, DEFAULT_SPEECH_PITCH).coerceIn(0.75f, 1.50f),
+            cuteVoiceEnabled = syncPrefs.getBoolean(SYNC_CUTE_VOICE_KEY, true),
             naturalPauseEnabled = syncPrefs.getBoolean(SYNC_NATURAL_PAUSE_KEY, true)
         )
+    }
+
+    fun isCuteVoiceRestoredV1(): Boolean = syncPrefs.getBoolean(SYNC_CUTE_VOICE_RESTORED_V1_KEY, false)
+
+    fun markCuteVoiceRestoredV1() {
+        syncPrefs.edit().putBoolean(SYNC_CUTE_VOICE_RESTORED_V1_KEY, true).apply()
     }
 
     fun setVoiceConfigSync(config: VoiceConfigSnapshot) {
         syncPrefs.edit()
             .putBoolean(SYNC_GEMINI_TTS_KEY, config.geminiTtsEnabled)
+            .putBoolean(SYNC_SYSTEM_VOICE_HINDI_KEY, config.systemVoiceHindiEnabled)
             .putString(SYNC_VOICE_NAME_KEY, normalizeVoiceName(config.voiceName))
+            .putString(SYNC_PREFERRED_TTS_VOICE_KEY, config.preferredTtsVoiceName.trim())
             .putString(SYNC_VOICE_PERSONALITY_KEY, normalizePersonality(config.personality))
             .putString(SYNC_VOICE_TONE_KEY, normalizeTone(config.tone))
-            .putFloat(SYNC_SPEECH_RATE_KEY, config.speechRate.coerceIn(0.70f, 1.40f))
+            .putFloat(SYNC_SPEECH_RATE_KEY, config.speechRate.coerceIn(0.60f, 1.50f))
+            .putFloat(SYNC_SPEECH_PITCH_KEY, config.speechPitch.coerceIn(0.75f, 1.50f))
+            .putBoolean(SYNC_CUTE_VOICE_KEY, config.cuteVoiceEnabled)
             .putBoolean(SYNC_NATURAL_PAUSE_KEY, config.naturalPauseEnabled)
             .apply()
+    }
+
+    fun getLastProactiveCareWindowKey(): String {
+        return syncPrefs.getString(SYNC_PROACTIVE_CARE_WINDOW_KEY, "")?.trim().orEmpty()
+    }
+
+    fun setLastProactiveCareWindowKey(key: String) {
+        syncPrefs.edit().putString(SYNC_PROACTIVE_CARE_WINDOW_KEY, key.trim()).apply()
+    }
+
+    fun recordUserInteraction(nowMs: Long = System.currentTimeMillis()) {
+        syncPrefs.edit().putLong(SYNC_LAST_INTERACTION_MS_KEY, nowMs).apply()
+    }
+
+    fun getLastUserInteractionMs(): Long = syncPrefs.getLong(SYNC_LAST_INTERACTION_MS_KEY, 0L)
+
+    fun getInactivityNotifiedForMs(): Long = syncPrefs.getLong(SYNC_INACTIVITY_NOTIFIED_FOR_KEY, -1L)
+
+    fun setInactivityNotifiedForMs(interactionMs: Long) {
+        syncPrefs.edit().putLong(SYNC_INACTIVITY_NOTIFIED_FOR_KEY, interactionMs).apply()
+    }
+
+    fun getLastMorningNotifDay(): String = syncPrefs.getString(SYNC_MORNING_NOTIF_DAY_KEY, "").orEmpty()
+
+    fun setLastMorningNotifDay(day: String) {
+        syncPrefs.edit().putString(SYNC_MORNING_NOTIF_DAY_KEY, day).apply()
+    }
+
+    fun getLastNightNotifDay(): String = syncPrefs.getString(SYNC_NIGHT_NOTIF_DAY_KEY, "").orEmpty()
+
+    fun setLastNightNotifDay(day: String) {
+        syncPrefs.edit().putString(SYNC_NIGHT_NOTIF_DAY_KEY, day).apply()
+    }
+
+    suspend fun saveSelectedModel(model: String): String {
+        val normalized = setSelectedModelSync(model)
+        runCatching {
+            context.dataStore.edit { prefs ->
+                prefs[Keys.MODEL] = normalized
+            }
+        }
+        return normalized
     }
 
     suspend fun readSelectedModel(): String {
@@ -457,29 +534,44 @@ class ZoyaPreferences(private val context: Context) {
     }
 
     companion object {
-        const val DEFAULT_MODEL = "gemini-3.5-flash-lite"
-        const val DEFAULT_TTS_MODEL = "gemini-3.8-flash-tts"
+        const val FREE_LOCAL_MODEL = "free-local-brain"
+        const val DEFAULT_MODEL = FREE_LOCAL_MODEL
+        const val DEFAULT_TTS_MODEL = "android-builtin-tts"
         const val DEFAULT_VOICE_NAME = "Achernar"
         const val DEFAULT_VOICE_PERSONALITY = "Soft and Gentle"
         const val DEFAULT_VOICE_TONE = "Sweet, warm, calm and friendly"
         const val DEFAULT_SPEECH_RATE = 0.90f
+        const val DEFAULT_SPEECH_PITCH = 1.08f
 
         private const val SYNC_MODEL_KEY = "selected_model"
         private const val SYNC_BACKEND_URL_KEY = "backend_base_url"
         private const val SYNC_GEMINI_TTS_KEY = "gemini_tts_enabled"
         private const val SYNC_VOICE_NAME_KEY = "gemini_voice_name"
+        private const val SYNC_PREFERRED_TTS_VOICE_KEY = "preferred_tts_voice"
         private const val SYNC_VOICE_PERSONALITY_KEY = "voice_personality"
         private const val SYNC_VOICE_TONE_KEY = "voice_tone"
         private const val SYNC_SPEECH_RATE_KEY = "speech_rate"
+        private const val SYNC_SPEECH_PITCH_KEY = "speech_pitch"
+        private const val SYNC_CUTE_VOICE_KEY = "cute_voice_enabled"
+        private const val SYNC_CUTE_VOICE_RESTORED_V1_KEY = "cute_voice_restored_v1"
+        private const val SYNC_SYSTEM_VOICE_HINDI_KEY = "system_voice_hindi_enabled"
         private const val SYNC_NATURAL_PAUSE_KEY = "natural_pause"
+        private const val SYNC_PROACTIVE_CARE_WINDOW_KEY = "proactive_care_window_key"
+        private const val SYNC_LAST_INTERACTION_MS_KEY = "last_user_interaction_ms"
+        private const val SYNC_INACTIVITY_NOTIFIED_FOR_KEY = "inactivity_notified_for_ms"
+        private const val SYNC_MORNING_NOTIF_DAY_KEY = "morning_notif_day"
+        private const val SYNC_NIGHT_NOTIF_DAY_KEY = "night_notif_day"
 
         fun normalizeModel(raw: String?): String {
             val clean = raw?.trim().orEmpty()
             return when (clean) {
+                FREE_LOCAL_MODEL,
+                "gemini-3.8-flash-lite",
                 "gemini-3.5-flash-lite",
                 "gemini-3.1-flash-lite",
                 "gemini-4-hydrogen",
                 "gemini-4-neon" -> clean
+                "3.8" -> "gemini-3.8-flash-lite"
                 "3.5" -> "gemini-3.5-flash-lite"
                 "3.1" -> "gemini-3.1-flash-lite"
                 else -> DEFAULT_MODEL

@@ -232,7 +232,11 @@ fun SettingsScreen(
         SettingsMenuEntry("Good Morning Briefing", "roz subah Zoya ki awaaz", Icons.Rounded.WbSunny, AppScreen.GOOD_MORNING),
         SettingsMenuEntry(
             "Awaaz, Speed & Overlay",
-            "${state.geminiVoiceName} • ${state.voicePersonality} • ${String.format(Locale.US, "%.2fx", state.speechRate)}",
+            if (state.systemVoiceHindiEnabled) {
+                "System Voice (Hindi • hi-IN) • Phone Rate ${String.format(Locale.US, "%.2fx", state.ttsReadiness.systemSpeechRate)}"
+            } else {
+                "${state.ttsReadiness.activeVoiceLabel} • ${String.format(Locale.US, "%.2fx", state.speechRate)} • Pitch ${String.format(Locale.US, "%.2f", state.speechPitch)}"
+            },
             Icons.Rounded.GraphicEq,
             AppScreen.VOICE_SPEED_OVERLAY
         ),
@@ -277,7 +281,7 @@ fun SettingsScreen(
         SettingsMenuEntry("Permissions", "$allowedCount/${ZoyaCatalogs.permissions.size} allowed", Icons.Rounded.Security, AppScreen.PERMISSIONS),
         SettingsMenuEntry(
             "Gemini AI & models",
-            "${state.selectedModel} • ${if (state.apiKeyStatus == ApiKeyStatus.WORKING) "Backend Connected" else "Secure Backend"}",
+            "${state.selectedModel} • Free Offline + Zero Billing",
             Icons.Rounded.Tune,
             AppScreen.GEMINI_MODELS
         ),
@@ -314,7 +318,7 @@ fun SettingsScreen(
                             fontWeight = FontWeight.Bold
                         )
 
-                        // 1. Voice: Ladki ki Awaaz ON
+                        // 0. Voice: Ladki ki Awaaz (Built-in Free Soft Indian Female Voice)
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
                             modifier = Modifier.fillMaxWidth()
@@ -323,24 +327,58 @@ fun SettingsScreen(
                             Spacer(modifier = Modifier.width(10.dp))
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(
-                                    text = "Voice: Ladki ki Awaaz ${if (state.cuteVoiceEnabled) "ON" else "OFF"}",
+                                    text = "Voice: Ladki ki Awaaz ${if (state.cuteVoiceEnabled && !state.systemVoiceHindiEnabled) "ON" else "OFF"}",
                                     color = Color.White,
                                     fontSize = 14.sp,
                                     fontWeight = FontWeight.SemiBold
                                 )
                                 Text(
-                                    text = if (state.geminiTtsEnabled) {
-                                        "Gemini 3.8 Flash TTS • ${state.geminiVoiceName} (${String.format(Locale.US, "%.2fx", state.speechRate)})"
+                                    text = if (state.systemVoiceHindiEnabled) {
+                                        "System Voice active • Tap ON to restore Soft Indian Female TTS"
                                     } else {
-                                        "Device Voice Fallback (${String.format(Locale.US, "%.2fx", state.speechRate)})"
+                                        "Built-in Android Indian Female TTS • ${String.format(Locale.US, "%.2fx", state.speechRate)} • Pitch ${String.format(Locale.US, "%.2f", state.speechPitch)}"
                                     },
                                     color = Color.White.copy(alpha = 0.6f),
                                     fontSize = 11.sp
                                 )
                             }
                             Switch(
-                                checked = state.cuteVoiceEnabled,
+                                checked = state.cuteVoiceEnabled && !state.systemVoiceHindiEnabled,
                                 onCheckedChange = { viewModel.setCuteVoiceEnabled(it) },
+                                colors = SwitchDefaults.colors(
+                                    checkedThumbColor = Color.White,
+                                    checkedTrackColor = Color(0xFF10B981)
+                                )
+                            )
+                        }
+
+                        // 1. Voice - System Voice (Hindi) (Optional Phone Google TTS Voice I-V)
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            ZoyaIconBadge(icon = Icons.Rounded.GraphicEq, theme = theme)
+                            Spacer(modifier = Modifier.width(10.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "Voice - System Voice (Hindi)",
+                                    color = Color.White,
+                                    fontSize = 14.sp,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                                Text(
+                                    text = if (state.systemVoiceHindiEnabled) {
+                                        "ON • Phone Hindi Voice I–V (hi-IN) + Phone Rate/Pitch"
+                                    } else {
+                                        "OFF • Using Zoya's Soft Indian Female voice & sliders"
+                                    },
+                                    color = Color.White.copy(alpha = 0.6f),
+                                    fontSize = 11.sp
+                                )
+                            }
+                            Switch(
+                                checked = state.systemVoiceHindiEnabled,
+                                onCheckedChange = { viewModel.setSystemVoiceHindiEnabled(it) },
                                 colors = SwitchDefaults.colors(
                                     checkedThumbColor = Color.White,
                                     checkedTrackColor = Color(0xFF10B981)
@@ -2421,7 +2459,7 @@ fun MemoryScreen(
     ) {
         ZoyaSubScreenTopBar(
             title = "Memory",
-            subtitle = "Har baat yaad, 20 MB tak",
+            subtitle = "\"Zoya Memory\" file • App band hone ke baad bhi yaad",
             theme = theme,
             onBack = { viewModel.navigateBack() }
         )
@@ -3816,6 +3854,7 @@ fun VoiceSpeedOverlayScreen(
         val obs = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
                 viewModel.refreshPermissions()
+                viewModel.refreshTtsReadiness()
             }
         }
         lifecycleOwner.lifecycle.addObserver(obs)
@@ -3825,16 +3864,15 @@ fun VoiceSpeedOverlayScreen(
     val hasOverlayPermission = android.provider.Settings.canDrawOverlays(context) ||
         state.permissionGrantedMap["overlay"] == true
 
-    val targetRate = if (state.cuteVoiceEnabled) 0.90f else state.speechRate
-    val targetPitch = if (state.cuteVoiceEnabled) 1.0f else state.speechPitch
-    var rate by remember(state.cuteVoiceEnabled, state.selectedLanguage, state.speechRate) {
-        mutableFloatStateOf(targetRate)
+    var rate by remember(state.speechRate) {
+        mutableFloatStateOf(state.speechRate.coerceIn(0.60f, 1.50f))
     }
-    var pitch by remember(state.cuteVoiceEnabled, state.selectedLanguage, state.speechPitch) {
-        mutableFloatStateOf(targetPitch)
+    var pitch by remember(state.speechPitch) {
+        mutableFloatStateOf(state.speechPitch.coerceIn(0.75f, 1.50f))
     }
 
     val firstName = state.userName.trim().split(Regex("\\s+")).firstOrNull()?.ifBlank { "Suraj" } ?: "Suraj"
+    val readiness = state.ttsReadiness
 
     Column(
         modifier = Modifier
@@ -3844,7 +3882,7 @@ fun VoiceSpeedOverlayScreen(
     ) {
         ZoyaSubScreenTopBar(
             title = "Awaaz, Speed & Overlay",
-            subtitle = "Gemini 3.8 Flash TTS • ${state.geminiVoiceName} • ${state.voicePersonality}",
+            subtitle = "Built-in Android TTS • Free Offline Indian Female Voice",
             theme = theme,
             onBack = { viewModel.navigateBack() }
         )
@@ -3853,63 +3891,178 @@ fun VoiceSpeedOverlayScreen(
             verticalArrangement = Arrangement.spacedBy(12.dp),
             modifier = Modifier.padding(16.dp)
         ) {
+            // Optional Phone System Voice (Hindi) Card (Google TTS Phone Voice I–V + Phone Speed/Pitch)
             ZoyaToggleRow(
-                icon = Icons.Rounded.AutoAwesome,
-                title = "Gemini 3.8 Flash TTS (Natural Female)",
-                subtitle = "Voice: ${state.geminiVoiceName} • ${state.voiceTone}",
-                checked = state.geminiTtsEnabled,
+                icon = Icons.Rounded.GraphicEq,
+                title = "Voice - System Voice (Hindi)",
+                subtitle = if (state.systemVoiceHindiEnabled) {
+                    "ON • Phone Google TTS Voice I–V (hi-IN) • Phone Rate ${String.format(Locale.US, "%.2fx", readiness.systemSpeechRate)} • Pitch ${String.format(Locale.US, "%.2f", readiness.systemSpeechPitch)}"
+                } else {
+                    "OFF • Using Zoya's Built-in Soft Indian Female voice & rate/pitch sliders below"
+                },
+                checked = state.systemVoiceHindiEnabled,
                 theme = theme,
-                onCheckedChange = { viewModel.setGeminiTtsEnabled(it) }
+                onCheckedChange = { viewModel.setSystemVoiceHindiEnabled(it) }
             )
+
+            // Built-in Android TTS & Offline Hindi Voice Readiness Card
+            ZoyaCardSurface(theme = theme, highlighted = true) {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        ZoyaIconBadge(icon = Icons.Rounded.RecordVoiceOver, theme = theme)
+                        Spacer(modifier = Modifier.width(10.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = readiness.engineLabel,
+                                color = Color.White,
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 14.sp
+                            )
+                            Text(
+                                text = "Active Voice: ${readiness.activeVoiceLabel}",
+                                color = Color.White.copy(alpha = 0.72f),
+                                fontSize = 11.5.sp
+                            )
+                        }
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(
+                                    if (readiness.hindiOfflineAvailable) Color(0xFF10B981).copy(alpha = 0.22f)
+                                    else Color(0xFFF59E0B).copy(alpha = 0.22f)
+                                )
+                                .padding(horizontal = 8.dp, vertical = 4.dp)
+                        ) {
+                            Text(
+                                text = if (readiness.hindiOfflineAvailable) "Offline Ready ✓" else "Install Hindi",
+                                color = if (readiness.hindiOfflineAvailable) Color(0xFF4ADE80) else Color(0xFFFBBF24),
+                                fontSize = 10.5.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                    }
+
+                    Text(
+                        text = if (state.systemVoiceHindiEnabled) {
+                            "Phone ke Text-to-Speech setting me jo Hindi (India) Voice I / II / III / IV / V aur Speech Rate/Pitch select hogi, Zoya turant usi awaaz me bolegi!"
+                        } else if (readiness.hindiOfflineAvailable) {
+                            "Hindi offline voice data installed — Zoya speaks smoothly in Hindi & Hinglish with zero paid API or internet."
+                        } else {
+                            "Tap below to download free Hindi (India) offline voice data in Android TTS settings."
+                        },
+                        color = Color.White.copy(alpha = 0.7f),
+                        fontSize = 11.5.sp
+                    )
+
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Button(
+                            onClick = { viewModel.openPhoneTtsSettings() },
+                            colors = ButtonDefaults.buttonColors(containerColor = theme.accent),
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Text(
+                                text = "Phone TTS Settings (Voice I–V)",
+                                color = Color.White,
+                                fontSize = 11.5.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                        Button(
+                            onClick = { viewModel.openDownloadHindiVoiceData() },
+                            colors = ButtonDefaults.buttonColors(containerColor = Color.White.copy(alpha = 0.12f)),
+                            border = BorderStroke(1.dp, Color.White.copy(alpha = 0.18f))
+                        ) {
+                            Text("Voice Data", color = Color.White, fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold)
+                        }
+                        Button(
+                            onClick = { viewModel.refreshTtsReadiness() },
+                            colors = ButtonDefaults.buttonColors(containerColor = Color.White.copy(alpha = 0.10f)),
+                            border = BorderStroke(1.dp, Color.White.copy(alpha = 0.16f))
+                        ) {
+                            Icon(Icons.Rounded.Refresh, contentDescription = "Refresh", tint = Color.White, modifier = Modifier.size(16.dp))
+                        }
+                    }
+                }
+            }
 
             ZoyaToggleRow(
                 icon = Icons.Rounded.Favorite,
-                title = "Soft & Gentle Preset (Slightly Slow)",
-                subtitle = "Speed 0.90x • Sweet, warm, calm & friendly",
-                checked = state.cuteVoiceEnabled,
+                title = "Soft & Gentle Indian Female Preset",
+                subtitle = "Speed 0.90x • Pitch 1.08 • Sweet, warm & calm",
+                checked = state.cuteVoiceEnabled && !state.systemVoiceHindiEnabled,
                 theme = theme,
-                onCheckedChange = { viewModel.setCuteVoiceEnabled(it) }
+                onCheckedChange = { enabled ->
+                    viewModel.setCuteVoiceEnabled(enabled)
+                    if (enabled) {
+                        rate = ZoyaPreferences.DEFAULT_SPEECH_RATE
+                        pitch = ZoyaPreferences.DEFAULT_SPEECH_PITCH
+                    }
+                }
             )
 
             ZoyaToggleRow(
                 icon = Icons.Rounded.GraphicEq,
                 title = "Natural Pauses & Gentle Expression",
-                subtitle = "Warm conversational breathing & emotional softness",
+                subtitle = "Warm conversational phrasing in Hindi & Hinglish",
                 checked = state.naturalPauseEnabled,
                 theme = theme,
                 onCheckedChange = { viewModel.setNaturalPauseEnabled(it) }
             )
 
+            // Installed Indian Female Voice Selector (Built-in Android TTS)
             ZoyaCardSurface(theme = theme) {
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(
-                        text = "Voice Selection (${state.geminiVoiceName})",
+                        text = "Indian Female Voice (Built-in Android TTS)",
                         color = Color.White,
                         fontWeight = FontWeight.Bold,
                         fontSize = 14.sp
                     )
-                    ZoyaCatalogs.geminiVoices.forEach { voiceOpt ->
-                        val selected = state.geminiVoiceName == voiceOpt.id
+                    val autoSelected = state.preferredTtsVoiceName.isBlank()
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(if (autoSelected) theme.accent.copy(alpha = 0.22f) else Color.White.copy(alpha = 0.04f))
+                            .border(1.dp, if (autoSelected) theme.accent else Color.White.copy(alpha = 0.08f), RoundedCornerShape(12.dp))
+                            .clickable { viewModel.selectPreferredTtsVoice("") }
+                            .padding(horizontal = 12.dp, vertical = 9.dp)
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("Auto (Best Soft Indian Female)", color = Color.White, fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
+                            Text("Prioritizes offline hi-IN female voice, falls back cleanly to en-IN", color = Color.White.copy(alpha = 0.62f), fontSize = 11.sp)
+                        }
+                        if (autoSelected) {
+                            Icon(Icons.Rounded.CheckCircle, contentDescription = null, tint = Color(0xFF4ADE80), modifier = Modifier.size(18.dp))
+                        }
+                    }
+
+                    readiness.voices.take(8).forEach { voiceInfo ->
+                        val selected = state.preferredTtsVoiceName == voiceInfo.name
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .clip(RoundedCornerShape(12.dp))
-                                .background(
-                                    if (selected) theme.accent.copy(alpha = 0.20f)
-                                    else Color.White.copy(alpha = 0.04f)
-                                )
-                                .border(
-                                    1.dp,
-                                    if (selected) theme.accent else Color.White.copy(alpha = 0.08f),
-                                    RoundedCornerShape(12.dp)
-                                )
-                                .clickable { viewModel.selectVoiceName(voiceOpt.id) }
+                                .background(if (selected) theme.accent.copy(alpha = 0.20f) else Color.White.copy(alpha = 0.04f))
+                                .border(1.dp, if (selected) theme.accent else Color.White.copy(alpha = 0.08f), RoundedCornerShape(12.dp))
+                                .clickable { viewModel.selectPreferredTtsVoice(voiceInfo.name) }
                                 .padding(horizontal = 12.dp, vertical = 9.dp)
                         ) {
                             Column(modifier = Modifier.weight(1f)) {
-                                Text(voiceOpt.label, color = Color.White, fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
-                                Text(voiceOpt.description, color = Color.White.copy(alpha = 0.62f), fontSize = 11.sp)
+                                Text(voiceInfo.label, color = Color.White, fontWeight = FontWeight.SemiBold, fontSize = 12.5.sp)
+                                Text(
+                                    text = "${voiceInfo.localeTag} • ${if (voiceInfo.isOffline) "Offline Ready" else "Online Voice"}",
+                                    color = Color.White.copy(alpha = 0.60f),
+                                    fontSize = 11.sp
+                                )
                             }
                             if (selected) {
                                 Icon(Icons.Rounded.CheckCircle, contentDescription = null, tint = Color(0xFF4ADE80), modifier = Modifier.size(18.dp))
@@ -3917,7 +4070,121 @@ fun VoiceSpeedOverlayScreen(
                         }
                     }
 
-                    Spacer(modifier = Modifier.height(4.dp))
+                    if (readiness.voices.isEmpty()) {
+                        Text(
+                            text = "No extra voice packs listed yet — tap Download Hindi Voice above or Refresh.",
+                            color = Color.White.copy(alpha = 0.6f),
+                            fontSize = 11.sp
+                        )
+                    }
+                }
+            }
+
+            // Speech Rate & Voice Pitch Sliders
+            ZoyaCardSurface(theme = theme) {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(
+                            text = "Speech Rate: ${String.format(Locale.US, "%.2fx", rate)}",
+                            color = Color.White,
+                            fontWeight = FontWeight.SemiBold,
+                            modifier = Modifier.weight(1f)
+                        )
+                        TextButton(
+                            onClick = {
+                                rate = ZoyaPreferences.DEFAULT_SPEECH_RATE
+                                pitch = ZoyaPreferences.DEFAULT_SPEECH_PITCH
+                                viewModel.setVoiceSettings(rate, pitch)
+                            }
+                        ) {
+                            Text("Reset (0.90x / 1.08)", color = theme.accent, fontSize = 11.5.sp, fontWeight = FontWeight.Bold)
+                        }
+                    }
+                    Slider(
+                        value = rate,
+                        onValueChange = {
+                            rate = it
+                            viewModel.setVoiceSettings(rate, pitch)
+                        },
+                        valueRange = 0.60f..1.50f,
+                        colors = SliderDefaults.colors(thumbColor = Color.White, activeTrackColor = theme.accent)
+                    )
+                    Text(
+                        text = "Voice Pitch: ${String.format(Locale.US, "%.2f", pitch)} ${if (pitch in 1.04f..1.16f) "(Soft Indian Female)" else ""}",
+                        color = Color.White,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                    Slider(
+                        value = pitch,
+                        onValueChange = {
+                            pitch = it
+                            viewModel.setVoiceSettings(rate, pitch)
+                        },
+                        valueRange = 0.75f..1.50f,
+                        colors = SliderDefaults.colors(thumbColor = Color.White, activeTrackColor = theme.accent)
+                    )
+                    Button(
+                        onClick = {
+                            val sample = if (state.selectedLanguage == com.example.data.TalkLanguage.ENGLISH) {
+                                "Hi $firstName, I am Zoya. Take a gentle breath, I am right here beside you."
+                            } else {
+                                "Hii $firstName Mere Babu, kaise ho aap? Main Zoya hu, ekdum naram aur pyaari awaaz mein aapke saath hu."
+                            }
+                            viewModel.testZoyaVoice(sample)
+                        },
+                        colors = ButtonDefaults.buttonColors(containerColor = theme.accent),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text("Test Zoya Awaaz (Hindi / Hinglish)", color = Color.White, fontWeight = FontWeight.Bold)
+                    }
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Button(
+                            onClick = {
+                                viewModel.testZoyaVoice(
+                                    "Namaste $firstName Babu, aaj ka din kitna pyara hai na? Boliye main kya help karu?",
+                                    com.example.data.TalkLanguage.HINDI
+                                )
+                            },
+                            colors = ButtonDefaults.buttonColors(containerColor = Color.White.copy(alpha = 0.08f)),
+                            border = BorderStroke(1.dp, Color.White.copy(alpha = 0.16f)),
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Text("Test Hinglish", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                        }
+                        Button(
+                            onClick = {
+                                viewModel.testZoyaVoice(
+                                    "Hello $firstName, tell me anything you need. I am listening softly and calmly.",
+                                    com.example.data.TalkLanguage.ENGLISH
+                                )
+                            },
+                            colors = ButtonDefaults.buttonColors(containerColor = Color.White.copy(alpha = 0.08f)),
+                            border = BorderStroke(1.dp, Color.White.copy(alpha = 0.16f)),
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Text("Test English (IN)", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                        }
+                    }
+                    if (state.voiceTestStatus.isNotBlank()) {
+                        Text(
+                            text = state.voiceTestStatus,
+                            color = Color(0xFF93C5FD),
+                            fontSize = 11.5.sp,
+                            fontWeight = FontWeight.Medium
+                        )
+                    }
+                }
+            }
+
+            // Optional Style / Cloud Voice (Preserved)
+            ZoyaCardSurface(theme = theme) {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Text("Voice Personality", color = Color.White, fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
                     ZoyaCatalogs.voicePersonalities.chunked(2).forEach { rowItems ->
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
@@ -3954,88 +4221,15 @@ fun VoiceSpeedOverlayScreen(
                             Text(t, color = Color.White, fontSize = 11.5.sp, fontWeight = if (active) FontWeight.Bold else FontWeight.Normal)
                         }
                     }
-                }
-            }
 
-            ZoyaCardSurface(theme = theme) {
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Text(
-                        "Speaking Speed: ${String.format(Locale.US, "%.2fx", rate)} ${if (rate <= 0.94f) "(Slightly Slow)" else ""}",
-                        color = Color.White,
-                        fontWeight = FontWeight.SemiBold
+                    ZoyaToggleRow(
+                        icon = Icons.Rounded.AutoAwesome,
+                        title = "Cloud Voice Fallback",
+                        subtitle = "OFF by default • Built-in Android Indian Female TTS is 100% Free",
+                        checked = state.geminiTtsEnabled,
+                        theme = theme,
+                        onCheckedChange = { viewModel.setGeminiTtsEnabled(it) }
                     )
-                    Slider(
-                        value = rate,
-                        onValueChange = {
-                            rate = it
-                            viewModel.setVoiceSettings(rate, pitch)
-                        },
-                        valueRange = 0.70f..1.40f,
-                        colors = SliderDefaults.colors(thumbColor = Color.White, activeTrackColor = theme.accent)
-                    )
-                    Text("Fallback Pitch: ${String.format(Locale.US, "%.2f", pitch)}", color = Color.White, fontWeight = FontWeight.SemiBold)
-                    Slider(
-                        value = pitch,
-                        onValueChange = {
-                            pitch = it
-                            viewModel.setVoiceSettings(rate, pitch)
-                        },
-                        valueRange = 0.80f..1.40f,
-                        colors = SliderDefaults.colors(thumbColor = Color.White, activeTrackColor = theme.accent)
-                    )
-                    Button(
-                        onClick = {
-                            val sample = if (state.selectedLanguage == com.example.data.TalkLanguage.ENGLISH) {
-                                "Hi $firstName, I am Zoya. Take a gentle breath... I am right here beside you, ready to help."
-                            } else {
-                                "Hii $firstName Mere Babu... kaise ho aap? Main Zoya hu, ekdum naram aur pyaari awaaz mein aapke saath hu."
-                            }
-                            viewModel.testZoyaVoice(sample)
-                        },
-                        colors = ButtonDefaults.buttonColors(containerColor = theme.accent),
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Text("Test Zoya Awaaz (${state.geminiVoiceName})", color = Color.White, fontWeight = FontWeight.Bold)
-                    }
-                    Row(
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Button(
-                            onClick = {
-                                viewModel.testZoyaVoice(
-                                    "Namaste $firstName Babu... aaj ka mausam kitna pyara hai na? Boliye, main aapki kya madad karu?",
-                                    com.example.data.TalkLanguage.HINDI
-                                )
-                            },
-                            colors = ButtonDefaults.buttonColors(containerColor = Color.White.copy(alpha = 0.08f)),
-                            border = BorderStroke(1.dp, Color.White.copy(alpha = 0.16f)),
-                            modifier = Modifier.weight(1f)
-                        ) {
-                            Text("Test Hindi / Hinglish", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
-                        }
-                        Button(
-                            onClick = {
-                                viewModel.testZoyaVoice(
-                                    "Hello $firstName, tell me anything you need... I am listening softly and calmly.",
-                                    com.example.data.TalkLanguage.ENGLISH
-                                )
-                            },
-                            colors = ButtonDefaults.buttonColors(containerColor = Color.White.copy(alpha = 0.08f)),
-                            border = BorderStroke(1.dp, Color.White.copy(alpha = 0.16f)),
-                            modifier = Modifier.weight(1f)
-                        ) {
-                            Text("Test Warm English", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
-                        }
-                    }
-                    if (state.voiceTestStatus.isNotBlank()) {
-                        Text(
-                            text = state.voiceTestStatus,
-                            color = Color(0xFF93C5FD),
-                            fontSize = 11.5.sp,
-                            fontWeight = FontWeight.Medium
-                        )
-                    }
                 }
             }
 
@@ -4100,29 +4294,24 @@ fun GeminiModelsScreen(
     viewModel: ZoyaViewModel
 ) {
     val models = listOf(
-        "gemini-3.5-flash-lite" to "Gemini 3.5 Flash Lite (Default • Fast & Sweet)",
+        "free-local-brain" to "Zoya Free Local Brain (100% Offline • Zero Billing)",
+        "gemini-3.8-flash-lite" to "Gemini 3.8 Flash Lite (New)",
+        "gemini-3.5-flash-lite" to "Gemini 3.5 Flash Lite (Fast & Sweet)",
         "gemini-3.1-flash-lite" to "Gemini 3.1 Flash Lite (Ultra-Low Latency)",
         "gemini-4-hydrogen" to "Gemini 4 Hydrogen (Fast + Smart)",
         "gemini-4-neon" to "Gemini 4 Neon (Deep Reasoning)"
     )
 
-    var backendInput by remember { mutableStateOf(state.backendBaseUrl) }
-    var modelMenuExpanded by remember { mutableStateOf(false) }
-
-    LaunchedEffect(state.backendBaseUrl) {
-        if (backendInput.isBlank() && state.backendBaseUrl.isNotBlank()) {
-            backendInput = state.backendBaseUrl
-        }
-    }
+    var modelMenuExpanded by remember { mutableStateOf(true) }
 
     val activeModelLabel = models.firstOrNull { it.first == state.selectedModel }?.second
         ?: state.selectedModel
 
     val (badgeLabel, badgeColor) = when (state.apiKeyStatus) {
-        ApiKeyStatus.WORKING -> "Connected" to Color(0xFF4ADE80)
+        ApiKeyStatus.WORKING -> "Free & Ready" to Color(0xFF4ADE80)
         ApiKeyStatus.CHECKING -> "Checking..." to Color(0xFF60A5FA)
-        ApiKeyStatus.INVALID -> "Offline / Check URL" to Color(0xFFFBBF24)
-        ApiKeyStatus.UNSET -> "Default Server" to Color(0xFF60A5FA)
+        ApiKeyStatus.INVALID -> "Offline Local Active" to Color(0xFFFBBF24)
+        ApiKeyStatus.UNSET -> "Zero Billing" to Color(0xFF4ADE80)
     }
 
     Column(
@@ -4133,7 +4322,7 @@ fun GeminiModelsScreen(
     ) {
         ZoyaSubScreenTopBar(
             title = "Gemini AI & models",
-            subtitle = "v4.7 • Secure Backend + Gemini 3.8 Flash TTS",
+            subtitle = "Permanently Free Mode • Built-in Indian Female Voice",
             theme = theme,
             onBack = { viewModel.navigateBack() }
         )
@@ -4142,137 +4331,24 @@ fun GeminiModelsScreen(
             verticalArrangement = Arrangement.spacedBy(12.dp),
             modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp)
         ) {
-            Text(
-                text = "API credentials stay strictly on the Zoya backend server — never stored inside the APK.",
-                color = Color.White.copy(alpha = 0.68f),
-                fontSize = 12.sp
-            )
-
-            ZoyaCardSurface(theme = theme) {
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = "Secure Zoya Backend",
-                                color = Color.White,
-                                fontWeight = FontWeight.Bold,
-                                fontSize = 14.5.sp
-                            )
-                            Spacer(modifier = Modifier.height(2.dp))
-                            Text(
-                                text = "Voice Engine: Gemini 3.8 Flash TTS • ${state.geminiVoiceName}",
-                                color = Color.White.copy(alpha = 0.65f),
-                                fontSize = 11.5.sp
-                            )
-                        }
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(4.dp)
-                        ) {
-                            Icon(
-                                imageVector = if (state.apiKeyStatus == ApiKeyStatus.WORKING) {
-                                    Icons.Rounded.CheckCircle
-                                } else {
-                                    Icons.Rounded.Warning
-                                },
-                                contentDescription = null,
-                                tint = badgeColor,
-                                modifier = Modifier.size(14.dp)
-                            )
-                            Text(
-                                text = badgeLabel,
-                                color = badgeColor,
-                                fontSize = 11.5.sp,
-                                fontWeight = FontWeight.SemiBold
-                            )
-                        }
-                    }
-
-                    OutlinedTextField(
-                        value = backendInput,
-                        onValueChange = { backendInput = it },
-                        placeholder = {
-                            Text(
-                                text = "Optional custom backend URL (leave empty for default)",
-                                color = Color.White.copy(alpha = 0.45f),
-                                fontSize = 12.sp
-                            )
-                        },
-                        singleLine = true,
-                        colors = OutlinedTextFieldDefaults.colors(
-                            focusedTextColor = Color.White,
-                            unfocusedTextColor = Color.White,
-                            focusedContainerColor = Color.Black.copy(alpha = 0.34f),
-                            unfocusedContainerColor = Color.Black.copy(alpha = 0.34f),
-                            focusedBorderColor = theme.accent,
-                            unfocusedBorderColor = theme.surfaceBorder.copy(alpha = 0.9f),
-                            cursorColor = theme.accent
-                        ),
-                        shape = RoundedCornerShape(12.dp),
-                        modifier = Modifier.fillMaxWidth()
-                    )
-
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Box(
-                            contentAlignment = Alignment.Center,
-                            modifier = Modifier
-                                .weight(1f)
-                                .height(42.dp)
-                                .clip(CircleShape)
-                                .background(
-                                    Brush.horizontalGradient(
-                                        listOf(theme.accent, theme.accentSecondary)
-                                    )
-                                )
-                                .clickable {
-                                    val trimmed = backendInput.trim()
-                                    backendInput = trimmed
-                                    viewModel.setBackendBaseUrl(trimmed)
-                                }
-                        ) {
-                            Text(
-                                text = "Test & Connect Backend",
-                                color = Color.White,
-                                fontWeight = FontWeight.Bold,
-                                fontSize = 13.5.sp
-                            )
-                        }
-
-                        if (state.backendBaseUrl.isNotBlank()) {
-                            TextButton(
-                                onClick = {
-                                    backendInput = ""
-                                    viewModel.setBackendBaseUrl("")
-                                }
-                            ) {
-                                Text(
-                                    text = "Reset",
-                                    color = Color.White.copy(alpha = 0.72f),
-                                    fontSize = 12.sp,
-                                    fontWeight = FontWeight.SemiBold
-                                )
-                            }
-                        }
-                    }
-
+            ZoyaCardSurface(theme = theme, highlighted = true) {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     Text(
-                        text = state.apiKeyStatusMessage,
-                        color = badgeColor,
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.Medium
+                        text = "Permanently Free • Zero Billing • No Subscription",
+                        color = Color(0xFF4ADE80),
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 13.5.sp
+                    )
+                    Text(
+                        text = "• Works 100% Offline: Built-in Indian female voice (when Hindi pack installed), wake word, calls, SMS, alarms, reminders, Touch Guard + silent camera, Battery Doctor, Cooler, Touch Control tap/type, Screen Scanner, local music, memory & Hindi/Hinglish chat.\n• Needs Internet: Live weather forecast, YouTube/VidMate online search, Google web search, WhatsApp message delivery, open-world web answers, Cloud Camera Vision, and downloading Android Hindi voice packs.",
+                        color = Color.White.copy(alpha = 0.78f),
+                        fontSize = 11.5.sp,
+                        lineHeight = 16.sp
                     )
                 }
             }
 
-            Spacer(modifier = Modifier.height(14.dp))
-
+            // Expandable Model Selector Row + Model List with Green Tick
             ZoyaCardSurface(
                 theme = theme,
                 highlighted = modelMenuExpanded,
@@ -4293,7 +4369,7 @@ fun GeminiModelsScreen(
                         )
                         Text(
                             text = activeModelLabel,
-                            color = Color.White.copy(alpha = 0.58f),
+                            color = Color.White.copy(alpha = 0.68f),
                             fontSize = 12.sp,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
@@ -4320,16 +4396,15 @@ fun GeminiModelsScreen(
                             highlighted = selected,
                             onClick = {
                                 viewModel.selectModel(id)
-                                modelMenuExpanded = false
                             }
                         ) {
                             Row(verticalAlignment = Alignment.CenterVertically) {
                                 Column(modifier = Modifier.weight(1f)) {
                                     Text(id, color = Color.White, fontWeight = FontWeight.Bold, fontSize = 13.5.sp)
-                                    Text(desc, color = Color.White.copy(alpha = 0.6f), fontSize = 11.5.sp)
+                                    Text(desc, color = Color.White.copy(alpha = 0.65f), fontSize = 11.5.sp)
                                 }
                                 if (selected) {
-                                    Icon(Icons.Rounded.CheckCircle, contentDescription = null, tint = Color(0xFF10B981))
+                                    Icon(Icons.Rounded.CheckCircle, contentDescription = "Selected", tint = Color(0xFF10B981))
                                 }
                             }
                         }
@@ -4345,6 +4420,62 @@ fun GeminiModelsScreen(
                 theme = theme,
                 onCheckedChange = { viewModel.setFastMode(it) }
             )
+
+            // Read-only Engine Status (No Secure Zoya Backend UI, No API Key Input in Client UI)
+            ZoyaCardSurface(theme = theme) {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Engine Status",
+                                color = Color.White,
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 14.sp
+                            )
+                            Spacer(modifier = Modifier.height(2.dp))
+                            Text(
+                                text = "Active Model: ${state.selectedModel}",
+                                color = Color.White.copy(alpha = 0.65f),
+                                fontSize = 11.5.sp
+                            )
+                        }
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.CheckCircle,
+                                contentDescription = null,
+                                tint = badgeColor,
+                                modifier = Modifier.size(14.dp)
+                            )
+                            Text(
+                                text = badgeLabel,
+                                color = badgeColor,
+                                fontSize = 11.5.sp,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                        }
+                    }
+
+                    Text(
+                        text = state.apiKeyStatusMessage,
+                        color = badgeColor,
+                        fontSize = 11.5.sp,
+                        fontWeight = FontWeight.Medium
+                    )
+
+                    Text(
+                        text = "API keys are never entered in client UI for security; standalone APK uses Free Local Brain + Built-in Android TTS offline, while web/server deployments configure GEMINI_API_KEY via server Secrets.",
+                        color = Color.White.copy(alpha = 0.62f),
+                        fontSize = 11.sp,
+                        lineHeight = 15.sp
+                    )
+                }
+            }
         }
     }
 }

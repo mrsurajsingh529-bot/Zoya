@@ -37,9 +37,9 @@ data class ZoyaTtsResult(
 class GeminiClient(private val context: Context? = null) {
 
     private val client = OkHttpClient.Builder()
-        .connectTimeout(15, TimeUnit.SECONDS)
-        .readTimeout(35, TimeUnit.SECONDS)
-        .writeTimeout(20, TimeUnit.SECONDS)
+        .connectTimeout(12, TimeUnit.SECONDS)
+        .readTimeout(28, TimeUnit.SECONDS)
+        .writeTimeout(18, TimeUnit.SECONDS)
         .build()
 
     private val jsonMedia = "application/json; charset=utf-8".toMediaType()
@@ -49,18 +49,23 @@ class GeminiClient(private val context: Context? = null) {
         if (explicit.startsWith("https://") || explicit.startsWith("http://")) {
             return explicit
         }
-        val saved = context?.let { ZoyaPreferences(it).getBackendBaseUrlSync() }?.trim()?.trimEnd('/').orEmpty()
-        if (saved.startsWith("https://") || saved.startsWith("http://")) {
-            return saved
+        val buildDefault = BuildConfig.ZOYA_BACKEND_URL.trim().trimEnd('/')
+        return if (buildDefault.startsWith("https://") || buildDefault.startsWith("http://")) {
+            buildDefault
+        } else {
+            ""
         }
-        return BuildConfig.ZOYA_BACKEND_URL.trim().trimEnd('/')
+    }
+
+    fun hasCustomBackendConfigured(overrideUrl: String? = null): Boolean {
+        return resolveBackendBaseUrl(overrideUrl).isNotBlank()
     }
 
     suspend fun checkBackendStatus(overrideUrl: String? = null): Pair<Boolean, String> =
         withContext(Dispatchers.IO) {
             val baseUrl = resolveBackendBaseUrl(overrideUrl)
-            if (!baseUrl.startsWith("https://") && !baseUrl.startsWith("http://")) {
-                return@withContext false to "Backend URL invalid."
+            if (baseUrl.isBlank()) {
+                return@withContext true to "Permanently Free Mode Active • Android Built-in Indian Female Voice + Offline Local Brain (Zero Billing)"
             }
             val request = Request.Builder()
                 .url("$baseUrl/api/zoya/status")
@@ -76,16 +81,16 @@ class GeminiClient(private val context: Context? = null) {
                     if (response.isSuccessful && obj != null) {
                         val aiOk = obj.optBoolean("aiConfigured", obj.optBoolean("ok", false))
                         val msg = obj.optString("message", "").ifBlank {
-                            if (aiOk) "Connected via Zoya Backend (Gemini 3.8 Flash TTS • Achernar)"
-                            else "Backend reachable, waiting for server GEMINI_API_KEY."
+                            if (aiOk) "Optional Custom Endpoint Connected (Free Android TTS active by default)"
+                            else "Custom Endpoint reachable • Local Free Brain active as fallback"
                         }
                         aiOk to msg
                     } else {
-                        false to "Backend HTTP ${response.code}"
+                        false to "Optional custom server HTTP ${response.code} • Local Free Brain still active"
                     }
                 }
-            } catch (e: Exception) {
-                false to (e.localizedMessage ?: "Unable to reach Zoya backend.")
+            } catch (_: Exception) {
+                false to "Custom server unreachable • Local Free Brain active offline"
             }
         }
 
@@ -104,13 +109,19 @@ class GeminiClient(private val context: Context? = null) {
         }
 
         val baseUrl = resolveBackendBaseUrl()
+        if (baseUrl.isBlank()) {
+            return@withContext ZoyaTtsResult(
+                error = "Android Built-in TTS active (Free & Offline)."
+            )
+        }
+
         val payload = JSONObject().apply {
             put("text", cleanText.take(1200))
             put("voiceName", ZoyaPreferences.normalizeVoiceName(voiceName))
             put("personality", ZoyaPreferences.normalizePersonality(personality))
             put("tone", ZoyaPreferences.normalizeTone(tone))
             put("language", language.label)
-            put("speed", speed.coerceIn(0.70f, 1.40f).toDouble())
+            put("speed", speed.coerceIn(0.60f, 1.50f).toDouble())
             put("naturalPauses", naturalPauses)
         }
 
@@ -127,7 +138,7 @@ class GeminiClient(private val context: Context? = null) {
                 val obj = runCatching { JSONObject(raw) }.getOrNull()
                 if (!response.isSuccessful || obj == null || !obj.optBoolean("ok", false)) {
                     val errMsg = obj?.optString("error")?.takeIf { it.isNotBlank() }
-                        ?: "Gemini TTS error (${response.code})"
+                        ?: "Custom TTS unavailable (${response.code}), using Android TTS."
                     return@withContext ZoyaTtsResult(error = errMsg)
                 }
 
@@ -144,8 +155,8 @@ class GeminiClient(private val context: Context? = null) {
                     voiceName = obj.optString("voiceName", ZoyaPreferences.DEFAULT_VOICE_NAME)
                 )
             }
-        } catch (e: Exception) {
-            ZoyaTtsResult(error = e.localizedMessage ?: "Gemini TTS network error.")
+        } catch (_: Exception) {
+            ZoyaTtsResult(error = "Using Android built-in voice.")
         }
     }
 
@@ -160,12 +171,29 @@ class GeminiClient(private val context: Context? = null) {
         model: String = "",
         fastMode: Boolean
     ): ZoyaAiResult = withContext(Dispatchers.IO) {
+        val baseUrl = resolveBackendBaseUrl()
         val selectedModel = ZoyaPreferences.normalizeModel(
             model.trim().ifBlank {
                 context?.let { ZoyaPreferences(it).getSelectedModelSync() } ?: DEFAULT_MODEL
             }
         )
         val safeAssistantName = assistantName.trim().ifBlank { "Zoya" }
+
+        // Permanently Free Offline-First Path:
+        // When no optional custom server URL is configured (or when Local Free Mode is chosen),
+        // respond cleanly without paid APIs or Cloud Run billing.
+        if (baseUrl.isBlank() || selectedModel == ZoyaPreferences.FREE_LOCAL_MODEL) {
+            return@withContext ZoyaOfflineBrain.reply(
+                userText = userText,
+                userName = userName,
+                assistantName = safeAssistantName,
+                mood = mood,
+                language = language,
+                memories = memories,
+                history = history,
+                isOnline = true
+            )
+        }
 
         val memoriesArray = JSONArray().apply {
             memories.forEach { mem ->
@@ -196,7 +224,7 @@ class GeminiClient(private val context: Context? = null) {
         }
 
         val request = Request.Builder()
-            .url("${resolveBackendBaseUrl()}/api/zoya/chat")
+            .url("$baseUrl/api/zoya/chat")
             .header("Accept", "application/json")
             .header("User-Agent", "ZoyaAndroidClient/4.7")
             .post(bodyJson.toString().toRequestBody(jsonMedia))
@@ -206,13 +234,17 @@ class GeminiClient(private val context: Context? = null) {
             client.newCall(request).execute().use { response ->
                 val raw = response.body?.string().orEmpty()
                 val obj = runCatching { JSONObject(raw) }.getOrNull()
-                if (!response.isSuccessful || obj == null) {
-                    val err = obj?.optString("error")?.takeIf { it.isNotBlank() }
-                        ?: "Zoya backend error (${response.code})"
-                    return@withContext ZoyaAiResult(reply = "", error = err)
-                }
-                if (obj.has("error") && obj.optString("error").isNotBlank()) {
-                    return@withContext ZoyaAiResult(reply = "", error = obj.optString("error"))
+                if (!response.isSuccessful || obj == null || (obj.has("error") && obj.optString("error").isNotBlank())) {
+                    return@withContext ZoyaOfflineBrain.reply(
+                        userText = userText,
+                        userName = userName,
+                        assistantName = safeAssistantName,
+                        mood = mood,
+                        language = language,
+                        memories = memories,
+                        history = history,
+                        isOnline = true
+                    )
                 }
                 val reply = DeviceHardwareHelper.enforceFemaleZoyaGrammar(
                     obj.optString("reply", "Haan Boss, sun rahi hoon!")
@@ -221,8 +253,17 @@ class GeminiClient(private val context: Context? = null) {
                 val mem = obj.optString("memoryToSave", "").takeIf { it.isNotBlank() && it != "null" }
                 ZoyaAiResult(reply = reply, action = action, memoryToSave = mem)
             }
-        } catch (e: Exception) {
-            ZoyaAiResult(reply = "", error = e.localizedMessage ?: "Network request failed.")
+        } catch (_: Exception) {
+            ZoyaOfflineBrain.reply(
+                userText = userText,
+                userName = userName,
+                assistantName = safeAssistantName,
+                mood = mood,
+                language = language,
+                memories = memories,
+                history = history,
+                isOnline = true
+            )
         }
     }
 
@@ -235,6 +276,17 @@ class GeminiClient(private val context: Context? = null) {
         language: TalkLanguage,
         model: String = ""
     ): ZoyaAiResult = withContext(Dispatchers.IO) {
+        val baseUrl = resolveBackendBaseUrl()
+        val firstName = userName.trim().split(Regex("\\s+")).firstOrNull()?.ifBlank { "Suraj" } ?: "Suraj"
+        if (baseUrl.isBlank()) {
+            val honestMsg = if (language == TalkLanguage.ENGLISH) {
+                "Photo captured, $firstName! Cloud AI image description cannot run offline or without an optional Vision server, because Zoya runs 100% free locally without paid APIs. You can use offline Screen Scanner or Camera Photo Capture anytime!"
+            } else {
+                "$firstName Boss, photo capture ho gayi hai! Lekin AI se photo ke andar ki cheezein explain karwana offline ya bina optional Vision server ke nahi chal sakta, kyunki Zoya ab 100% free local mode me hai (bina paid API ke). Offline me Camera Photo aur Screen Scanner poora kaam karte hain!"
+            }
+            return@withContext ZoyaAiResult(reply = DeviceHardwareHelper.enforceFemaleZoyaGrammar(honestMsg))
+        }
+
         val selectedModel = ZoyaPreferences.normalizeModel(
             model.trim().ifBlank {
                 context?.let { ZoyaPreferences(it).getSelectedModelSync() } ?: DEFAULT_MODEL
@@ -253,7 +305,7 @@ class GeminiClient(private val context: Context? = null) {
         }
 
         val request = Request.Builder()
-            .url("${resolveBackendBaseUrl()}/api/zoya/vision")
+            .url("$baseUrl/api/zoya/vision")
             .header("Accept", "application/json")
             .header("User-Agent", "ZoyaAndroidClient/4.7")
             .post(bodyJson.toString().toRequestBody(jsonMedia))
@@ -264,17 +316,25 @@ class GeminiClient(private val context: Context? = null) {
                 val raw = response.body?.string().orEmpty()
                 val obj = runCatching { JSONObject(raw) }.getOrNull()
                 if (!response.isSuccessful || obj == null) {
-                    val err = obj?.optString("error")?.takeIf { it.isNotBlank() }
-                        ?: "Vision backend error (${response.code})"
-                    return@withContext ZoyaAiResult(reply = "", error = err)
+                    val fallback = if (language == TalkLanguage.ENGLISH) {
+                        "Photo captured, $firstName! Live AI vision server is unavailable right now — offline photo capture still works."
+                    } else {
+                        "$firstName Boss, photo capture ho gayi hai! Abhi Vision server reachable nahi hai — offline photo aur Screen Scanner available hain."
+                    }
+                    return@withContext ZoyaAiResult(reply = DeviceHardwareHelper.enforceFemaleZoyaGrammar(fallback))
                 }
                 val reply = DeviceHardwareHelper.enforceFemaleZoyaGrammar(
                     obj.optString("reply", "Image analyzed.")
                 )
                 ZoyaAiResult(reply = reply)
             }
-        } catch (e: Exception) {
-            ZoyaAiResult(reply = "", error = e.localizedMessage ?: "Vision request failed.")
+        } catch (_: Exception) {
+            val fallback = if (language == TalkLanguage.ENGLISH) {
+                "Photo captured, $firstName! Live AI vision requires an active internet connection and optional Vision server."
+            } else {
+                "$firstName Boss, photo capture ho gayi hai! Cloud Camera AI Vision ke liye Internet aur optional Vision server chahiye hota hai."
+            }
+            ZoyaAiResult(reply = DeviceHardwareHelper.enforceFemaleZoyaGrammar(fallback))
         }
     }
 
@@ -286,6 +346,10 @@ class GeminiClient(private val context: Context? = null) {
         remindersText: String,
         model: String = ""
     ): ZoyaAiResult = withContext(Dispatchers.IO) {
+        val baseUrl = resolveBackendBaseUrl()
+        if (baseUrl.isBlank()) {
+            return@withContext ZoyaAiResult(reply = "", error = null)
+        }
         val selectedModel = ZoyaPreferences.normalizeModel(
             model.trim().ifBlank {
                 context?.let { ZoyaPreferences(it).getSelectedModelSync() } ?: DEFAULT_MODEL
@@ -302,7 +366,7 @@ class GeminiClient(private val context: Context? = null) {
         }
 
         val request = Request.Builder()
-            .url("${resolveBackendBaseUrl()}/api/zoya/briefing")
+            .url("$baseUrl/api/zoya/briefing")
             .header("Accept", "application/json")
             .header("User-Agent", "ZoyaAndroidClient/4.7")
             .post(bodyJson.toString().toRequestBody(jsonMedia))
@@ -313,15 +377,13 @@ class GeminiClient(private val context: Context? = null) {
                 val raw = response.body?.string().orEmpty()
                 val obj = runCatching { JSONObject(raw) }.getOrNull()
                 if (!response.isSuccessful || obj == null) {
-                    val err = obj?.optString("error")?.takeIf { it.isNotBlank() }
-                        ?: "Briefing backend error (${response.code})"
-                    return@withContext ZoyaAiResult(reply = "", error = err)
+                    return@withContext ZoyaAiResult(reply = "", error = null)
                 }
                 val reply = DeviceHardwareHelper.enforceFemaleZoyaGrammar(obj.optString("reply", ""))
                 ZoyaAiResult(reply = reply)
             }
-        } catch (e: Exception) {
-            ZoyaAiResult(reply = "", error = e.localizedMessage ?: "Briefing request failed.")
+        } catch (_: Exception) {
+            ZoyaAiResult(reply = "", error = null)
         }
     }
 

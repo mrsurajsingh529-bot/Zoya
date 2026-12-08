@@ -26,9 +26,74 @@ export function getCuteVoicePreset(language: TalkLanguage | 'hindi' | 'english' 
     key === 'english' ? 'en-US' : key === 'urdu' ? 'ur-PK' : 'hi-IN';
   return {
     langTag,
-    pitch: 1.0,
+    pitch: 1.08,
     rate: 0.9,
   };
+}
+
+export interface BrowserTtsVoiceOption {
+  name: string;
+  label: string;
+  lang: string;
+  localService: boolean;
+  score: number;
+}
+
+function scoreBrowserIndianFemaleVoice(voice: SpeechSynthesisVoice, langTag: 'hi-IN' | 'en-US' | 'ur-PK'): number {
+  const nameLower = voice.name.toLowerCase();
+  const langLower = voice.lang.toLowerCase();
+  let score = voice.localService ? 80 : 15;
+  if (langTag === 'en-US') {
+    if (langLower === 'en-in' || langLower.startsWith('en-in')) score += 120;
+    else if (langLower.startsWith('en')) score += 70;
+    else if (langLower.startsWith('hi')) score += 45;
+  } else if (langTag === 'ur-PK') {
+    if (langLower.startsWith('ur')) score += 120;
+    else if (langLower.startsWith('hi')) score += 105;
+    else if (langLower === 'en-in') score += 80;
+  } else {
+    if (langLower === 'hi-in' || langLower.startsWith('hi')) score += 140;
+    else if (langLower === 'en-in' || langLower.startsWith('en-in')) score += 95;
+    else if (langLower.startsWith('ur')) score += 70;
+  }
+  const isFemale = /(female|woman|lekha|heera|kalpana|swara|neerja|aditi|kajal|priya|google\s*हिन्दी|google\s*hindi|hia|hie|ena)/i.test(nameLower);
+  const isMale = /\b(?:male|man|hemant|madhur|prabhat|rishi|neeraj)\b/i.test(nameLower);
+  if (isFemale && !isMale) score += 95;
+  if (isMale) score -= 180;
+  return score;
+}
+
+export function listIndianFemaleBrowserVoices(language: TalkLanguage = 'Hindi'): BrowserTtsVoiceOption[] {
+  if (typeof window === 'undefined' || !('speechSynthesis' in window)) return [];
+  const voices = window.speechSynthesis.getVoices() || [];
+  const preset = getCuteVoicePreset(language);
+  return voices
+    .filter((v) => /^(hi|ur|en)/i.test(v.lang))
+    .map((v) => ({
+      name: v.name,
+      label: `${v.name} (${v.lang}${v.localService ? ' • Offline ✓' : ''})`,
+      lang: v.lang,
+      localService: v.localService,
+      score: scoreBrowserIndianFemaleVoice(v, preset.langTag),
+    }))
+    .sort((a, b) => b.score - a.score)
+    .slice(0, 12);
+}
+
+function selectBestBrowserVoice(langTag: 'hi-IN' | 'en-US' | 'ur-PK', preferredName?: string): SpeechSynthesisVoice | null {
+  if (typeof window === 'undefined' || !('speechSynthesis' in window)) return null;
+  const voices = window.speechSynthesis.getVoices() || [];
+  if (voices.length === 0) return null;
+  if (preferredName && preferredName.trim()) {
+    const exact = voices.find((v) => v.name.toLowerCase() === preferredName.trim().toLowerCase());
+    if (exact) return exact;
+  }
+  const pool = voices.filter((v) => /^(hi|ur|en)/i.test(v.lang));
+  const candidates = pool.length > 0 ? pool : voices;
+  return candidates.reduce<SpeechSynthesisVoice | null>((best, cur) => {
+    if (!best) return cur;
+    return scoreBrowserIndianFemaleVoice(cur, langTag) > scoreBrowserIndianFemaleVoice(best, langTag) ? cur : best;
+  }, null);
 }
 
 function matchLeadCase(source: string, replacement: string): string {
@@ -73,10 +138,10 @@ let liaCloserCursor = 0;
 export function decorateLiaWarmReply(raw: string, action?: string | null): string {
   const trimmed = raw.trim();
   if (!trimmed) return 'Haan Mere Babu, main sun rahi hu... haha 😊';
-  if (/^(?:Error:|Net nahi hai Boss|Boss,\s*Permission de do\?|Boss,\s*pehle Zoya Touch Control|Yahan tap kar du Boss\?)/i.test(trimmed)) {
-    return trimmed;
+  if (/^(?:Error:|Net nahi hai Boss|Boss,\s*Permission de do\?|Babu,\s*ye wali permission de do na|Ho gaya Babu,\s*Torch|Haan Babu,\s*bolo|Boss,\s*pehle Zoya Touch Control|Yahan tap kar du Boss\?|Good Morning Boss|Boss,\s*11 baj gaye|Boss,\s*kya hua|Are wah Boss|Boss,\s*pehle khana|Boss,\s*abhi ke abhi|Waise Boss,)/i.test(trimmed)) {
+    return enforceFemaleZoyaGrammar(trimmed);
   }
-  if (action === 'find_my_phone' || action === 'offline_net_required' || action?.startsWith('touch_prepare_')) {
+  if (action === 'find_my_phone' || action === 'offline_net_required' || action === 'torch_on' || action === 'torch_off' || action?.startsWith('touch_prepare_')) {
     return trimmed;
   }
 
@@ -198,7 +263,9 @@ function playBrowserFallbackUtterance(
   volume: number,
   sessionId: number,
   onStart?: () => void,
-  onEnd?: () => void
+  onEnd?: () => void,
+  preferredVoiceName?: string,
+  systemVoiceHindi = false
 ) {
   if (typeof window === 'undefined' || !('speechSynthesis' in window)) {
     onEnd?.();
@@ -206,9 +273,22 @@ function playBrowserFallbackUtterance(
   }
 
   const msg = new SpeechSynthesisUtterance(cleaned);
-  msg.lang = langTag;
-  msg.rate = effectiveRate;
-  msg.pitch = effectivePitch;
+  if (systemVoiceHindi) {
+    // Use OS/Google default Hindi voice and system speech rate/pitch
+    msg.lang = 'hi-IN';
+    msg.rate = 1.0;
+    msg.pitch = 1.0;
+  } else {
+    const chosenVoice = selectBestBrowserVoice(langTag, preferredVoiceName);
+    if (chosenVoice) {
+      msg.voice = chosenVoice;
+      msg.lang = chosenVoice.lang || langTag;
+    } else {
+      msg.lang = langTag;
+    }
+    msg.rate = effectiveRate;
+    msg.pitch = effectivePitch;
+  }
   msg.volume = volume;
 
   let settled = false;
@@ -347,8 +427,10 @@ export function speakCute(
     pitch?: number;
     volume?: number;
     naturalPause?: boolean;
+    systemVoiceHindi?: boolean;
     geminiTtsEnabled?: boolean;
     voiceName?: string;
+    preferredTtsVoiceName?: string;
     personality?: string;
     tone?: string;
     onStart?: () => void;
@@ -372,13 +454,33 @@ export function speakCute(
   }
 
   const preset = getCuteVoicePreset(lang);
-  const effectiveRate = Math.max(0.7, Math.min(1.4, options?.rate ?? preset.rate));
+  const effectiveRate = Math.max(0.6, Math.min(1.5, options?.rate ?? preset.rate));
   const effectivePitch = Math.max(0.75, Math.min(1.5, options?.pitch ?? preset.pitch));
   const volume = Math.max(0.5, Math.min(1, options?.volume ?? 1));
-  const useGeminiTts = options?.geminiTtsEnabled ?? true;
+  const useSystemVoiceHindi = options?.systemVoiceHindi ?? false;
+  const useGeminiTts = !useSystemVoiceHindi && (options?.geminiTtsEnabled ?? false);
+
+  if (useSystemVoiceHindi) {
+    options?.onStatus?.(true, 'Speaking via System Voice (Hindi • hi-IN)');
+    playBrowserFallbackUtterance(
+      cleaned,
+      'hi-IN',
+      1.0,
+      1.0,
+      volume,
+      sessionId,
+      options?.onStart,
+      options?.onEnd,
+      undefined,
+      true
+    );
+    return;
+  }
 
   if (!useGeminiTts) {
-    options?.onStatus?.(false, 'Browser fallback voice active.');
+    const picked = selectBestBrowserVoice(preset.langTag, options?.preferredTtsVoiceName);
+    const pickedLabel = picked ? `${picked.name} (${picked.lang})` : `Built-in Indian Female (${preset.langTag})`;
+    options?.onStatus?.(true, `Speaking via ${pickedLabel}`);
     playBrowserFallbackUtterance(
       cleaned,
       preset.langTag,
@@ -387,7 +489,9 @@ export function speakCute(
       volume,
       sessionId,
       options?.onStart,
-      options?.onEnd
+      options?.onEnd,
+      options?.preferredTtsVoiceName,
+      false
     );
     return;
   }
@@ -435,7 +539,7 @@ export function speakCute(
         options?.onStart,
         options?.onEnd,
         () => {
-          options?.onStatus?.(false, 'Audio playback fallback used.');
+          options?.onStatus?.(true, 'Speaking via Built-in Indian Female TTS.');
           playBrowserFallbackUtterance(
             cleaned,
             preset.langTag,
@@ -444,16 +548,16 @@ export function speakCute(
             volume,
             sessionId,
             options?.onStart,
-            options?.onEnd
+            options?.onEnd,
+            options?.preferredTtsVoiceName
           );
         }
       );
     })
-    .catch((err: unknown) => {
+    .catch(() => {
       if (sessionId !== activeSpeechSession) return;
-      if (err instanceof DOMException && err.name === 'AbortError') return;
-      const msg = err instanceof Error ? err.message : 'Gemini TTS unavailable, using browser fallback.';
-      options?.onStatus?.(false, msg);
+      const picked = selectBestBrowserVoice(preset.langTag, options?.preferredTtsVoiceName);
+      options?.onStatus?.(true, `Built-in Voice Active (${picked ? picked.name : preset.langTag})`);
       playBrowserFallbackUtterance(
         cleaned,
         preset.langTag,
@@ -462,7 +566,8 @@ export function speakCute(
         volume,
         sessionId,
         options?.onStart,
-        options?.onEnd
+        options?.onEnd,
+        options?.preferredTtsVoiceName
       );
     });
 }
@@ -547,20 +652,24 @@ export function speakZoya(
   cuteVoiceEnabled = true,
   extra?: {
     naturalPause?: boolean;
+    systemVoiceHindi?: boolean;
     geminiTtsEnabled?: boolean;
     voiceName?: string;
+    preferredTtsVoiceName?: string;
     personality?: string;
     tone?: string;
     onStatus?: (ok: boolean, info: string) => void;
   }
 ) {
   speakCute(text, language, {
-    rate: cuteVoiceEnabled ? 0.9 : rate,
-    pitch: cuteVoiceEnabled ? 1.0 : pitch,
+    rate: rate ?? (cuteVoiceEnabled ? 0.9 : 1.0),
+    pitch: pitch ?? (cuteVoiceEnabled ? 1.08 : 1.0),
     volume: 1,
     naturalPause: extra?.naturalPause ?? true,
-    geminiTtsEnabled: extra?.geminiTtsEnabled ?? true,
+    systemVoiceHindi: extra?.systemVoiceHindi ?? false,
+    geminiTtsEnabled: extra?.geminiTtsEnabled ?? false,
     voiceName: extra?.voiceName ?? 'Achernar',
+    preferredTtsVoiceName: extra?.preferredTtsVoiceName ?? '',
     personality: extra?.personality ?? 'Soft and Gentle',
     tone: extra?.tone ?? 'Sweet, warm, calm and friendly',
     onStart,
@@ -698,6 +807,7 @@ export function speakCallerAnnouncement(
   onStart?: () => void,
   onEnd?: () => void,
   voiceOptions?: {
+    systemVoiceHindi?: boolean;
     geminiTtsEnabled?: boolean;
     voiceName?: string;
     personality?: string;
@@ -716,7 +826,8 @@ export function speakCallerAnnouncement(
     pitch: cuteVoiceEnabled ? 1.0 : pitch,
     volume: 1,
     naturalPause: true,
-    geminiTtsEnabled: voiceOptions?.geminiTtsEnabled ?? true,
+    systemVoiceHindi: voiceOptions?.systemVoiceHindi ?? false,
+    geminiTtsEnabled: voiceOptions?.geminiTtsEnabled ?? false,
     voiceName: voiceOptions?.voiceName ?? 'Achernar',
     personality: voiceOptions?.personality ?? 'Soft and Gentle',
     tone: voiceOptions?.tone ?? 'Sweet, warm, calm and friendly',
@@ -1653,7 +1764,7 @@ export function getAutoCarePersonaSpeech(
     case 'caring':
       message =
         isNight && selectedMoodId === 'caring'
-          ? 'Boss, raat ho gayi hai aur bahut der se phone chala rahe ho, thoda break le lo na, warna tabiyat kharab ho jayegi. 5 minute aankhein band kar lo.'
+          ? 'Boss, 11 baj gaye, ab so jao, kal subah sab kar dungi. Phone rakh do na warna aankhein dukh jayengi.'
           : 'Boss, bahut der se phone chala rahe ho, thoda break le lo na, warna tabiyat kharab ho jayegi. 5 minute aankhein band kar lo.';
       break;
     case 'angry':
@@ -1669,11 +1780,12 @@ export function getAutoCarePersonaSpeech(
       message = 'Beta, bahut der ho gayi phone chalate hue, ab aankhein dukh jayengi. Phone rakh ke so jao!';
       break;
     case 'sleepy':
-      message = 'Boss, mujhe bhi neend aa rahi hai, aap bhi so jao na, kal subah baat karenge.';
+      message = 'Boss, 11 baj gaye, ab so jao, kal subah sab kar dungi... mujhe bhi neend aa rahi hai.';
       break;
     default:
-      message =
-        'Boss, bahut der se phone chala rahe ho, thoda break le lo na, warna tabiyat kharab ho jayegi. 5 minute aankhein band kar lo.';
+      message = isNight
+        ? 'Boss, 11 baj gaye, ab so jao, kal subah sab kar dungi.'
+        : 'Boss, bahut der se phone chala rahe ho, thoda break le lo na, warna tabiyat kharab ho jayegi. 5 minute aankhein band kar lo.';
   }
 
   return {
@@ -2991,6 +3103,9 @@ export function formatOfflineActionReply(action: string, onlineReply: string): s
   if (action.startsWith('alarm:') || action.startsWith('timer:') || action.startsWith('reminder:')) {
     return 'Laga di hu Mere Babu';
   }
+  if (action === 'torch_on' || action === 'torch_off') {
+    return onlineReply;
+  }
   if (
     action.startsWith('app_lock:') ||
     action.startsWith('app_unlock:') ||
@@ -2998,8 +3113,6 @@ export function formatOfflineActionReply(action: string, onlineReply: string): s
     action === 'wifi_off' ||
     action === 'bluetooth_on' ||
     action === 'bluetooth_off' ||
-    action === 'torch_on' ||
-    action === 'torch_off' ||
     action === 'brightness_full' ||
     action === 'brightness_low' ||
     action === 'open_notifications_panel' ||
@@ -3010,6 +3123,245 @@ export function formatOfflineActionReply(action: string, onlineReply: string): s
   }
   return onlineReply;
 }
+
+export function extractHumanMemoryFact(rawText: string): string | null {
+  const clean = rawText.trim().replace(/\s+/g, ' ');
+  const lower = clean.toLowerCase();
+  if (clean.length < 4 || clean.length > 160) return null;
+
+  const bdayMatch =
+    /(?:mera\s*(?:birthday|bday|janamdin)\s*(?:hai)?|my\s*birthday\s*is)\s*(?:on\s*)?([a-z0-9\s/-]{3,32})/i.exec(clean);
+  if (bdayMatch?.[1]) {
+    const d = bdayMatch[1].replace(/\b(hai|ko|pe)\b/gi, '').trim();
+    if (d.length >= 2) return `Birthday: ${d}`;
+  }
+
+  if (/\b(?:chai|tea)\b/i.test(lower) && /\b(?:pasand|like|love|favorite|favourite|peeta|pita)\b/i.test(lower)) {
+    return 'Pasand: Chai bahut pasand hai';
+  }
+  if (/\b(?:coffee)\b/i.test(lower) && /\b(?:pasand|like|love|favorite|favourite|peeta|pita)\b/i.test(lower)) {
+    return 'Pasand: Coffee bahut pasand hai';
+  }
+
+  const likeMatch =
+    /(?:mujhe|mjhe|i\s*(?:like|love)|meri\s*favou?rite|mera\s*favou?rite)\s+([a-z0-9\s,&-]{2,45}?)(?:\s+(?:bahut\s+)?(?:pasand\s*hai|pasand|accha\s*lagta|achha\s*lagta|acchi\s*lagti)|$)/i.exec(clean);
+  if (likeMatch?.[1]) {
+    const item = likeMatch[1].replace(/\b(?:hai|bohot|bahut)\b/gi, '').trim();
+    if (item.length >= 2 && !/\b(?:tum|zoya|aap)\b/i.test(item)) {
+      return `Pasand: ${item}`;
+    }
+  }
+
+  const kaamMatch =
+    /(?:main|mai)\s+([a-z0-9\s,&-]{3,48}?)\s*(?:me\s*kaam\s*karta\s*hu|ka\s*kaam\s*karta\s*hu|karta\s*hu|kar\s*raha\s*hu|job\s*karta\s*hu|padhai\s*karta\s*hu)/i.exec(clean);
+  if (kaamMatch?.[1]) {
+    const work = kaamMatch[1].trim();
+    if (work.length >= 3 && !/\b(?:kya|kyu|kaise|kab)\b/i.test(work)) {
+      return `Kaam: ${work}`;
+    }
+  }
+
+  return null;
+}
+
+let humanReplyTurnCount = 0;
+
+function pickHumanMemoryCallback(memories: Array<{ fact: string }>): string | null {
+  if (!memories.length) return null;
+  const preferred = memories.find((m) => /pasand|chai|coffee|birthday|kaam/i.test(m.fact)) || memories[0];
+  if (!preferred?.fact) return null;
+  const fact = preferred.fact.trim();
+  const chaiMatch = /\bchai\b/i.test(fact);
+  if (chaiMatch) {
+    return 'Waise Boss, aapko to chai pasand hai na? Ek cup garam chai pi lo, fresh ho jaoge ☕';
+  }
+  const cleanFact = fact.replace(/^(?:pasand|naam|kaam|birthday)\s*:\s*/i, '').trim();
+  if (/^birthday\s*:/i.test(fact)) {
+    return `Waise Boss, aapka birthday (${cleanFact}) mujhe bilkul yaad hai ❤️`;
+  }
+  if (/^kaam\s*:/i.test(fact)) {
+    return `Waise Boss, aapka ${cleanFact} wala kaam kaisa chal raha hai?`;
+  }
+  return `Waise Boss, mujhe yaad hai aapko ${cleanFact} pasand hai — sahi kaha na? 😊`;
+}
+
+export function generateOfflineFreeZoyaReply(params: {
+  userText: string;
+  userName: string;
+  assistantName: string;
+  moodName: string;
+  moodGreeting: string;
+  language: TalkLanguage;
+  memories: Array<{ fact: string }>;
+  batteryLevel?: number;
+  isOnline?: boolean;
+}): string {
+  const clean = params.userText.trim();
+  const lower = clean.toLowerCase();
+  const firstName = params.userName.trim().split(/\s+/)[0] || 'Suraj';
+  const safeAssistant = params.assistantName.trim() || 'Zoya';
+  const isEnglish = params.language === 'English';
+  humanReplyTurnCount += 1;
+  const hour = new Date().getHours();
+
+  // 1. Auto memory confirmation if user shared personal preference/birthday/kaam
+  const newlyDetectedFact = extractHumanMemoryFact(clean);
+  if (newlyDetectedFact) {
+    const cleanVal = newlyDetectedFact.replace(/^(?:pasand|birthday|kaam)\s*:\s*/i, '');
+    return enforceFemaleZoyaGrammar(
+      `Arre wah Boss! Yaad rakh liya maine (${cleanVal}). Apne dost ka itna to yaad rakhti hu ❤️`
+    );
+  }
+
+  // 2. Mood Samjho — Sad / Low vs Happy / Excited
+  if (/\b(?:udaas|sad|akela|lonely|tension|pareshan|dukhi|mood\s*off|cry|rona|heartbreak|dil\s*toot)\b/i.test(lower)) {
+    return enforceFemaleZoyaGrammar(
+      'Boss, kya hua? Batao na, main sun rahi hu ❤️ Aap akela mat feel karo, apna saara haal mujhe bata sakte ho.'
+    );
+  }
+  if (/\b(?:bahut\s*khush|khush\s*hu|happy\s*hu|maza\s*aa\s*gaya|great\s*day|excited|jeet\s*gaya|party|awesome\s*news)\b/i.test(lower)) {
+    return enforceFemaleZoyaGrammar(
+      'Are wah Boss, aaj to bade khush lag rahe ho! 😄 Aise hi hamesha muskurate raho, batao aaj kya khushkhabri hai?'
+    );
+  }
+
+  // 3. Care Wali Daant — Khana, Paani, Neend
+  if (/\b(?:bhookh|khana\s*nahi|khaya\s*nahi|skip\s*meal|diet|thak\s*gaya|tired)\b/i.test(lower)) {
+    return enforceFemaleZoyaGrammar(
+      'Boss, pehle khana kha ke aao, fir kaam karenge. Apni tabiyat se mazaak bilkul nahi, main daant dungi warna!'
+    );
+  }
+  if (/\b(?:pyaas|paani\s*nahi|water)\b/i.test(lower)) {
+    return enforceFemaleZoyaGrammar(
+      'Boss, abhi ke abhi ek gilaas paani piyo pehle, fir baat karte hain! Khud ka dhyan rakhna bhi zaroori hai.'
+    );
+  }
+  if (/\b(?:neend|sona\s*hai|late\s*night|thakan)\b/i.test(lower)) {
+    return enforceFemaleZoyaGrammar(
+      hour >= 22 || hour < 4
+        ? 'Boss, 11 baj gaye, ab so jao, kal subah sab kar dungi 🌙 Aankhein band kar lo chup-chap!'
+        : 'Boss, agar neend aa rahi hai to thoda aaram kar lo na, baaki kaam main sambhal lungi.'
+    );
+  }
+
+  // 4. Morning / Night greetings
+  if (/\b(?:good\s*morning|suprabhat|uth\s*gaya|uth\s*gaye)\b/i.test(lower)) {
+    return enforceFemaleZoyaGrammar(
+      'Good Morning Boss, uth gaye? Aaj kya karna hai? ❤️ Chalo aaj ka din mast banate hain!'
+    );
+  }
+  if (/\b(?:good\s*night|shubh\s*ratri|sone\s*ja\s*raha)\b/i.test(lower)) {
+    return enforceFemaleZoyaGrammar(
+      'Boss, 11 baj gaye, ab so jao, kal subah sab kar dungi 🌙 Sweet dreams, apna khayal rakhna!'
+    );
+  }
+
+  if (/\b(?:time\s*(?:kya|bata|what)|kitne\s*baj|samay\s*kya|current\s*time)\b/i.test(lower)) {
+    const t = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+    return enforceFemaleZoyaGrammar(isEnglish ? `Right now it is ${t}, ${firstName}.` : `${firstName} Boss, abhi ${t} ho rahe hain.`);
+  }
+  if (/\b(?:date\s*(?:kya|bata)|aaj\s*(?:kya\s*)?(?:date|tarikh|tareekh|din)|today'?s?\s*date)\b/i.test(lower)) {
+    const d = new Date().toLocaleDateString([], { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' });
+    return enforceFemaleZoyaGrammar(isEnglish ? `Today is ${d}, ${firstName}.` : `${firstName} Boss, aaj ${d} hai.`);
+  }
+  if (/\b(?:offline|bina\s*net|without\s*internet|free\s*mode)\b/i.test(lower)) {
+    return enforceFemaleZoyaGrammar(
+      isEnglish
+        ? `${firstName}, voice output, wake word, calls, SMS, alarms, reminders, Touch Guard, Battery Doctor, Cooler, Touch Control, Screen Scanner, memory & chat work 100% free offline! Only live weather, YouTube/VidMate online search, Google search, WhatsApp delivery & Cloud Vision need Internet.`
+        : `${firstName} Boss, meri awaaz, wake word, calls, SMS, alarms, reminders, Touch Guard, Battery Doctor, Cooler, Touch Control, Screen Scanner, memory aur baatcheet sab 100% free offline chalta hai! Sirf live weather, YouTube/VidMate online search, Google search, WhatsApp message delivery aur Cloud Vision ke liye Internet chahiye.`
+    );
+  }
+  const mathNormalized = lower
+    .replace(/\b(?:plus|jod)\b/gi, '+')
+    .replace(/\b(?:minus|ghata)\b/gi, '-')
+    .replace(/\b(?:into|multiply\s*by|guna)\b/gi, '*')
+    .replace(/\b(?:divided\s*by|divide\s*by|bhag)\b/gi, '/');
+  const mathMatch = /(-?\d+(?:\.\d+)?)\s*([+\-*/x×÷])\s*(-?\d+(?:\.\d+)?)/.exec(mathNormalized);
+  if (mathMatch) {
+    const a = Number(mathMatch[1]);
+    const op = mathMatch[2];
+    const b = Number(mathMatch[3]);
+    const res =
+      op === '+' ? a + b :
+      op === '-' ? a - b :
+      op === '*' || op === 'x' || op === '×' ? a * b :
+      b !== 0 ? a / b : null;
+    if (res !== null && Number.isFinite(res)) {
+      const fmt = Number.isInteger(res) ? String(res) : res.toFixed(2);
+      return enforceFemaleZoyaGrammar(isEnglish ? `The answer is ${fmt}, ${firstName}.` : `Haha, itna aasan sawaal ${firstName} Boss! Iska jawab ${fmt} hai 😊`);
+    }
+  }
+  if (/\b(?:mere\s*baare|memory|kya\s*yaad\s*hai|what\s*do\s*you\s*remember)\b/i.test(lower)) {
+    const facts = params.memories.slice(0, 4).map((m) => m.fact).join('; ');
+    return enforceFemaleZoyaGrammar(
+      facts
+        ? isEnglish
+          ? `I remember this about you, ${firstName}: ${facts}.`
+          : `Haan ${firstName} Boss, mujhe aapki har baat yaad hai: ${facts}.`
+        : `${firstName} Boss, aap jo bataoge main dil se yaad rakhungi! Apni pasand ya kaam batao na.`
+    );
+  }
+  if (/\b(?:tum\s*kaun|aap\s*kaun|who\s*are\s*you|kisne\s*banaya|creator)\b/i.test(lower)) {
+    return enforceFemaleZoyaGrammar(
+      isEnglish
+        ? `I am ${safeAssistant}, your real best friend and personal AI companion made by Suraj Boss — speaking in ${params.moodName} mood!`
+        : `Main ${safeAssistant} hu, aapki sabse pyaari dost aur personal AI saathi — jise Suraj Boss ne banaya hai! ❤️`
+    );
+  }
+  if (/^(?:hi+|hey+|hello+|hii+|namaste|kaise\s*ho|kaisi\s*ho|how\s*are\s*you)/i.test(lower)) {
+    if (hour >= 5 && hour < 12) {
+      return enforceFemaleZoyaGrammar('Good Morning Boss, uth gaye? Aaj kya karna hai? ❤️');
+    }
+    if (hour >= 23 || hour < 4) {
+      return enforceFemaleZoyaGrammar('Boss, 11 baj gaye, ab so jao, kal subah sab kar dungi 🌙');
+    }
+    return enforceFemaleZoyaGrammar(
+      isEnglish
+        ? `Hey ${firstName}! I am ${safeAssistant} in ${params.moodName} mood. Tell me everything, how is your day going?`
+        : `Hii ${firstName} Boss! Haha, main ekdum mast hu... aap batao khana khaya? Kaise chal raha hai din? 😊`
+    );
+  }
+  if (typeof params.batteryLevel === 'number' && /\b(?:battery|charge)\b/i.test(lower)) {
+    return enforceFemaleZoyaGrammar(
+      isEnglish ? `Battery is at ${params.batteryLevel}%, ${firstName}.` : `${firstName} Boss, abhi phone me ${params.batteryLevel}% battery hai.`
+    );
+  }
+  if (/\b(?:who\s+is|what\s+is|when\s+was|where\s+is|how\s+to|explain|news|score|recipe|kaun\s+hai|kya\s+hota\s+hai)\b/i.test(lower)) {
+    return enforceFemaleZoyaGrammar(
+      params.isOnline
+        ? isEnglish
+          ? `${firstName}, I am running in Free Local Mode! Say "Google pe search karo ${clean}" to look that up online right away.`
+          : `${firstName} Boss, abhi Free Local Mode chal raha hai (zero billing)! Agar web par dekhna hai to boliye "Google par search karo ${clean}", main turant khol dungi.`
+        : isEnglish
+          ? `${firstName}, open web knowledge needs Internet, and you are offline. Calls, alarms, reminders, Touch Control & local chat work offline!`
+          : `${firstName} Boss, web knowledge sawaal ke liye Internet chahiye. Offline me calls, reminders, Touch Guard, Touch Control aur dil ki baatein sab chalti hain!`
+    );
+  }
+
+  // 5. Surprise Shayari / Joke / Memory callback every few turns
+  if (humanReplyTurnCount % 4 === 0) {
+    const surprise = humanReplyTurnCount % 8 === 0
+      ? `Arre suno Boss, ek pyari shayari yaad aayi: ${pickFreshCuteShayari()}`
+      : `Haha Boss, ek chhota sa joke suno na: ${pickFreshHindiJoke()} 😄`;
+    return enforceFemaleZoyaGrammar(surprise);
+  }
+  if (humanReplyTurnCount % 3 === 0) {
+    const cb = pickHumanMemoryCallback(params.memories);
+    if (cb) return enforceFemaleZoyaGrammar(cb);
+  }
+
+  const warmCasual = [
+    `Haan ${firstName} Boss, bolo na, main bade pyaar se sun rahi hu 😊`,
+    `Haha ${firstName} Boss, aap baat karte ho to achha lagta hai — aur batao kya haal hai?`,
+    `Suniye Boss, aap thoda paani pi lena haan? Baaki batao kya karna hai abhi ❤️`,
+  ];
+  return enforceFemaleZoyaGrammar(
+    isEnglish
+      ? `I heard you, ${firstName}! I am right here like a real friend — tell me what is on your mind.`
+      : warmCasual[humanReplyTurnCount % warmCasual.length]
+  );
+}
+
 
 
 

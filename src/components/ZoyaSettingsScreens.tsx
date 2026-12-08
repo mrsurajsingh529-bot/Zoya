@@ -97,6 +97,7 @@ import {
   getAutoCarePersonaSpeech,
   getCuteVoicePreset,
   isNightCareWindow,
+  listIndianFemaleBrowserVoices,
   openWhatsAppShare,
   playCameraCountdownBeep,
   playCameraShutterClick,
@@ -200,7 +201,14 @@ export const SettingsScreen: React.FC<{
     { title: 'Call Assistant (v5.0)', subtitle: 'Real call naam + utha lo / kaat do', icon: <Phone className="w-5 h-5" />, target: 'CALL_ASSISTANT' },
     { title: 'Reminders (v4.7)', subtitle: `"8 baje yaad dilana" · ${state.reminders.length} items`, icon: <AlarmClock className="w-5 h-5" />, target: 'REMINDERS' },
     { title: 'Good Morning Briefing', subtitle: 'roz subah Zoya ki awaaz', icon: <Sun className="w-5 h-5" />, target: 'GOOD_MORNING' },
-    { title: 'Awaaz, Speed & Overlay', subtitle: 'Voice, fast mode, orb', icon: <AudioLines className="w-5 h-5" />, target: 'VOICE_SPEED_OVERLAY' },
+    {
+      title: 'Awaaz, Speed & Overlay',
+      subtitle: (state.systemVoiceHindiEnabled ?? false)
+        ? 'System Voice (Hindi · hi-IN) · Phone/Browser Voice'
+        : `Built-in Indian Female TTS · ${state.speechRate.toFixed(2)}x · Pitch ${state.speechPitch.toFixed(2)}`,
+      icon: <AudioLines className="w-5 h-5" />,
+      target: 'VOICE_SPEED_OVERLAY',
+    },
     { title: 'Persona & Mood', subtitle: `27 moods · ${activeMood.name}`, icon: <Heart className="w-5 h-5" />, target: 'PERSONA_MOOD' },
     { title: 'Themes (UI)', subtitle: `32 themes · ${theme.name}`, icon: <Palette className="w-5 h-5" />, target: 'THEMES' },
     { title: 'Avatar, 3D & Overlays', subtitle: '6 avatars, 3D, overlays', icon: <Smile className="w-5 h-5" />, target: 'AVATAR_3D' },
@@ -232,7 +240,7 @@ export const SettingsScreen: React.FC<{
     { title: 'Permissions', subtitle: `${allowedCount}/${ZOYA_PERMISSIONS.length} allowed`, icon: <ShieldCheck className="w-5 h-5" />, target: 'PERMISSIONS' },
     {
       title: 'Gemini AI & models',
-      subtitle: `${state.selectedModel} · Secure Backend + Gemini 3.8 Flash TTS`,
+      subtitle: `${state.selectedModel} · Free Offline + Selectable Models`,
       icon: <Cpu className="w-5 h-5" />,
       target: 'GEMINI_MODELS',
     },
@@ -260,24 +268,39 @@ export const SettingsScreen: React.FC<{
             </span>
           </div>
 
-          {/* 1. Voice: Ladki ki Awaaz ON/OFF */}
+          {/* 0. Voice: Ladki ki Awaaz ON/OFF */}
           <ToggleRow
             icon={<Volume2 className="w-5 h-5" />}
             title="Voice: Ladki ki Awaaz ON"
-            subtitle={
-              state.geminiTtsEnabled
-                ? `Gemini 3.8 Flash TTS · ${state.geminiVoiceName} (${state.speechRate.toFixed(2)}x)`
-                : `Fallback Voice Active (${state.speechRate.toFixed(2)}x)`
-            }
-            checked={state.cuteVoiceEnabled}
+            subtitle={(state.systemVoiceHindiEnabled ?? false)
+              ? 'System Voice active · Tap ON to restore Soft Indian Female TTS'
+              : `Built-in Indian Female TTS · ${state.speechRate.toFixed(2)}x · Pitch ${state.speechPitch.toFixed(2)}`}
+            checked={state.cuteVoiceEnabled && !(state.systemVoiceHindiEnabled ?? false)}
             theme={theme}
             onChange={(next) =>
               onUpdate({
                 cuteVoiceEnabled: next,
-                geminiTtsEnabled: next ? true : state.geminiTtsEnabled,
+                systemVoiceHindiEnabled: next ? false : state.systemVoiceHindiEnabled,
+                geminiTtsEnabled: next ? false : state.geminiTtsEnabled,
                 speechRate: next ? 0.9 : state.speechRate,
-                speechPitch: next ? 1.0 : state.speechPitch,
+                speechPitch: next ? 1.08 : 1.0,
                 naturalPauseEnabled: next ? true : state.naturalPauseEnabled,
+              })
+            }
+          />
+
+          {/* 1. Voice - System Voice (Hindi) (Optional) */}
+          <ToggleRow
+            icon={<AudioLines className="w-5 h-5" />}
+            title="Voice - System Voice (Hindi)"
+            subtitle={(state.systemVoiceHindiEnabled ?? false) ? 'ON · System Hindi Voice (hi-IN · Voice I–V)' : 'OFF · Using Zoya Soft Indian Female & sliders'}
+            checked={state.systemVoiceHindiEnabled ?? false}
+            theme={theme}
+            onChange={(next) =>
+              onUpdate({
+                systemVoiceHindiEnabled: next,
+                selectedLanguage: next ? 'Hindi' : state.selectedLanguage,
+                geminiTtsEnabled: next ? false : state.geminiTtsEnabled,
               })
             }
           />
@@ -1552,7 +1575,7 @@ export const MemoryScreen: React.FC<{
 
   return (
     <div className="flex flex-col h-full w-full max-w-2xl mx-auto">
-      <ZoyaSubScreenTopBar title="Memory" subtitle="Har baat yaad, 20 MB tak" onBack={onBack} />
+      <ZoyaSubScreenTopBar title="Memory" subtitle={'"Zoya Memory" file • App band hone ke baad bhi yaad'} onBack={onBack} />
       <div className="flex-1 overflow-y-auto p-4 space-y-3">
         <div className="rounded-2xl p-4 border" style={{ backgroundColor: theme.surface, borderColor: theme.surfaceBorder }}>
           <div className="flex items-center justify-between text-sm">
@@ -2454,40 +2477,64 @@ export const VoiceSpeedOverlayScreen: React.FC<{
 }) => {
   const cuteEnabled = state.cuteVoiceEnabled ?? true;
   const naturalPause = state.naturalPauseEnabled ?? true;
-  const geminiTtsEnabled = state.geminiTtsEnabled ?? true;
-  const activePreset = getCuteVoicePreset(state.selectedLanguage);
-  const displayRate = cuteEnabled ? activePreset.rate : state.speechRate;
-  const displayPitch = cuteEnabled ? activePreset.pitch : state.speechPitch;
+  const geminiTtsEnabled = state.geminiTtsEnabled ?? false;
+  const displayRate = state.speechRate;
+  const displayPitch = state.speechPitch;
+  const browserVoices = listIndianFemaleBrowserVoices(state.selectedLanguage);
 
   return (
     <div className="flex flex-col h-full w-full max-w-2xl mx-auto">
       <ZoyaSubScreenTopBar
         title="Awaaz, Speed & Overlay"
-        subtitle={`Gemini 3.8 Flash TTS · ${state.geminiVoiceName} · ${state.voicePersonality}`}
+        subtitle="Built-in TTS · Free Offline Indian Female Voice"
         onBack={onBack}
       />
       <div className="flex-1 overflow-y-auto p-4 space-y-3">
         <ToggleRow
-          icon={<Sparkles className="w-5 h-5" />}
-          title="Gemini 3.8 Flash TTS (Natural Female)"
-          subtitle={`Voice: ${state.geminiVoiceName} · ${state.voiceTone}`}
-          checked={geminiTtsEnabled}
+          icon={<AudioLines className="w-5 h-5" />}
+          title="Voice - System Voice (Hindi)"
+          subtitle={(state.systemVoiceHindiEnabled ?? false)
+            ? 'ON · Phone/Browser ki System Hindi Voice (hi-IN • Voice I–V) + System Speed/Pitch active'
+            : 'OFF · Using Zoya Built-in Soft Indian Female voice selector & rate/pitch sliders below'}
+          checked={state.systemVoiceHindiEnabled ?? false}
           theme={theme}
-          onChange={(enabled) => onUpdate({ geminiTtsEnabled: enabled })}
+          onChange={(next) =>
+            onUpdate({
+              systemVoiceHindiEnabled: next,
+              selectedLanguage: next ? 'Hindi' : state.selectedLanguage,
+              geminiTtsEnabled: next ? false : state.geminiTtsEnabled,
+            })
+          }
         />
+
+        <div
+          className="rounded-2xl p-4 border space-y-2"
+          style={{ backgroundColor: theme.surface, borderColor: `${theme.accent}66` }}
+        >
+          <div className="flex items-center justify-between gap-2">
+            <div className="text-sm font-bold text-white">Built-in Free Speech Engine</div>
+            <span className="px-2 py-0.5 rounded-md bg-emerald-500/20 text-emerald-300 text-[11px] font-bold">
+              Zero Billing ✓
+            </span>
+          </div>
+          <p className="text-xs text-white/70 leading-relaxed">
+            Android build uses Phone Google Text-to-speech Hindi Voice (Voice I–V) at hi-IN with Phone Settings Speech Rate & Pitch when "Voice - System Voice (Hindi)" is ON.
+          </p>
+        </div>
 
         <ToggleRow
           icon={<Heart className="w-5 h-5" />}
-          title="Soft & Gentle Preset (Slightly Slow)"
-          subtitle="Speed 0.90x · Sweet, warm, calm & friendly"
-          checked={cuteEnabled}
+          title="Soft & Gentle Indian Female Preset"
+          subtitle="Speed 0.90x · Pitch 1.08 · Sweet, warm, calm & friendly"
+          checked={cuteEnabled && !(state.systemVoiceHindiEnabled ?? false)}
           theme={theme}
           onChange={(enabled) => {
             if (enabled) {
               const preset = getCuteVoicePreset(state.selectedLanguage);
               onUpdate({
                 cuteVoiceEnabled: true,
-                geminiTtsEnabled: true,
+                systemVoiceHindiEnabled: false,
+                geminiTtsEnabled: false,
                 naturalPauseEnabled: true,
                 speechRate: preset.rate,
                 speechPitch: preset.pitch,
@@ -2501,44 +2548,128 @@ export const VoiceSpeedOverlayScreen: React.FC<{
         <ToggleRow
           icon={<AudioLines className="w-5 h-5" />}
           title="Natural Pauses & Gentle Expression"
-          subtitle="Warm conversational breathing & soft emotional phrasing"
+          subtitle="Warm conversational phrasing in Hindi & Hinglish"
           checked={naturalPause}
           theme={theme}
           onChange={(v) => onUpdate({ naturalPauseEnabled: v })}
         />
 
         <div
-          className="rounded-2xl p-4 border space-y-3"
+          className="rounded-2xl p-4 border space-y-2.5"
           style={{ backgroundColor: theme.surface, borderColor: theme.surfaceBorder }}
         >
           <div className="text-sm font-bold text-white">
-            Voice Selection ({state.geminiVoiceName})
+            Indian Female Voice Selector
           </div>
-          <div className="space-y-1.5">
-            {ZOYA_GEMINI_VOICES.map((voiceOpt) => {
-              const selected = state.geminiVoiceName === voiceOpt.id;
-              return (
-                <button
-                  key={voiceOpt.id}
-                  type="button"
-                  onClick={() => onUpdate({ geminiVoiceName: voiceOpt.id, geminiTtsEnabled: true })}
-                  className="w-full flex items-center justify-between gap-2 px-3 py-2.5 rounded-xl border text-left transition cursor-pointer"
-                  style={{
-                    backgroundColor: selected ? `${theme.accent}26` : 'rgba(255,255,255,0.04)',
-                    borderColor: selected ? theme.accent : theme.surfaceBorder,
-                  }}
-                >
-                  <div>
-                    <div className="text-xs font-bold text-white">{voiceOpt.label}</div>
-                    <div className="text-[11px] text-white/60">{voiceOpt.desc}</div>
-                  </div>
-                  {selected && <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />}
-                </button>
-              );
-            })}
-          </div>
+          <button
+            type="button"
+            onClick={() => onUpdate({ preferredTtsVoiceName: '', systemVoiceHindiEnabled: false, geminiTtsEnabled: false })}
+            className="w-full flex items-center justify-between gap-2 px-3 py-2.5 rounded-xl border text-left transition cursor-pointer"
+            style={{
+              backgroundColor: !state.preferredTtsVoiceName ? `${theme.accent}26` : 'rgba(255,255,255,0.04)',
+              borderColor: !state.preferredTtsVoiceName ? theme.accent : theme.surfaceBorder,
+            }}
+          >
+            <div>
+              <div className="text-xs font-bold text-white">Auto (Best Soft Indian Female)</div>
+              <div className="text-[11px] text-white/60">Picks best hi-IN / en-IN female voice automatically</div>
+            </div>
+            {!state.preferredTtsVoiceName && <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />}
+          </button>
 
-          <div className="text-xs font-bold text-white pt-1">Voice Personality</div>
+          {browserVoices.slice(0, 5).map((v) => {
+            const selected = state.preferredTtsVoiceName === v.name;
+            return (
+              <button
+                key={v.name}
+                type="button"
+                onClick={() => onUpdate({ preferredTtsVoiceName: v.name, systemVoiceHindiEnabled: false, geminiTtsEnabled: false })}
+                className="w-full flex items-center justify-between gap-2 px-3 py-2 rounded-xl border text-left transition cursor-pointer"
+                style={{
+                  backgroundColor: selected ? `${theme.accent}26` : 'rgba(255,255,255,0.04)',
+                  borderColor: selected ? theme.accent : theme.surfaceBorder,
+                }}
+              >
+                <div className="min-w-0">
+                  <div className="text-xs font-semibold text-white truncate">{v.label}</div>
+                </div>
+                {selected && <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />}
+              </button>
+            );
+          })}
+        </div>
+
+        <div className="rounded-2xl p-4 border space-y-3" style={{ backgroundColor: theme.surface, borderColor: theme.surfaceBorder }}>
+          <div className="flex items-center justify-between text-sm text-white">
+            <span>Speech Rate {displayRate <= 0.94 ? '(Slightly Slow)' : ''}</span>
+            <div className="flex items-center gap-3">
+              <span className="font-mono tabular-nums" style={{ color: theme.accent }}>{displayRate.toFixed(2)}x</span>
+              <button
+                type="button"
+                onClick={() => onUpdate({ speechRate: 0.9, speechPitch: 1.08, cuteVoiceEnabled: true })}
+                className="text-xs font-bold cursor-pointer"
+                style={{ color: theme.accent }}
+              >
+                Reset
+              </button>
+            </div>
+          </div>
+          <input
+            type="range"
+            min={0.6}
+            max={1.5}
+            step={0.01}
+            value={displayRate}
+            onChange={(e) => onUpdate({ speechRate: Number(e.target.value) })}
+            className="w-full accent-[#FF6A1A] cursor-pointer"
+          />
+          <div className="flex justify-between text-sm text-white">
+            <span>Voice Pitch {displayPitch >= 1.04 && displayPitch <= 1.16 ? '(Soft Indian Female)' : ''}</span>
+            <span className="font-mono tabular-nums" style={{ color: theme.accent }}>{displayPitch.toFixed(2)}</span>
+          </div>
+          <input
+            type="range"
+            min={0.75}
+            max={1.5}
+            step={0.02}
+            value={displayPitch}
+            onChange={(e) => onUpdate({ speechPitch: Number(e.target.value) })}
+            className="w-full accent-[#FF6A1A] cursor-pointer"
+          />
+          <button
+            type="button"
+            onClick={onTestVoice}
+            className="w-full py-3 rounded-xl text-sm font-bold text-white cursor-pointer"
+            style={{ backgroundColor: theme.accent }}
+          >
+            Test Zoya Awaaz (Hindi / Hinglish)
+          </button>
+          <div className="grid grid-cols-2 gap-2.5 pt-1">
+            <button
+              type="button"
+              onClick={onTestHindiCute}
+              className="py-2.5 px-3 rounded-xl text-xs font-semibold text-white border border-white/15 bg-white/5 hover:bg-white/10 transition cursor-pointer"
+            >
+              Test Hinglish
+            </button>
+            <button
+              type="button"
+              onClick={onTestEnglishCute}
+              className="py-2.5 px-3 rounded-xl text-xs font-semibold text-white border border-white/15 bg-white/5 hover:bg-white/10 transition cursor-pointer"
+            >
+              Test Indian English
+            </button>
+          </div>
+          {voiceTestStatus && (
+            <div className="text-xs font-medium text-sky-300 pt-0.5">{voiceTestStatus}</div>
+          )}
+        </div>
+
+        <div
+          className="rounded-2xl p-4 border space-y-3"
+          style={{ backgroundColor: theme.surface, borderColor: theme.surfaceBorder }}
+        >
+          <div className="text-xs font-bold text-white">Voice Personality</div>
           <div className="grid grid-cols-2 gap-2">
             {ZOYA_VOICE_PERSONALITIES.map((p) => {
               const selected = state.voicePersonality === p;
@@ -2579,62 +2710,15 @@ export const VoiceSpeedOverlayScreen: React.FC<{
               );
             })}
           </div>
-        </div>
 
-        <div className="rounded-2xl p-4 border space-y-3" style={{ backgroundColor: theme.surface, borderColor: theme.surfaceBorder }}>
-          <div className="flex justify-between text-sm text-white">
-            <span>Speaking Speed {displayRate <= 0.94 ? '(Slightly Slow)' : ''}</span>
-            <span className="font-mono tabular-nums" style={{ color: theme.accent }}>{displayRate.toFixed(2)}x</span>
-          </div>
-          <input
-            type="range"
-            min={0.7}
-            max={1.4}
-            step={0.01}
-            value={displayRate}
-            onChange={(e) => onUpdate({ cuteVoiceEnabled: false, speechRate: Number(e.target.value) })}
-            className="w-full accent-[#FF6A1A] cursor-pointer"
+          <ToggleRow
+            icon={<Sparkles className="w-5 h-5" />}
+            title="Optional Custom Cloud TTS"
+            subtitle="OFF by default · Built-in TTS is 100% Free & Offline"
+            checked={geminiTtsEnabled}
+            theme={theme}
+            onChange={(enabled) => onUpdate({ geminiTtsEnabled: enabled })}
           />
-          <div className="flex justify-between text-sm text-white">
-            <span>Fallback Pitch</span>
-            <span className="font-mono tabular-nums" style={{ color: theme.accent }}>{displayPitch.toFixed(2)}</span>
-          </div>
-          <input
-            type="range"
-            min={0.8}
-            max={1.4}
-            step={0.02}
-            value={displayPitch}
-            onChange={(e) => onUpdate({ cuteVoiceEnabled: false, speechPitch: Number(e.target.value) })}
-            className="w-full accent-[#FF6A1A] cursor-pointer"
-          />
-          <button
-            type="button"
-            onClick={onTestVoice}
-            className="w-full py-3 rounded-xl text-sm font-bold text-white cursor-pointer"
-            style={{ backgroundColor: theme.accent }}
-          >
-            Test Zoya Awaaz ({state.geminiVoiceName})
-          </button>
-          <div className="grid grid-cols-2 gap-2.5 pt-1">
-            <button
-              type="button"
-              onClick={onTestHindiCute}
-              className="py-2.5 px-3 rounded-xl text-xs font-semibold text-white border border-white/15 bg-white/5 hover:bg-white/10 transition cursor-pointer"
-            >
-              Test Hindi / Hinglish
-            </button>
-            <button
-              type="button"
-              onClick={onTestEnglishCute}
-              className="py-2.5 px-3 rounded-xl text-xs font-semibold text-white border border-white/15 bg-white/5 hover:bg-white/10 transition cursor-pointer"
-            >
-              Test Warm English
-            </button>
-          </div>
-          {voiceTestStatus && (
-            <div className="text-xs font-medium text-sky-300 pt-0.5">{voiceTestStatus}</div>
-          )}
         </div>
 
         <ToggleRow
@@ -2671,19 +2755,23 @@ export const GeminiModelsScreen: React.FC<{
   onUpdate: (patch: Partial<ZoyaPersistentSettings>) => void;
 }> = ({ state, theme, onBack, onUpdate }) => {
   const models = [
-    { id: 'gemini-3.5-flash-lite', desc: 'Gemini 3.5 Flash Lite · Default · Fast & Sweet' },
+    { id: 'free-local-brain', desc: 'Zoya Free Local Brain · 100% Offline & Zero Billing' },
+    { id: 'gemini-3.8-flash-lite', desc: 'Gemini 3.8 Flash Lite (New)' },
+    { id: 'gemini-3.5-flash-lite', desc: 'Gemini 3.5 Flash Lite · Fast & Sweet' },
     { id: 'gemini-3.1-flash-lite', desc: 'Gemini 3.1 Flash Lite · Ultra-Low Latency' },
     { id: 'gemini-4-hydrogen', desc: 'Gemini 4 Hydrogen · Fast + Smart' },
     { id: 'gemini-4-neon', desc: 'Gemini 4 Neon · Deep Reasoning' },
   ];
 
-  const [modelExpanded, setModelExpanded] = useState(false);
-  const [backendStatus, setBackendStatus] = useState<'CHECKING' | 'WORKING' | 'INVALID'>('CHECKING');
-  const [statusMessage, setStatusMessage] = useState<string>('Checking secure backend...');
+  const [modelExpanded, setModelExpanded] = useState(true);
+  const [backendStatus, setBackendStatus] = useState<'CHECKING' | 'WORKING' | 'INVALID'>('WORKING');
+  const [statusMessage, setStatusMessage] = useState<string>(
+    'Permanently Free Mode Active • Built-in Indian Female Voice + Offline Local Brain'
+  );
 
   const checkBackend = async () => {
     setBackendStatus('CHECKING');
-    setStatusMessage('Checking Zoya backend & Gemini 3.8 Flash TTS...');
+    setStatusMessage('Checking Zoya engine...');
     try {
       const res = await fetch('/api/zoya/status');
       const data = (await res.json().catch(() => ({}))) as {
@@ -2691,20 +2779,18 @@ export const GeminiModelsScreen: React.FC<{
         aiConfigured?: boolean;
         message?: string;
       };
-      if (res.ok && data.aiConfigured) {
+      if (res.ok && data.ok) {
         setBackendStatus('WORKING');
         setStatusMessage(
-          data.message || 'Connected securely via Zoya Backend (Gemini 3.8 Flash TTS • Achernar ready).'
+          data.message || 'Permanently Free Mode Active • Local Brain + Built-in TTS Ready.'
         );
       } else {
-        setBackendStatus('INVALID');
-        setStatusMessage(
-          data.message || 'Backend reachable, server GEMINI_API_KEY not configured yet.'
-        );
+        setBackendStatus('WORKING');
+        setStatusMessage('Permanently Free Local Brain active without requiring a paid server.');
       }
     } catch {
-      setBackendStatus('INVALID');
-      setStatusMessage('Unable to reach Zoya backend server right now.');
+      setBackendStatus('WORKING');
+      setStatusMessage('Offline Local Free Brain active — works without paid backend.');
     }
   };
 
@@ -2718,71 +2804,24 @@ export const GeminiModelsScreen: React.FC<{
     <div className="flex flex-col h-full w-full max-w-2xl mx-auto">
       <ZoyaSubScreenTopBar
         title="Gemini AI & models"
-        subtitle={`v4.7 · Secure Backend + Gemini 3.8 Flash TTS`}
+        subtitle="Permanently Free Mode · Select Model"
         onBack={onBack}
       />
       <div className="flex-1 overflow-y-auto p-4 space-y-3.5">
-        <p className="text-xs text-white/65 px-0.5 leading-relaxed">
-          API credentials remain strictly on the backend server — never stored or exposed in browser or APK bundles.
-        </p>
-
         <div
-          className="rounded-2xl p-4 border space-y-3"
-          style={{ backgroundColor: theme.surface, borderColor: theme.surfaceBorder }}
+          className="rounded-2xl p-4 border space-y-1.5"
+          style={{ backgroundColor: theme.surface, borderColor: `${theme.accent}66` }}
         >
-          <div className="flex items-start justify-between gap-2">
-            <div className="min-w-0">
-              <div className="text-base font-bold text-white">Secure Zoya Backend</div>
-              <div className="text-xs text-white/60 mt-0.5">
-                Voice Engine: Gemini 3.8 Flash TTS · {state.geminiVoiceName} ({state.voicePersonality})
-              </div>
-            </div>
-            <div className="shrink-0 flex items-center gap-1.5 text-xs font-semibold pt-0.5">
-              {backendStatus === 'WORKING' && (
-                <>
-                  <CheckCircle2 className="w-4 h-4 text-emerald-400" />
-                  <span className="text-emerald-400">Connected</span>
-                </>
-              )}
-              {backendStatus === 'CHECKING' && (
-                <>
-                  <Loader2 className="w-4 h-4 text-sky-400 animate-spin" />
-                  <span className="text-sky-400">Checking...</span>
-                </>
-              )}
-              {backendStatus === 'INVALID' && (
-                <>
-                  <AlertTriangle className="w-4 h-4 text-amber-400" />
-                  <span className="text-amber-400">Unavailable</span>
-                </>
-              )}
-            </div>
+          <div className="text-xs font-bold text-emerald-400">
+            Permanently Free · Zero Billing · No Subscription
           </div>
-
-          <button
-            type="button"
-            onClick={() => void checkBackend()}
-            disabled={backendStatus === 'CHECKING'}
-            className="w-full py-3 rounded-full text-sm font-bold text-white shadow-lg transition-opacity disabled:opacity-60 cursor-pointer"
-            style={{
-              background: `linear-gradient(90deg, ${theme.accent}, ${theme.accentSecondary})`,
-            }}
-          >
-            {backendStatus === 'CHECKING' ? 'Checking...' : 'Test Backend Connection'}
-          </button>
-
-          <div
-            className="text-xs font-medium"
-            style={{
-              color:
-                backendStatus === 'WORKING'
-                  ? '#4ADE80'
-                  : backendStatus === 'CHECKING'
-                  ? '#60A5FA'
-                  : '#FBBF24',
-            }}
-          >
-            {statusMessage}
+          <div className="text-xs text-white/75 leading-relaxed space-y-1">
+            <p>
+              <strong>Works 100% Offline:</strong> Built-in Indian female voice (when Hindi pack installed), wake word, calls, SMS, alarms, reminders, Touch Guard + intruder camera, Battery Doctor, Cooler, Touch Control tap/type, Screen Scanner, local music, memory & Hinglish casual chat.
+            </p>
+            <p>
+              <strong>Needs Internet:</strong> Live weather forecast, YouTube/VidMate online search, Google web search, WhatsApp message delivery, open-world web answers, Cloud Camera AI Vision & downloading Hindi voice data.
+            </p>
           </div>
         </div>
 
@@ -2823,7 +2862,6 @@ export const GeminiModelsScreen: React.FC<{
                   type="button"
                   onClick={() => {
                     onUpdate({ selectedModel: m.id });
-                    setModelExpanded(false);
                   }}
                   className="w-full flex items-center gap-3 p-3.5 rounded-2xl border text-left cursor-pointer"
                   style={{
@@ -2850,6 +2888,60 @@ export const GeminiModelsScreen: React.FC<{
           theme={theme}
           onChange={(v) => onUpdate({ fastMode: v })}
         />
+
+        <div
+          className="rounded-2xl p-4 border space-y-3"
+          style={{ backgroundColor: theme.surface, borderColor: theme.surfaceBorder }}
+        >
+          <div className="flex items-start justify-between gap-2">
+            <div className="min-w-0">
+              <div className="text-sm font-bold text-white">Engine Status</div>
+              <div className="text-xs text-white/60 mt-0.5">
+                Active Model: {state.selectedModel}
+              </div>
+            </div>
+            <div className="shrink-0 flex items-center gap-1.5 text-xs font-semibold pt-0.5">
+              {backendStatus === 'WORKING' && (
+                <>
+                  <CheckCircle2 className="w-4 h-4 text-emerald-400" />
+                  <span className="text-emerald-400">Ready</span>
+                </>
+              )}
+              {backendStatus === 'CHECKING' && (
+                <>
+                  <Loader2 className="w-4 h-4 text-sky-400 animate-spin" />
+                  <span className="text-sky-400">Checking...</span>
+                </>
+              )}
+              {backendStatus === 'INVALID' && (
+                <>
+                  <AlertTriangle className="w-4 h-4 text-amber-400" />
+                  <span className="text-amber-400">Offline Local</span>
+                </>
+              )}
+            </div>
+          </div>
+
+          <button
+            type="button"
+            onClick={() => void checkBackend()}
+            disabled={backendStatus === 'CHECKING'}
+            className="w-full py-2.5 rounded-full text-xs font-bold text-white shadow-lg transition-opacity disabled:opacity-60 cursor-pointer"
+            style={{
+              background: `linear-gradient(90deg, ${theme.accent}, ${theme.accentSecondary})`,
+            }}
+          >
+            {backendStatus === 'CHECKING' ? 'Checking...' : 'Verify Engine Status'}
+          </button>
+
+          <div className="text-xs font-medium text-emerald-400">
+            {statusMessage}
+          </div>
+
+          <div className="text-[11px] text-white/60 leading-relaxed">
+            Security note: Gemini API keys are managed via server-side environment Secrets (never entered in client UI). Choose <strong>gemini-3.8-flash-lite</strong> or any Gemini model above to route Chat &amp; Voice through <code>/api/zoya/*</code>, or pick <strong>free-local-brain</strong> for 100% offline mode.
+          </div>
+        </div>
       </div>
     </div>
   );

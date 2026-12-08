@@ -134,9 +134,11 @@ export interface ZoyaPersistentSettings {
   fastMode: boolean;
   selectedModel: string;
   cuteVoiceEnabled: boolean;
+  systemVoiceHindiEnabled?: boolean;
   naturalPauseEnabled: boolean;
   geminiTtsEnabled: boolean;
   geminiVoiceName: string;
+  preferredTtsVoiceName?: string;
   voicePersonality: string;
   voiceTone: string;
   speechRate: number;

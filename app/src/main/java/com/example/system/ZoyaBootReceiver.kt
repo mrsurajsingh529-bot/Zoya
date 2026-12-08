@@ -37,6 +37,7 @@ class ZoyaBootReceiver : BroadcastReceiver() {
             runCatching {
                 val state = ZoyaPreferences(appCtx).stateFlow.first()
                 ZoyaReminderScheduler.syncAll(appCtx, state.reminders)
+                ZoyaCareNotificationScheduler.syncAllSchedules(appCtx)
                 BatteryAnnouncerService.startMonitor(appCtx)
                 AutoCareService.syncService(appCtx, state.autoCareEnabled)
                 if (state.floatingOrbOverlay && Settings.canDrawOverlays(appCtx)) {

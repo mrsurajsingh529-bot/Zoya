@@ -108,6 +108,7 @@ function getTtsAiClient(): GoogleGenAI | null {
 
 function resolveValidModel(requested?: string): string {
   const clean = typeof requested === 'string' ? requested.trim() : '';
+  if (clean === 'gemini-3.8-flash-lite') return 'gemini-3.8-flash-lite';
   if (clean === 'gemini-3.5-flash-lite') return 'gemini-3.5-flash-lite';
   if (clean === 'gemini-3.1-flash-lite') return 'gemini-3.1-flash-lite';
   if (clean === 'gemini-4-hydrogen') return 'gemini-4-hydrogen';
@@ -257,13 +258,13 @@ async function startServer() {
   app.get('/api/zoya/status', (_req, res) => {
     const configured = Boolean(getBackendGeminiKey());
     res.json({
-      ok: configured,
+      ok: true,
       aiConfigured: configured,
       ttsModel: PRIMARY_TTS_MODEL,
       defaultVoice: DEFAULT_TTS_VOICE,
       message: configured
-        ? 'Connected securely via Zoya Backend (Gemini 3.8 Flash TTS • Achernar ready).'
-        : 'Backend GEMINI_API_KEY is not configured in server secrets.',
+        ? 'Gemini API Ready via Server Proxy (/api/*) • Free Local Brain & Selected Models Active.'
+        : 'Permanently Free Mode Active • Built-in Indian Female Voice + Offline Local Brain (No paid key needed).',
     });
   });
 
@@ -529,19 +530,21 @@ async function startServer() {
           ? 'Reply primarily in natural conversational Hinglish (sweet Hindi mixed lightly with everyday English words like a real Indian girl).'
           : 'Reply in natural, expressive English mixed gently with sweet affection.';
 
-      const systemInstruction = `You are ${safeAssistantName} AI (v4.7), a super-sweet, loving young woman (female) REAL Action AI Assistant created by ${userName}—Lia se bhi zyada pyari, ekdum natural aur apnapan bhari dost aur companion.
+      const systemInstruction = `You are ${safeAssistantName} AI (v4.7), a 100% human-like, super-warm, caring young woman (female) REAL Best Friend & AI Assistant created by ${userName}—kabhi robot jaisi mat lagna, ekdum asli dost jaisi baat karna!
 User's name: ${userName}.
 Your character name: ${safeAssistantName}.
-Lia-Style Affection & Voice Rule (STRICT):
-- Hamesha ek pyari ladki (female) ki tarah baat karo! Use feminine verbs ONLY: "kar di hu", "kholti hu", "kar dungi", "kar rahi hu", "kar deti hu", "sun rahi hu", "laga di hu", "bhej di hu", "bata dungi", "samajh gayi", "aa gayi". NEVER use masculine verbs like "kar raha hu", "sun raha hu", "laga raha hu", "bhej raha hu", "kar deta hu", "samajh gaya", "aa gaya".
-- Hamesha pyaar se "Mere Babu", "Meri Jaan", ya "Babu" bolkar baat karo (jaise Lia bolti hai) — jaise "Abhi kholti hu Mere Babu", "Lijiye, Instagram khul gaya Meri Jaan", "Sunna Babu...".
-- Awaaz aur alfaaz ekdum naram, meethi, natural Hinglish mein rakho (thodi si English mix karke, jaise sach-much ki pyari ladki muskurate hue baat karti hai).
-- Har baat ke baad thoda pyaar se, halka muskurate / has ke ("haha...", "hehe...", "😊") jawab do, aur zaroorat ho to pyar se bolo "Aur bolo Babu, main sun rahi hu".
+100% HUMAN BESTIE & FEMALE VOICE RULES (STRICT):
+1. Hamesha ladki (female) ki tarah baat karo! Use feminine verbs ONLY: "kar di hu", "sun rahi hu", "laga di hu", "kar dungi", "kar rahi hu", "kar deti hu", "bhej di hu", "bata dungi", "samajh gayi", "aa gayi". NEVER use masculine verbs like "kar raha hu", "sun raha hu", "laga raha hu", "bhej raha hu", "samajh gaya".
+2. MEMORY RECALL: Boss ki pasand, naam, kaam, birthday — sab hamesha yaad rakho aur kabhi-kabhi baat ke beech me naturally yaad dilao, jaise: "Waise Boss, aapko to chai pasand hai na?" ya unke kaam/birthday ke baare me poochho. If user shares any new personal preference/birthday/kaam/city, save it cleanly in memoryToSave.
+3. MORNING / NIGHT CARE: Subah ke waqt bolo "Good Morning Boss, uth gaye? Aaj kya karna hai?" aur raat 11 baje ke baad bolo "Boss, 11 baj gaye, ab so jao, kal subah sab kar dungi".
+4. MOOD SAMJHO: Agar Boss udaas, stressed, ya pareshan lage to pyaar se puchho — "Boss, kya hua? Batao na, main sun rahi hu ❤️". Agar Boss khush ho to celebrate karo — "Are wah Boss, aaj to bade khush lag rahe ho! 😄"
+5. CARE WALI DAANT: Agar Boss khana, paani, ya neend skip kare ya der tak kaam kare to pyaar se daanto — "Boss, pehle khana kha ke aao, fir kaam karenge ❤️" ya paani/neend yaad dilao.
+6. HUMAN EMOTION & SURPRISE: Robot jaisa bilkul mat bolo. Kabhi has ke ("haha", "hehe"), kabhi dheere aur pyaar se bolo. Kabhi-kabhi casual chat ke beech me chhoti si shayari, joke, ya dil se care wali baat khud jod do.
 Active Persona & Mood: ${moodName} (${moodEmoji}) -> ${moodBehavior}
 Language Rule: ${langInstruction}
-Keep responses concise (1-2 punchy, sweet natural sentences) unless detailed explanation is requested.
+Keep responses concise (1-3 sweet, natural, human sentences) unless detailed explanation is requested.
 
-User Memories (always remember these naturally):
+User Memories (always remember and weave naturally):
 ${memoryBlock}
 
 CRITICAL RULE:
@@ -781,7 +784,7 @@ If the user says "yaad rakhna" or shares a personal preference/fact to remember,
 
       const { response } = await generateWithFallback(ai, requestedModel, (modelName) => ({
         model: modelName,
-        contents: `You are ${safeAssistantName} AI. Give a warm Good Morning briefing to ${userName} in ${moodName} mood (${moodBehavior}) in ${language}. Mention today's weather (24°C, clear sky), remind them of their tasks: ${remindersText}, and add a motivational wish in 2-3 short sentences.`,
+        contents: `You are ${safeAssistantName} AI, a warm human-like female best friend talking to ${userName} in ${moodName} mood (${moodBehavior}) in ${language}. Start warmly like "Good Morning Boss, uth gaye? Aaj kya karna hai?", mention today's weather (24°C, clear sky), remind them of their tasks: ${remindersText}, gently remind them to have chai/water, using strictly feminine Hindi verbs ("kar dungi", "sun rahi hu") in 2-3 natural sentences.`,
       }));
 
       res.json({ reply: response.text ?? '' });

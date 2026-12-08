@@ -13,6 +13,7 @@ import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.os.PowerManager
+import android.provider.Settings
 import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
 import androidx.core.app.NotificationCompat
@@ -134,13 +135,66 @@ class ZoyaReminderReceiver : BroadcastReceiver() {
         // Safety timeout so BroadcastReceiver never leaks ANR window
         handler.postDelayed({ finishOnce() }, 9500L)
 
-        fun configureAndSpeak(tts: TextToSpeech) {
-            val resLang = tts.setLanguage(Locale("hi", "IN"))
-            if (resLang == TextToSpeech.LANG_MISSING_DATA || resLang == TextToSpeech.LANG_NOT_SUPPORTED) {
-                tts.setLanguage(Locale.getDefault())
+        fun selectReminderFemaleVoice(tts: TextToSpeech, preferredName: String): android.speech.tts.Voice? {
+            val voices = runCatching { tts.voices?.toList().orEmpty() }.getOrDefault(emptyList())
+            if (voices.isEmpty()) return null
+            if (preferredName.isNotBlank()) {
+                voices.firstOrNull { it.name.equals(preferredName, ignoreCase = true) }?.let { return it }
             }
-            tts.setPitch(1.0f)
-            tts.setSpeechRate(1.0f)
+            return voices.filter { v ->
+                val l = v.locale?.language?.lowercase(Locale.ROOT).orEmpty()
+                l == "hi" || l == "en" || l == "ur"
+            }.ifEmpty { voices }.maxByOrNull { v ->
+                val name = v.name.lowercase(Locale.ROOT)
+                val l = v.locale?.language?.lowercase(Locale.ROOT).orEmpty()
+                val c = v.locale?.country?.lowercase(Locale.ROOT).orEmpty()
+                var s = if (!v.isNetworkConnectionRequired) 180 else 10
+                if (l == "hi" && c == "in") s += 145 else if (l == "en" && c == "in") s += 95
+                if (listOf("hi-in-x-hia", "hi-in-x-hie", "en-in-x-ena", "en-in-x-enc", "en-in-x-ene").any { name.contains(it) }) s += 120
+                if (name.contains("female") || name.contains("lekha") || name.contains("swara")) s += 85
+                if (Regex("\\b(?:male|man|boy|hemant|madhur|prabhat|rishi|neeraj)\\b").containsMatchIn(name) ||
+                    name.contains("-hic") || name.contains("-hid") || name.contains("-hif") || name.contains("-end")
+                ) s -= 180
+                s
+            }
+        }
+
+        fun configureAndSpeak(tts: TextToSpeech) {
+            val voiceCfg = ZoyaPreferences(appContext).getVoiceConfigSync()
+            if (voiceCfg.systemVoiceHindiEnabled) {
+                val resLang = tts.setLanguage(Locale("hi", "IN"))
+                if (resLang == TextToSpeech.LANG_MISSING_DATA || resLang == TextToSpeech.LANG_NOT_SUPPORTED) {
+                    tts.setLanguage(Locale.getDefault())
+                }
+                val rawRate = runCatching {
+                    Settings.Secure.getInt(appContext.contentResolver, "tts_default_rate", 100)
+                }.getOrDefault(100)
+                val rawPitch = runCatching {
+                    Settings.Secure.getInt(appContext.contentResolver, "tts_default_pitch", 100)
+                }.getOrDefault(100)
+                tts.setSpeechRate((rawRate / 100f).coerceIn(0.40f, 2.50f))
+                tts.setPitch((rawPitch / 100f).coerceIn(0.50f, 2.00f))
+            } else {
+                val bestVoice = selectReminderFemaleVoice(tts, voiceCfg.preferredTtsVoiceName)
+                if (bestVoice != null) {
+                    runCatching {
+                        bestVoice.locale?.let { tts.setLanguage(it) }
+                        tts.voice = bestVoice
+                    }.onFailure {
+                        val resLang = tts.setLanguage(Locale("hi", "IN"))
+                        if (resLang == TextToSpeech.LANG_MISSING_DATA || resLang == TextToSpeech.LANG_NOT_SUPPORTED) {
+                            tts.setLanguage(Locale.getDefault())
+                        }
+                    }
+                } else {
+                    val resLang = tts.setLanguage(Locale("hi", "IN"))
+                    if (resLang == TextToSpeech.LANG_MISSING_DATA || resLang == TextToSpeech.LANG_NOT_SUPPORTED) {
+                        tts.setLanguage(Locale.getDefault())
+                    }
+                }
+                tts.setPitch(voiceCfg.speechPitch.coerceIn(0.75f, 1.50f))
+                tts.setSpeechRate(voiceCfg.speechRate.coerceIn(0.60f, 1.50f))
+            }
             tts.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
                 override fun onStart(utteranceId: String?) {}
                 override fun onDone(utteranceId: String?) {
@@ -158,14 +212,25 @@ class ZoyaReminderReceiver : BroadcastReceiver() {
             }
         }
 
-        ttsRef = TextToSpeech(appContext) { status ->
+        val enginePkg = runCatching {
+            Settings.Secure.getString(appContext.contentResolver, "tts_default_synth")?.trim().orEmpty()
+        }.getOrDefault("").ifBlank { "com.google.android.tts" }
+        ttsRef = TextToSpeech(appContext, { status ->
             val current = ttsRef
             if (status == TextToSpeech.SUCCESS && current != null) {
                 configureAndSpeak(current)
             } else {
-                finishOnce()
+                runCatching { current?.shutdown() }
+                ttsRef = TextToSpeech(appContext) { fallbackStatus ->
+                    val fallbackTts = ttsRef
+                    if (fallbackStatus == TextToSpeech.SUCCESS && fallbackTts != null) {
+                        configureAndSpeak(fallbackTts)
+                    } else {
+                        finishOnce()
+                    }
+                }
             }
-        }
+        }, enginePkg)
     }
 
     companion object {

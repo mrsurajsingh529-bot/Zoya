@@ -73,6 +73,7 @@ import {
   detectMoodSupportCommand,
   detectPhoneLockIntent,
   estimateBatteryDoctorInfo,
+  extractHumanMemoryFact,
   VOICE_LISTENING_PROMPT,
   fetchLiveWeatherHindi,
   formatNaturalReminder,
@@ -81,6 +82,7 @@ import {
   formatPlayStoreDownloadStartReply,
   formatVideoPlayReply,
   formatYouTubeMusicReply,
+  generateOfflineFreeZoyaReply,
   getAutoCarePersonaSpeech,
   isNetRequiredAction,
   isNightCareWindow,
@@ -172,9 +174,15 @@ import {
 } from './components/ZoyaSettingsScreens';
 
 const STORAGE_KEY = 'zoya_ai_v47_state';
+const ZOYA_MEMORY_FILE_KEY = 'Zoya Memory';
+const ZOYA_CUTE_VOICE_RESTORED_V1_KEY = 'zoya_cute_voice_restored_v1';
+const LAST_INTERACTION_KEY = 'zoya_last_user_interaction_ms';
+const INACTIVITY_NOTIFIED_KEY = 'zoya_inactivity_notified_for_ms';
 const MODEL_STORAGE_KEY = 'zoya_selected_model';
-const DEFAULT_GEMINI_MODEL = 'gemini-3.5-flash-lite';
+const DEFAULT_GEMINI_MODEL = 'free-local-brain';
 const ALLOWED_GEMINI_MODELS = new Set([
+  'free-local-brain',
+  'gemini-3.8-flash-lite',
   'gemini-3.5-flash-lite',
   'gemini-3.1-flash-lite',
   'gemini-4-hydrogen',
@@ -198,25 +206,43 @@ const PREVIEW_VIDMATE_TRACKS: WebMiniPlayerTrack[] = [
 function loadInitialSettings(): ZoyaPersistentSettings {
   try {
     const raw = localStorage.getItem(STORAGE_KEY);
-    if (!raw) return DEFAULT_PERSISTENT_STATE;
+    const savedModelFallback = localStorage.getItem(MODEL_STORAGE_KEY);
+    if (!raw) {
+      return savedModelFallback
+        ? { ...DEFAULT_PERSISTENT_STATE, selectedModel: normalizeSelectedModel(savedModelFallback) }
+        : DEFAULT_PERSISTENT_STATE;
+    }
     const parsed = JSON.parse(raw) as Partial<ZoyaPersistentSettings>;
     const migratedUserName =
       !parsed.userName || parsed.userName === 'Rehan' || parsed.userName === 'Rehan Malik'
         ? 'Suraj Boss'
         : parsed.userName;
-    const migratedMemories = Array.isArray(parsed.memories)
+    const rawMemoryFile = localStorage.getItem(ZOYA_MEMORY_FILE_KEY);
+    const fileMemories = rawMemoryFile ? (JSON.parse(rawMemoryFile) as ZoyaPersistentSettings['memories']) : [];
+    const baseMemories = Array.isArray(parsed.memories)
       ? parsed.memories.map((m) =>
           m.id === 'm1' && (m.fact === 'Naam: Rehan Malik' || m.fact === 'Naam: Rehan')
             ? { ...m, fact: 'Naam: Suraj Boss' }
             : m
         )
       : DEFAULT_PERSISTENT_STATE.memories;
+    const seenFacts = new Set<string>();
+    const migratedMemories = [...(Array.isArray(fileMemories) ? fileMemories : []), ...baseMemories].filter((m) => {
+      const k = m?.fact?.trim().toLowerCase();
+      if (!k || seenFacts.has(k)) return false;
+      seenFacts.add(k);
+      return true;
+    });
+    const shouldRestoreCuteVoice = !localStorage.getItem(ZOYA_CUTE_VOICE_RESTORED_V1_KEY);
+    if (shouldRestoreCuteVoice) {
+      localStorage.setItem(ZOYA_CUTE_VOICE_RESTORED_V1_KEY, '1');
+    }
     return {
       ...DEFAULT_PERSISTENT_STATE,
       ...parsed,
       userName: migratedUserName,
       assistantName: parsed.assistantName?.trim() || 'Zoya',
-      selectedModel: normalizeSelectedModel(parsed.selectedModel),
+      selectedModel: normalizeSelectedModel(parsed.selectedModel ?? savedModelFallback),
       alwaysListeningEnabled: parsed.alwaysListeningEnabled ?? true,
       wakeWordEnabled: parsed.wakeWordEnabled ?? true,
       floatingOrbOverlay: parsed.floatingOrbOverlay ?? true,
@@ -227,20 +253,24 @@ function loadInitialSettings(): ZoyaPersistentSettings {
           ? parsed.chatMessages
           : DEFAULT_INITIAL_CHAT_MESSAGES,
       memories: migratedMemories,
-      cuteVoiceEnabled: parsed.cuteVoiceEnabled ?? true,
-      naturalPauseEnabled: parsed.naturalPauseEnabled ?? true,
-      geminiTtsEnabled: parsed.geminiTtsEnabled ?? true,
+      cuteVoiceEnabled: shouldRestoreCuteVoice ? true : (parsed.cuteVoiceEnabled ?? true),
+      systemVoiceHindiEnabled: shouldRestoreCuteVoice ? false : (parsed.systemVoiceHindiEnabled ?? false),
+      naturalPauseEnabled: shouldRestoreCuteVoice ? true : (parsed.naturalPauseEnabled ?? true),
+      geminiTtsEnabled: shouldRestoreCuteVoice ? false : (parsed.geminiTtsEnabled ?? false),
       geminiVoiceName: parsed.geminiVoiceName || 'Achernar',
+      preferredTtsVoiceName: parsed.preferredTtsVoiceName || '',
       voicePersonality: parsed.voicePersonality || 'Soft and Gentle',
       voiceTone: parsed.voiceTone || 'Sweet, warm, calm and friendly',
-      speechRate:
-        typeof parsed.speechRate === 'number' && parsed.speechRate >= 0.7 && parsed.speechRate <= 1.4
-          ? parsed.speechRate
-          : 0.9,
-      speechPitch:
-        typeof parsed.speechPitch === 'number' && parsed.speechPitch >= 0.8 && parsed.speechPitch <= 1.4
-          ? parsed.speechPitch
-          : 1.0,
+      speechRate: shouldRestoreCuteVoice
+        ? 0.9
+        : typeof parsed.speechRate === 'number' && parsed.speechRate >= 0.6 && parsed.speechRate <= 1.5
+        ? parsed.speechRate
+        : 0.9,
+      speechPitch: shouldRestoreCuteVoice
+        ? 1.08
+        : typeof parsed.speechPitch === 'number' && parsed.speechPitch >= 0.75 && parsed.speechPitch <= 1.5
+        ? parsed.speechPitch
+        : 1.08,
       hardwareState: {
         ...DEFAULT_PERSISTENT_STATE.hardwareState,
         ...(parsed.hardwareState ?? {}),
@@ -430,6 +460,7 @@ export default function App() {
     try {
       const normalizedModel = normalizeSelectedModel(settings.selectedModel);
       localStorage.setItem(STORAGE_KEY, JSON.stringify({ ...settings, selectedModel: normalizedModel }));
+      localStorage.setItem(ZOYA_MEMORY_FILE_KEY, JSON.stringify(settings.memories));
       localStorage.setItem(MODEL_STORAGE_KEY, normalizedModel);
     } catch {
       // ignore storage quota
@@ -503,6 +534,112 @@ export default function App() {
       }
     }, 500);
     return () => window.clearInterval(timer);
+  }, []);
+
+  // Auto Good Morning (7 AM), Good Night (11 PM) & 2-3 hour inactivity check-in notifications
+  useEffect(() => {
+    try {
+      if (!window.localStorage.getItem(LAST_INTERACTION_KEY)) {
+        window.localStorage.setItem(LAST_INTERACTION_KEY, String(Date.now()));
+      }
+    } catch {
+      // ignore storage restrictions
+    }
+
+    const evaluateScheduledCare = () => {
+      if (settingsRef.current.isHiddenMode) return;
+      const now = new Date();
+      const nowMs = now.getTime();
+      const hour = now.getHours();
+      const dateStr = `${now.getFullYear()}-${now.getMonth() + 1}-${now.getDate()}`;
+
+      let windowKey = '';
+      let careText = '';
+      let careBadge = '';
+      let notifTitle = 'Zoya';
+
+      if (hour >= 7 && hour < 12 && settingsRef.current.goodMorningEnabled) {
+        windowKey = `${dateStr}-morning`;
+        careText = 'Good Morning Boss, uth gaye?';
+        careBadge = 'morning_7am_notif';
+        notifTitle = 'Zoya ☀️';
+      } else if (hour >= 23 && settingsRef.current.autoCareNight11PmEnabled) {
+        windowKey = `${dateStr}-night11`;
+        careText = 'Boss, ab so jao, kal subah baat karenge';
+        careBadge = 'night_11pm_notif';
+        notifTitle = 'Zoya 🌙';
+      }
+
+      if (windowKey && careText) {
+        try {
+          if (window.localStorage.getItem('zoya_proactive_care_window_key') !== windowKey) {
+            window.localStorage.setItem('zoya_proactive_care_window_key', windowKey);
+            const curMood = getMoodById(settingsRef.current.selectedMoodId);
+            setLastReply(careText);
+            setVoiceBanner({ userCommand: notifTitle, zoyaReply: careText });
+            showBrowserReminderNotification(notifTitle, careText);
+            setSettings((prev) => ({
+              ...prev,
+              chatMessages: [
+                ...prev.chatMessages,
+                {
+                  id: `a_care_${nowMs}`,
+                  isUser: false,
+                  text: careText,
+                  timestamp: nowMs,
+                  moodName: curMood.name,
+                  actionBadge: careBadge,
+                },
+              ].slice(-60),
+            }));
+            if (!isOfflineModeRef.current) {
+              speakRef.current(careText);
+            }
+            return;
+          }
+        } catch {
+          // ignore storage restrictions
+        }
+      }
+
+      // Check 2-3 hour (150 min) silence window during active hours (07:30 - 22:45)
+      try {
+        const lastTalk = Number(window.localStorage.getItem(LAST_INTERACTION_KEY) || '0');
+        const notifiedFor = Number(window.localStorage.getItem(INACTIVITY_NOTIFIED_KEY) || '-1');
+        const inActiveHours = hour >= 8 && hour < 23;
+        if (lastTalk > 0 && inActiveHours && nowMs - lastTalk >= 150 * 60 * 1000 && notifiedFor !== lastTalk) {
+          window.localStorage.setItem(INACTIVITY_NOTIFIED_KEY, String(lastTalk));
+          const missText = 'Boss, kaha ho? Me aapka wait kar rahi thi';
+          const curMood = getMoodById(settingsRef.current.selectedMoodId);
+          setLastReply(missText);
+          setVoiceBanner({ userCommand: 'Zoya ❤️', zoyaReply: missText });
+          showBrowserReminderNotification('Zoya ❤️', missText);
+          setSettings((prev) => ({
+            ...prev,
+            chatMessages: [
+              ...prev.chatMessages,
+              {
+                id: `a_miss_${nowMs}`,
+                isUser: false,
+                text: missText,
+                timestamp: nowMs,
+                moodName: curMood.name,
+                actionBadge: 'inactivity_checkin_notif',
+              },
+            ].slice(-60),
+          }));
+        }
+      } catch {
+        // ignore storage restrictions
+      }
+    };
+
+    const bootTimer = window.setTimeout(evaluateScheduledCare, 1800);
+    const intervalId = window.setInterval(evaluateScheduledCare, 60_000);
+    return () => {
+      window.clearTimeout(bootTimer);
+      window.clearInterval(intervalId);
+    };
   }, []);
 
   // Feature 9B: Live Download Tracker progress simulation & 100% voice alert
@@ -912,8 +1049,10 @@ export default function App() {
       settings.cuteVoiceEnabled ?? true,
       {
         naturalPause: settings.naturalPauseEnabled ?? true,
-        geminiTtsEnabled: settings.geminiTtsEnabled ?? true,
+        systemVoiceHindi: settings.systemVoiceHindiEnabled ?? false,
+        geminiTtsEnabled: settings.geminiTtsEnabled ?? false,
         voiceName: settings.geminiVoiceName || 'Achernar',
+        preferredTtsVoiceName: settings.preferredTtsVoiceName || '',
         personality: settings.voicePersonality || 'Soft and Gentle',
         tone: settings.voiceTone || 'Sweet, warm, calm and friendly',
       }
@@ -946,7 +1085,8 @@ export default function App() {
         }
       },
       {
-        geminiTtsEnabled: settings.geminiTtsEnabled ?? true,
+        systemVoiceHindi: settings.systemVoiceHindiEnabled ?? false,
+        geminiTtsEnabled: settings.geminiTtsEnabled ?? false,
         voiceName: settings.geminiVoiceName || 'Achernar',
         personality: settings.voicePersonality || 'Soft and Gentle',
         tone: settings.voiceTone || 'Sweet, warm, calm and friendly',
@@ -1464,13 +1604,13 @@ export default function App() {
   const executeDeviceAction = (action: string, userCmd: string): string => {
     if (action === 'torch_on') {
       updateHw({ torchEnabled: true });
-      showStatusToast('Torch ON kar di hu Boss');
-      return 'Torch on kar di hu Boss.';
+      showStatusToast('Ho gaya Babu, Torch jala di hu ❤️');
+      return 'Ho gaya Babu, Torch jala di hu ❤️';
     }
     if (action === 'torch_off') {
       updateHw({ torchEnabled: false });
-      showStatusToast('Torch band kar di hu Boss');
-      return 'Torch band kar di hu Boss.';
+      showStatusToast('Ho gaya Babu, Torch band kar di hu');
+      return 'Ho gaya Babu, Torch band kar di hu';
     }
     if (action === 'bluetooth_on') {
       updateHw({ bluetoothEnabled: true });
@@ -1999,11 +2139,11 @@ export default function App() {
         const track = PREVIEW_VIDMATE_TRACKS[idx] ?? PREVIEW_VIDMATE_TRACKS[0];
         startMiniPlayerPlaylist(PREVIEW_VIDMATE_TRACKS, idx);
         showStatusToast(`Vidmate downloaded gaana "${track.title}" chala di hu Boss 🎵`);
-        return `Are Boss, kya hua? Main hu na yaha... chalo ek pyara sa gaana sunati hu, man halka ho jayega. Abhi ${track.title} chala rahi hu ❤️`;
+        return `Boss, kya hua? Batao na, main sun rahi hu ❤️ Chalo aapka man halka karne ke liye ${track.title} chala rahi hu.`;
       }
       startYouTubePlayer(song, 'music');
       showStatusToast(`YouTube / Vidmate par "${song}" chala di hu Boss 🎵`);
-      return `Are Boss, kya hua? Main hu na yaha... chalo ek pyara sa gaana sunati hu, man halka ho jayega. Abhi ${song} chala rahi hu ❤️`;
+      return `Boss, kya hua? Batao na, main sun rahi hu ❤️ Chalo aapka man halka karne ke liye ${song} chala rahi hu.`;
     }
     if (action === 'mood_gussa') {
       const joke = pickFreshHindiJoke();
@@ -2105,11 +2245,10 @@ export default function App() {
         .map((r) => `${r.title} (${r.timeText})`)
         .join(', ');
       const firstName = settings.userName.split(/\s+/)[0] || settings.userName;
-      const charName = settings.assistantName || 'Zoya';
       const greeting =
         settings.selectedLanguage === 'English'
-          ? `Good morning ${firstName}! Today is 24 degrees and clear. ${activeList ? `Your reminders: ${activeList}.` : 'No pending reminders right now.'} Have an amazing day ahead!`
-          : `Good morning ${firstName}! Aaj mausam 24 degree aur ekdum saaf hai. ${activeList ? `Aapke reminders: ${activeList}.` : 'Abhi koi pending reminder nahi hai.'} Main ${charName} hoon, aaj ka din zabardast rahega!`;
+          ? `Good Morning Boss ${firstName}, awake already? What is the plan today? Weather is 24 degrees and clear. ${activeList ? `Your reminders: ${activeList}.` : 'No pending reminders right now.'}`
+          : `Good Morning Boss, uth gaye? Aaj kya karna hai? Aaj mausam 24 degree aur ekdum saaf hai. ${activeList ? `Aapke reminders: ${activeList}.` : 'Abhi koi pending reminder nahi hai.'}`;
       setBriefingText(greeting);
       return greeting;
     }
@@ -3081,9 +3220,9 @@ export default function App() {
       if (/\b(kam|low|down|ghatao|dim|minimum|min|reduce|decrease)\b/i.test(lower)) return 'brightness_low';
       if (/\b(full|max|high|zyada|jyada|badhao|up|bright|increase)\b/i.test(lower)) return 'brightness_full';
     }
-    if (/\b(torch|flashlight)\b/i.test(lower)) {
-      if (/\b(off|band|bandh|close|disable)\b/i.test(lower)) return 'torch_off';
-      if (/\b(on|chalu|jalao|jalo|open|kholo|start|enable)\b/i.test(lower)) return 'torch_on';
+    if (/(?:torch|flashlight|flash|टॉर्च|फ्लैशलाइट)/i.test(lower)) {
+      if (/\b(off|band|bandh|close|disable|bujhao)\b|बंद|ऑफ/i.test(lower)) return 'torch_off';
+      if (/\b(on|chalu|jalao|jalo|jala|open|kholo|start|enable)\b|ऑन|चालू|जलाओ/i.test(lower)) return 'torch_on';
     }
     const apps = [
       'youtube music', 'yt music', 'play store', 'playstore', 'google maps',
@@ -3151,6 +3290,11 @@ export default function App() {
     const clean = text.trim();
     if (!clean) return;
 
+    try {
+      window.localStorage.setItem(LAST_INTERACTION_KEY, String(Date.now()));
+    } catch {
+      // ignore storage errors
+    }
     unlockSpeechSynthesis();
     const userMsg: ChatMessage = {
       id: `u_${Date.now()}`,
@@ -3320,11 +3464,42 @@ export default function App() {
       }
     }
 
-    if (isOfflineModeRef.current) {
-      pendingNetCommandRef.current = clean;
-      showStatusToast(OFFLINE_PREVIEW_NOTICE);
-      deliverZoyaReply(OFFLINE_NET_REQUIRED_SPEECH, {
-        actionBadge: 'offline_net_required',
+    const curSettings = settingsRef.current;
+    const autoHumanFact = extractHumanMemoryFact(clean);
+    let updatedMemories = curSettings.memories;
+    if (
+      autoHumanFact &&
+      !curSettings.memories.some((m) => m.fact.toLowerCase() === autoHumanFact.toLowerCase())
+    ) {
+      const newFactItem = {
+        id: `m_auto_${Date.now()}`,
+        fact: autoHumanFact,
+        createdAt: Date.now(),
+      };
+      updatedMemories = [newFactItem, ...curSettings.memories];
+      setSettings((prev) =>
+        prev.memories.some((m) => m.fact.toLowerCase() === autoHumanFact.toLowerCase())
+          ? prev
+          : { ...prev, memories: [newFactItem, ...prev.memories] }
+      );
+    }
+
+    const chosenModel = normalizeSelectedModel(curSettings.selectedModel);
+
+    if (isOfflineModeRef.current || chosenModel === 'free-local-brain') {
+      const localReply = generateOfflineFreeZoyaReply({
+        userText: clean,
+        userName: curSettings.userName,
+        assistantName: curSettings.assistantName || 'Zoya',
+        moodName: mood.name,
+        moodGreeting: mood.sampleGreeting,
+        language: curSettings.selectedLanguage,
+        memories: updatedMemories,
+        batteryLevel,
+        isOnline: !isOfflineModeRef.current,
+      });
+      deliverZoyaReply(localReply, {
+        actionBadge: isOfflineModeRef.current ? 'free_offline_chat' : 'free_local_brain',
         bannerCommand: clean,
       });
       return;
@@ -3332,7 +3507,6 @@ export default function App() {
 
     try {
       const headers: Record<string, string> = { 'Content-Type': 'application/json' };
-      const curSettings = settingsRef.current;
       const res = await fetch('/api/zoya/chat', {
         method: 'POST',
         headers,
@@ -3344,9 +3518,9 @@ export default function App() {
           moodEmoji: mood.emoji,
           moodBehavior: mood.systemBehavior,
           language: curSettings.selectedLanguage,
-          memories: curSettings.memories,
+          memories: updatedMemories,
           history: historySnapshot.slice(-10),
-          model: normalizeSelectedModel(curSettings.selectedModel),
+          model: chosenModel,
           fastMode: curSettings.fastMode,
         }),
       });
@@ -3394,10 +3568,17 @@ export default function App() {
         }
       }
       if (data.memoryToSave) {
-        setSettings((prev) => ({
-          ...prev,
-          memories: [{ id: `m_${Date.now()}`, fact: data.memoryToSave!, createdAt: Date.now() }, ...prev.memories],
-        }));
+        const cleanMem = data.memoryToSave.trim();
+        if (cleanMem) {
+          setSettings((prev) =>
+            prev.memories.some((m) => m.fact.toLowerCase() === cleanMem.toLowerCase())
+              ? prev
+              : {
+                  ...prev,
+                  memories: [{ id: `m_${Date.now()}`, fact: cleanMem, createdAt: Date.now() }, ...prev.memories],
+                }
+          );
+        }
       }
 
       deliverZoyaReply(replyText, {
@@ -3405,13 +3586,21 @@ export default function App() {
         bannerCommand: actionTag ? clean : undefined,
         skipSpeech: actionTag === 'find_my_phone',
       });
-    } catch (err: unknown) {
-      const msg = err instanceof Error ? err.message : 'Unable to reach Zoya AI server.';
-      const visibleErrorText = `Error: ${msg}`;
-      deliverZoyaReply(visibleErrorText, {
-        actionBadge: 'error',
-        errorMessage: msg,
-        skipSpeech: false,
+    } catch {
+      const fallbackReply = generateOfflineFreeZoyaReply({
+        userText: clean,
+        userName: curSettings.userName,
+        assistantName: curSettings.assistantName || 'Zoya',
+        moodName: mood.name,
+        moodGreeting: mood.sampleGreeting,
+        language: curSettings.selectedLanguage,
+        memories: updatedMemories,
+        batteryLevel,
+        isOnline: !isOfflineModeRef.current,
+      });
+      deliverZoyaReply(fallbackReply, {
+        actionBadge: 'free_local_brain',
+        bannerCommand: clean,
       });
       if (alwaysListeningRef.current) {
         scheduleContinuousMic(1200);
@@ -3423,12 +3612,16 @@ export default function App() {
     const cleanName = assistantName.trim().toLowerCase() || 'zoya';
     const escaped = cleanName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
     const wakeRegex = new RegExp(
-      `^(?:hey|hi|hello|ok|okay|oye|sun|suno)?\\s*(?:${escaped}|zoya|jiya|joya)[,!?.:\\s]*`,
+      `^(?:hey|he|hi|hello|ok|okay|oye|sun|suno)?\\s*(?:${escaped}|siri|seeri|shiri|zoya|jiya|joya|सिरी|सीरी|जोया|ज़ोया)[,!?.:\\s]*`,
       'i'
     );
+    const lowerSpoken = spoken.toLowerCase();
     const containsAlias =
-      spoken.toLowerCase().includes(`hey ${cleanName}`) ||
-      spoken.toLowerCase().includes('hey zoya') ||
+      lowerSpoken.includes('hey siri') ||
+      lowerSpoken.includes('हे सिरी') ||
+      lowerSpoken.includes('हे सीरी') ||
+      lowerSpoken.includes(`hey ${cleanName}`) ||
+      lowerSpoken.includes('hey zoya') ||
       wakeRegex.test(spoken.trim());
 
     if (!containsAlias) {
@@ -3493,8 +3686,10 @@ export default function App() {
             activateConversationWindow(120);
             triggerVoiceUnderstoodAck();
             if (!remainder) {
-              // Spoken greeting like "Hello Zoya" / "Hy Zoya": reply in BOTH text + voice!
-              sendMessageRef.current(spoken);
+              const wakeReply = 'Haan Babu, bolo kya keh rahe ho? ❤️';
+              setVoiceBanner({ userCommand: spoken, zoyaReply: wakeReply });
+              setLastReply(wakeReply);
+              speakRef.current(wakeReply);
             } else {
               sendMessageRef.current(remainder);
             }
@@ -3508,8 +3703,8 @@ export default function App() {
             return;
           }
 
-          // Background wake-word waiting: restart listening cleanly in 400ms
-          scheduleContinuousMic(400);
+          // Background wake-word waiting: stay silent and restart listening cleanly
+          scheduleContinuousMic(450);
           return;
         }
 
@@ -3520,9 +3715,9 @@ export default function App() {
         setIsListening(false);
         if (code === 'not-allowed' || code === 'service-not-allowed') {
           micBlockedRef.current = true;
-          const askMsg = 'Boss, Permission de do? Mic allow karein, phir mic button dabayein.';
+          const askMsg = 'Babu, ye wali permission de do na, fir me iPhone jaisi ban jaungi';
           setApiError(askMsg);
-          speakRef.current('Boss, Permission de do?');
+          speakRef.current(askMsg);
           return;
         }
         if (code === 'unsupported') {
@@ -4369,18 +4564,22 @@ export default function App() {
               const firstName = settings.userName.split(/\s+/)[0] || 'Suraj';
               const charName = settings.assistantName || 'Zoya';
               const sample =
-                settings.selectedLanguage === 'English'
+                settings.selectedLanguage === 'English' && !(settings.systemVoiceHindiEnabled ?? false)
                   ? `Hi ${firstName}, I am ${charName}. Take a gentle breath... I am right here beside you, ready to help.`
-                  : `Hii ${firstName} Mere Babu... kaise ho aap? Main ${charName} hu, ekdum naram aur pyaari awaaz mein aapke saath hu.`;
+                  : `Hii ${firstName} Boss... kaise ho aap? Main ${charName} hu, aapki pyaari dost — bolo aaj kya karna hai?`;
               setVoiceTestStatus(
-                `Synthesizing via Gemini 3.8 Flash TTS (${settings.geminiVoiceName || 'Achernar'})...`
+                (settings.systemVoiceHindiEnabled ?? false)
+                  ? 'Speaking via System Voice (Hindi • hi-IN)...'
+                  : 'Speaking via Built-in Indian Female Voice...'
               );
               speakCute(sample, settings.selectedLanguage, {
-                rate: settings.cuteVoiceEnabled ? 0.9 : settings.speechRate,
-                pitch: settings.cuteVoiceEnabled ? 1.0 : settings.speechPitch,
+                rate: settings.speechRate,
+                pitch: settings.speechPitch,
                 naturalPause: settings.naturalPauseEnabled ?? true,
-                geminiTtsEnabled: settings.geminiTtsEnabled ?? true,
+                systemVoiceHindi: settings.systemVoiceHindiEnabled ?? false,
+                geminiTtsEnabled: settings.geminiTtsEnabled ?? false,
                 voiceName: settings.geminiVoiceName || 'Achernar',
+                preferredTtsVoiceName: settings.preferredTtsVoiceName || '',
                 personality: settings.voicePersonality || 'Soft and Gentle',
                 tone: settings.voiceTone || 'Sweet, warm, calm and friendly',
                 onStart: () => setIsSpeaking(true),
@@ -4391,16 +4590,21 @@ export default function App() {
             onTestHindiCute={() => {
               const firstName = settings.userName.split(/\s+/)[0] || 'Suraj';
               setVoiceTestStatus(
-                `Synthesizing Hindi/Hinglish via ${settings.geminiVoiceName || 'Achernar'}...`
+                (settings.systemVoiceHindiEnabled ?? false)
+                  ? 'Speaking via System Voice (Hindi • hi-IN)...'
+                  : 'Speaking Hindi / Hinglish...'
               );
               speakCute(
-                `Namaste ${firstName} Babu... aaj ka mausam kitna pyara hai na? Boliye, main aapki kya madad karu?`,
+                `Namaste ${firstName} Boss... aaj ka mausam kitna pyara hai na? Boliye, main aapki kya madad karu?`,
                 'hindi',
                 {
-                  rate: settings.cuteVoiceEnabled ? 0.9 : settings.speechRate,
+                  rate: settings.speechRate,
+                  pitch: settings.speechPitch,
                   naturalPause: settings.naturalPauseEnabled ?? true,
-                  geminiTtsEnabled: settings.geminiTtsEnabled ?? true,
+                  systemVoiceHindi: settings.systemVoiceHindiEnabled ?? false,
+                  geminiTtsEnabled: settings.geminiTtsEnabled ?? false,
                   voiceName: settings.geminiVoiceName || 'Achernar',
+                  preferredTtsVoiceName: settings.preferredTtsVoiceName || '',
                   personality: settings.voicePersonality || 'Soft and Gentle',
                   tone: settings.voiceTone || 'Sweet, warm, calm and friendly',
                   onStart: () => setIsSpeaking(true),
@@ -4411,17 +4615,18 @@ export default function App() {
             }}
             onTestEnglishCute={() => {
               const firstName = settings.userName.split(/\s+/)[0] || 'Suraj';
-              setVoiceTestStatus(
-                `Synthesizing warm English via ${settings.geminiVoiceName || 'Achernar'}...`
-              );
+              setVoiceTestStatus('Speaking warm Indian English...');
               speakCute(
                 `Hello ${firstName}, tell me anything you need... I am listening softly and calmly.`,
                 'english',
                 {
-                  rate: settings.cuteVoiceEnabled ? 0.9 : settings.speechRate,
+                  rate: settings.speechRate,
+                  pitch: settings.speechPitch,
                   naturalPause: settings.naturalPauseEnabled ?? true,
-                  geminiTtsEnabled: settings.geminiTtsEnabled ?? true,
+                  systemVoiceHindi: settings.systemVoiceHindiEnabled ?? false,
+                  geminiTtsEnabled: settings.geminiTtsEnabled ?? false,
                   voiceName: settings.geminiVoiceName || 'Achernar',
+                  preferredTtsVoiceName: settings.preferredTtsVoiceName || '',
                   personality: settings.voicePersonality || 'Soft and Gentle',
                   tone: settings.voiceTone || 'Sweet, warm, calm and friendly',
                   onStart: () => setIsSpeaking(true),
@@ -4611,9 +4816,25 @@ export default function App() {
           theme={theme}
           assistantName={settings.assistantName || 'Zoya'}
           alwaysListening={settings.alwaysListeningEnabled}
+          isSpeaking={isSpeaking}
+          isListening={isListening || settings.alwaysListeningEnabled || settings.wakeWordEnabled || conversationSecondsLeft > 0}
           orb3DEnabled={settings.orb3DEnabled}
           conversationSeconds={conversationSecondsLeft}
           onClick={() => {
+            micBlockedRef.current = false;
+            stopZoyaSpeech();
+            isSpeakingRef.current = false;
+            setIsSpeaking(false);
+            activateConversationWindow(120);
+            const orbReply = 'Haan Babu, bolo na ❤️';
+            setVoiceBanner({ userCommand: 'Zoya Orb', zoyaReply: orbReply });
+            setLastReply(orbReply);
+            speakRef.current(orbReply);
+            if (!isListening) {
+              scheduleContinuousMic(900);
+            }
+          }}
+          onOpenChat={() => {
             if (screen !== 'HOME') navigateTo('HOME');
           }}
           onToggleMic={toggleAlwaysListening}

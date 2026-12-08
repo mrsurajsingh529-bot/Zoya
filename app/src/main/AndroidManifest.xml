@@ -242,6 +242,17 @@
         </receiver>
 
         <receiver
+            android:name=".system.ZoyaCareNotificationReceiver"
+            android:enabled="true"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="com.example.ACTION_ZOYA_MORNING_7AM" />
+                <action android:name="com.example.ACTION_ZOYA_NIGHT_11PM" />
+                <action android:name="com.example.ACTION_ZOYA_INACTIVITY_CHECKIN" />
+            </intent-filter>
+        </receiver>
+
+        <receiver
             android:name=".system.PowerConnectionReceiver"
             android:enabled="true"
             android:exported="true">

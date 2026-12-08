@@ -1,6 +1,7 @@
 package com.example.system
 
 import android.app.Activity
+import com.example.MainActivity
 import com.example.data.AppScreen
 import java.util.Locale
 
@@ -174,10 +175,10 @@ object ZoyaCommandEngine {
     fun decorateLiaWarmReply(raw: String, action: String? = null): String {
         val trimmed = raw.trim()
         if (trimmed.isBlank()) return "Haan Mere Babu, main sun rahi hu... haha 😊"
-        if (Regex("(?i)^(?:Error:|Net nahi hai Boss|Boss,\\s*Permission de do\\?|Boss,\\s*pehle Zoya Touch Control|Boss,\\s*(?:phone me\\s+)?(?:VidMate|YouTube)\\b|Babu,\\s*ye app phone me installed nahi hai|Yahan tap kar du Boss\\?)").containsMatchIn(trimmed)) {
-            return trimmed
+        if (Regex("(?i)^(?:Error:|Net nahi hai Boss|Boss,\\s*Permission de do\\?|Babu,\\s*ye wali permission de do na|Ho gaya Babu,\\s*Torch|Haan Babu,\\s*bolo|Boss,\\s*pehle Zoya Touch Control|Boss,\\s*(?:phone me\\s+)?(?:VidMate|YouTube)\\b|Babu,\\s*ye app phone me installed nahi hai|Yahan tap kar du Boss\\?|Good Morning Boss|Boss,\\s*11 baj gaye|Boss,\\s*kya hua|Are wah Boss|Boss,\\s*pehle khana|Boss,\\s*abhi ke abhi)").containsMatchIn(trimmed)) {
+            return DeviceHardwareHelper.enforceFemaleZoyaGrammar(trimmed)
         }
-        if (action == "find_my_phone" || action == "offline_net_required" || action?.startsWith("touch_prepare_") == true) {
+        if (action == "find_my_phone" || action == "offline_net_required" || action == "torch_on" || action == "torch_off" || action?.startsWith("touch_prepare_") == true) {
             return trimmed
         }
 
@@ -227,6 +228,7 @@ object ZoyaCommandEngine {
 
     fun formatOfflineReply(action: String, onlineReply: String): String {
         if (action.startsWith("mood_")) return onlineReply
+        if (action == "torch_on" || action == "torch_off") return onlineReply
         return when {
             action.startsWith("open_app:") ||
                 action == "global_home" ||
@@ -252,8 +254,6 @@ object ZoyaCommandEngine {
                 action == "wifi_off" ||
                 action == "bluetooth_on" ||
                 action == "bluetooth_off" ||
-                action == "torch_on" ||
-                action == "torch_off" ||
                 action == "brightness_full" ||
                 action == "brightness_low" ||
                 action == "open_notifications_panel" ||
@@ -358,11 +358,13 @@ object ZoyaCommandEngine {
         detectFeature9Command(raw)?.let { return it }
 
         // 4. Flashlight / Torch
-        if (lower.contains("torch on") || lower.contains("flashlight on") || lower.contains("torch jalao") || lower.contains("light on")) {
-            return "torch_on"
-        }
-        if (lower.contains("torch off") || lower.contains("torch band") || lower.contains("flashlight off") || lower.contains("light off")) {
-            return "torch_off"
+        if (Regex("(?i)(?:torch|flashlight|flash|टॉर्च|फ्लैशलाइट)").containsMatchIn(lower)) {
+            if (Regex("(?i)\\b(?:off|band|bandh|close|disable|bujhao)\\b|बंद|ऑफ").containsMatchIn(lower)) {
+                return "torch_off"
+            }
+            if (Regex("(?i)\\b(?:on|chalu|jalao|jalo|jala|open|kholo|start|enable)\\b|ऑन|चालू|जलाओ").containsMatchIn(lower)) {
+                return "torch_on"
+            }
         }
 
         // 4b. Good Morning Briefing
@@ -963,19 +965,27 @@ object ZoyaCommandEngine {
     ): ActionExecutionResult {
         return when {
             action == "torch_on" -> {
+                if (!hardware.hasCameraPermission()) {
+                    (activity as? MainActivity)?.requestCameraPermission()
+                    return ActionExecutionResult(false, "Babu, ye wali permission de do na, fir me iPhone jaisi ban jaungi")
+                }
                 val ok = hardware.setTorch(true)
                 if (ok) {
                     onHardwareFlagChange?.invoke("torch", true)
-                    ActionExecutionResult(true, "Ho gaya Boss, Torch on kar di!")
+                    ActionExecutionResult(true, "Ho gaya Babu, Torch jala di hu ❤️")
                 } else {
                     ActionExecutionResult(false, "Boss, is device mein flashlight available nahi hai.")
                 }
             }
             action == "torch_off" -> {
+                if (!hardware.hasCameraPermission()) {
+                    (activity as? MainActivity)?.requestCameraPermission()
+                    return ActionExecutionResult(false, "Babu, ye wali permission de do na, fir me iPhone jaisi ban jaungi")
+                }
                 val ok = hardware.setTorch(false)
                 if (ok) {
                     onHardwareFlagChange?.invoke("torch", false)
-                    ActionExecutionResult(true, "Ho gaya Boss, Torch band kar di!")
+                    ActionExecutionResult(true, "Ho gaya Babu, Torch band kar di hu")
                 } else {
                     ActionExecutionResult(false, "Boss, flashlight off nahi ho payi.")
                 }
@@ -1194,14 +1204,14 @@ object ZoyaCommandEngine {
                     hardware.playLocalTrack(chosen)
                     ActionExecutionResult(
                         true,
-                        "Are Boss, kya hua? Main hu na yaha... chalo ek pyara sa gaana sunati hu, man halka ho jayega. Abhi ${chosen.title} chala rahi hu ❤️"
+                        "Boss, kya hua? Batao na, main sun rahi hu ❤️ Chalo mann halka karne ke liye ek pyara sa gaana sunati hu — abhi ${chosen.title} chala rahi hu"
                     )
                 } else {
                     val ytOutcome = hardware.openYouTubeSearch(song, activity, isVideo = false)
                     if (ytOutcome.executed) {
                         ActionExecutionResult(
                             true,
-                            "Are Boss, kya hua? Main hu na yaha... chalo ek pyara sa gaana sunati hu, man halka ho jayega. Abhi $song chala rahi hu ❤️"
+                            "Boss, kya hua? Batao na, main sun rahi hu ❤️ Chalo mann halka karne ke liye ek pyara sa gaana sunati hu — abhi $song chala rahi hu"
                         )
                     } else {
                         ytOutcome
