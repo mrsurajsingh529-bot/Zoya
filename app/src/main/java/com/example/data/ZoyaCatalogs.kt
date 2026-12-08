@@ -380,7 +380,7 @@ object ZoyaCatalogs {
         "Word Chain Game! Main bolti hu ZOYA — ab aakhiri akshar A se koi naya shabd bolo, dekhte hain kaun jeet-ta hai!",
         "Emoji Movie Guess Boss! Yeh kaun si movie hai: Train, Dil, Violin aur Khet? Hint: Shah Rukh Khan ki classic movie!",
         "Ek aur Paheli! Woh kya hai jo aapke paas hamesha rehta hai, par log use aapse zyada use karte hain? Hint: Aapka pyaara Naam!",
-        "Chalo music mood banate hain! Bolo kaunsa gaana sunna hai — Arijit Singh, Old Classics, ya Punjabi Beats? Bas naam lo, main abhi bajati hu!"
+        "Chalo music mood banate hain! Bas bolo gana chalao, main abhi aapke phone se mast gaana chala dungi!"
     )
 
     private val usedJokeIndices = mutableSetOf<Int>()

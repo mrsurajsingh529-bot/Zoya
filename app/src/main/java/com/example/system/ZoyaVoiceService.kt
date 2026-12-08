@@ -204,23 +204,25 @@ class ZoyaVoiceService : Service() {
             ContextCompat.registerReceiver(this, sReceiver, sFilter, ContextCompat.RECEIVER_NOT_EXPORTED)
         }
 
-        hardware.initTts { speaking ->
-            mainHandler.post {
-                isTtsSpeaking = speaking
-                syncOrbMotionState()
-                if (speaking) {
-                    mainHandler.removeCallbacks(ttsSafetyRunnable)
-                    stopRecognizerInternal()
-                } else if (!isListeningPausedByUser && !isProcessingCommand && !isForegroundUiCapturing) {
-                    mainHandler.removeCallbacks(ttsSafetyRunnable)
-                    if (listenMode == ListenMode.ACTIVE_COMMAND) {
-                        refreshConversationWindow()
+        hardware.initTts(
+            onSpeakingChanged = { speaking ->
+                mainHandler.post {
+                    isTtsSpeaking = speaking
+                    syncOrbMotionState()
+                    if (speaking) {
+                        mainHandler.removeCallbacks(ttsSafetyRunnable)
+                        stopRecognizerInternal()
+                    } else if (!isListeningPausedByUser && !isProcessingCommand && !isForegroundUiCapturing) {
+                        mainHandler.removeCallbacks(ttsSafetyRunnable)
+                        if (listenMode == ListenMode.ACTIVE_COMMAND) {
+                            refreshConversationWindow()
+                        }
+                        // Automatically resume listening cleanly after TTS finishes
+                        scheduleRestart(RESTART_AFTER_TTS_MS)
                     }
-                    // Automatically resume listening cleanly after TTS finishes
-                    scheduleRestart(RESTART_AFTER_TTS_MS)
                 }
             }
-        }
+        )
 
         createNotificationChannel()
         promoteForeground(preferMicrophone = hasRecordAudioPermission())
@@ -1343,7 +1345,8 @@ class ZoyaVoiceService : Service() {
             }
             val needsAsyncMediaLaunch = effectiveImmediateAction.startsWith("youtube_search:") ||
                 effectiveImmediateAction.startsWith("play_video:") ||
-                (effectiveImmediateAction.startsWith("play_music:") && !offlineEffective) ||
+                effectiveImmediateAction.startsWith("play_music:") ||
+                effectiveImmediateAction.startsWith("whatsapp:") ||
                 effectiveImmediateAction == "mood_udaas"
             if (needsAsyncMediaLaunch) {
                 serviceScope.launch {
@@ -1362,7 +1365,9 @@ class ZoyaVoiceService : Service() {
                         "$replyText • Tap to return to conversation"
                     )
                     speakBg(replyText)
-                    if (outcome.executed && (isExternalAppAction(effectiveImmediateAction) || effectiveImmediateAction == "mood_udaas")) {
+                    if ((outcome.executed || effectiveImmediateAction.startsWith("whatsapp:")) &&
+                        (isExternalAppAction(effectiveImmediateAction) || effectiveImmediateAction == "mood_udaas")
+                    ) {
                         syncFloatingOrbVisibility()
                         externalAppLaunchWindowUntilMs = System.currentTimeMillis() + 3500L
                         schedulePostAppLaunchRestart(RESTART_AFTER_APP_LAUNCH_MS)
@@ -1529,9 +1534,22 @@ class ZoyaVoiceService : Service() {
             val query = action.removePrefix("play_video:").trim().ifBlank { "funny video" }
             return hardware.openYouTubeAutoPlay(query, null, isVideo = true)
         }
-        if (action.startsWith("play_music:") && hardware.isNetworkAvailable() && !currentState.offlineModeDemo) {
+        if (action.startsWith("whatsapp:")) {
+            val parts = action.removePrefix("whatsapp:").split(":", limit = 2)
+            val recipient = parts.getOrNull(0)?.trim().orEmpty()
+            val msg = parts.getOrNull(1)?.trim().orEmpty()
+            return hardware.sendWhatsAppWithVerification(recipient, msg, null)
+        }
+        if (action.startsWith("play_music:")) {
             val query = action.removePrefix("play_music:").trim()
-            return hardware.openMusicPlayerAutoPlay(query, null)
+            if (query.isBlank()) {
+                return hardware.playPhoneMusicPlayAll(null)
+            }
+            return if (hardware.isNetworkAvailable() && !currentState.offlineModeDemo) {
+                hardware.openMusicPlayerAutoPlay(query, null)
+            } else {
+                hardware.playOfflineMusic(query, null)
+            }
         }
         return executeServiceOrEngineAction(action)
     }
@@ -1857,7 +1875,7 @@ class ZoyaVoiceService : Service() {
             }
             return hardware.appOpener(appName, null)
         }
-        if (action.startsWith("play_music:") && (!hardware.isNetworkAvailable() || currentState.offlineModeDemo)) {
+        if (action.startsWith("play_music:")) {
             val query = action.removePrefix("play_music:").trim()
             return hardware.playOfflineMusic(query, null)
         }
@@ -2062,12 +2080,13 @@ class ZoyaVoiceService : Service() {
             action.startsWith("vidmate_online:") ||
             action.startsWith("youtube_search:") ||
             action.startsWith("play_video:") ||
-            action.startsWith("play_music:") ||
+            (action.startsWith("play_music:") && action.removePrefix("play_music:").trim().isNotBlank()) ||
             action.startsWith("play_store_download:") ||
             action.startsWith("call_contact:") ||
             action.startsWith("call_direct:") ||
             action == "sos_emergency" ||
             action == "call_sos" ||
+            action.startsWith("whatsapp:") ||
             action.startsWith("send_whatsapp:") ||
             action == "open_whatsapp" ||
             action == "go_home" ||

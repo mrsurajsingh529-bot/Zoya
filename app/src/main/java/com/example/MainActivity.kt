@@ -133,9 +133,11 @@ class MainActivity : ComponentActivity() {
 
     private var batteryPromptShownThisSession = false
     private var pendingBluetoothAction: String? = null
+    private var pendingWhatsAppAccessibilityPrompt: Boolean = false
 
     companion object {
         const val EXTRA_REQUEST_BLUETOOTH_ACTION = "extra_request_bluetooth_action"
+        const val EXTRA_REQUEST_WHATSAPP_PERMISSIONS = "extra_request_whatsapp_permissions"
     }
 
     private val reminderUiReceiver = object : BroadcastReceiver() {
@@ -262,15 +264,24 @@ class MainActivity : ComponentActivity() {
     private val actionPermissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions()
     ) { results ->
+        val wasWhatsAppFlow = pendingWhatsAppAccessibilityPrompt
+        pendingWhatsAppAccessibilityPrompt = false
         runCatching {
             val vm = ViewModelProvider(this)[ZoyaViewModel::class.java]
             vm.refreshPermissions()
             vm.syncVoiceService(inForeground = true)
             if (results.values.any { !it }) {
-                vm.speakText("Babu, ye wali permission de do na, fir me iPhone jaisi ban jaungi")
+                val msg = if (wasWhatsAppFlow) {
+                    "Babu, WhatsApp wali permission de do na"
+                } else {
+                    "Babu, ye wali permission de do na, fir me iPhone jaisi ban jaungi"
+                }
+                vm.speakText(msg)
+            } else if (wasWhatsAppFlow && !actionHelper.isAccessibilityServiceReady()) {
+                openAccessibilitySettings()
             }
         }
-        if (!requestOverlayPermissionIfNeeded()) {
+        if (!wasWhatsAppFlow && !requestOverlayPermissionIfNeeded()) {
             requestBatteryOptimizationExemptionIfNeeded()
         }
     }
@@ -482,6 +493,10 @@ class MainActivity : ComponentActivity() {
                 ViewModelProvider(this)[ZoyaViewModel::class.java].navigateTo(AppScreen.BATTERY_ANNOUNCER)
             }
         }
+        if (intent?.getBooleanExtra(EXTRA_REQUEST_WHATSAPP_PERMISSIONS, false) == true) {
+            intent.removeExtra(EXTRA_REQUEST_WHATSAPP_PERMISSIONS)
+            requestWhatsAppPermissions()
+        }
         val btAction = intent?.getStringExtra(EXTRA_REQUEST_BLUETOOTH_ACTION).orEmpty()
         if (btAction.isNotBlank()) {
             intent?.removeExtra(EXTRA_REQUEST_BLUETOOTH_ACTION)
@@ -630,6 +645,7 @@ class MainActivity : ComponentActivity() {
             add(Manifest.permission.RECORD_AUDIO)
             add(Manifest.permission.CALL_PHONE)
             add(Manifest.permission.READ_CONTACTS)
+            add(Manifest.permission.SEND_SMS)
             add(Manifest.permission.READ_PHONE_STATE)
             add(Manifest.permission.READ_CALL_LOG)
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
@@ -638,9 +654,27 @@ class MainActivity : ComponentActivity() {
             add(Manifest.permission.CAMERA)
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                 add(Manifest.permission.POST_NOTIFICATIONS)
+                add(Manifest.permission.READ_MEDIA_AUDIO)
+            } else {
+                add(Manifest.permission.READ_EXTERNAL_STORAGE)
             }
         }.filter {
             ContextCompat.checkSelfPermission(this, it) != PackageManager.PERMISSION_GRANTED
+        }
+    }
+
+    fun requestWhatsAppPermissions() {
+        val runtimeNeeded = listOf(
+            Manifest.permission.READ_CONTACTS,
+            Manifest.permission.SEND_SMS
+        ).filter {
+            ContextCompat.checkSelfPermission(this, it) != PackageManager.PERMISSION_GRANTED
+        }
+        if (runtimeNeeded.isNotEmpty()) {
+            pendingWhatsAppAccessibilityPrompt = true
+            actionPermissionLauncher.launch(runtimeNeeded.toTypedArray())
+        } else if (!actionHelper.isAccessibilityServiceReady()) {
+            openAccessibilitySettings()
         }
     }
 

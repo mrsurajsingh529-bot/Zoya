@@ -44,6 +44,24 @@ class ZoyaAccessibilityService : AccessibilityService() {
     private var whatsAppAutoSendDeadlineMs: Long = 0L
 
     @Volatile
+    private var whatsAppExpectedMessage: String = ""
+
+    @Volatile
+    private var whatsAppSendCallback: ((Boolean) -> Unit)? = null
+
+    @Volatile
+    private var whatsAppSendLastCheckMs: Long = 0L
+
+    private var whatsAppTimeoutRunnable: Runnable? = null
+
+    private enum class VidmateStage {
+        NONE,
+        SEARCH_AND_PLAY,
+        WAIT_AND_PLAY_FIRST,
+        CONFIRM_PLAYER_PLAY
+    }
+
+    @Volatile
     private var vidmateTargetPkg: String = ""
 
     @Volatile
@@ -54,6 +72,18 @@ class ZoyaAccessibilityService : AccessibilityService() {
 
     @Volatile
     private var vidmateLastActionMs: Long = 0L
+
+    @Volatile
+    private var vidmateAutoPlayFirst: Boolean = true
+
+    @Volatile
+    private var vidmateStage: VidmateStage = VidmateStage.NONE
+
+    @Volatile
+    private var vidmateSubmittedAtMs: Long = 0L
+
+    @Volatile
+    private var vidmateResultTapAttempts: Int = 0
 
     @Volatile
     private var youtubeTargetPkg: String = ""
@@ -104,7 +134,8 @@ class ZoyaAccessibilityService : AccessibilityService() {
         ) {
             tryAutoTapWhatsAppSend(pkg)
         }
-        if (vidmateSearchQuery.isNotBlank() &&
+        if (vidmateStage != VidmateStage.NONE &&
+            vidmateSearchQuery.isNotBlank() &&
             now <= vidmateSearchDeadlineMs &&
             (pkg == vidmateTargetPkg || pkg.contains("vidmate", ignoreCase = true))
         ) {
@@ -152,24 +183,68 @@ class ZoyaAccessibilityService : AccessibilityService() {
         }
     }
 
-    fun scheduleWhatsAppAutoSend() {
-        whatsAppAutoSendDeadlineMs = System.currentTimeMillis() + 7_000L
+    fun scheduleWhatsAppAutoSend(
+        expectedMessage: String = "",
+        onResult: ((Boolean) -> Unit)? = null
+    ) {
+        whatsAppTimeoutRunnable?.let { mainHandler.removeCallbacks(it) }
+        whatsAppSendCallback?.let { prev ->
+            whatsAppSendCallback = null
+            runCatching { prev.invoke(false) }
+        }
+        whatsAppExpectedMessage = expectedMessage.trim()
+        whatsAppSendCallback = onResult
+        whatsAppAutoSendDeadlineMs = System.currentTimeMillis() + 6_800L
+        whatsAppSendLastCheckMs = 0L
+
+        val retryDelays = longArrayOf(650L, 1200L, 1850L, 2600L, 3500L, 4500L, 5600L, 6400L)
+        retryDelays.forEach { delayMs ->
+            mainHandler.postDelayed({
+                if (System.currentTimeMillis() <= whatsAppAutoSendDeadlineMs) {
+                    runCatching { tryAutoTapWhatsAppSend("com.whatsapp") }
+                }
+            }, delayMs)
+        }
+
+        val timeoutTask = Runnable {
+            val cb = whatsAppSendCallback
+            if (cb != null) {
+                whatsAppAutoSendDeadlineMs = 0L
+                whatsAppExpectedMessage = ""
+                whatsAppSendCallback = null
+                runCatching { cb.invoke(false) }
+            }
+        }
+        whatsAppTimeoutRunnable = timeoutTask
+        mainHandler.postDelayed(timeoutTask, 6_950L)
     }
 
-    fun scheduleVidmateAutoSearch(pkg: String, query: String) {
+    fun scheduleVidmateAutoSearch(pkg: String, query: String, autoPlayFirst: Boolean = true) {
         val clean = query.trim()
         if (clean.isBlank()) {
-            vidmateSearchQuery = ""
-            vidmateSearchDeadlineMs = 0L
+            clearVidmateAutomation()
             return
         }
         vidmateTargetPkg = pkg
         vidmateSearchQuery = clean
-        vidmateSearchDeadlineMs = System.currentTimeMillis() + 14_000L
+        vidmateAutoPlayFirst = autoPlayFirst
+        vidmateStage = VidmateStage.SEARCH_AND_PLAY
+        vidmateSearchDeadlineMs = System.currentTimeMillis() + 22_000L
         vidmateLastActionMs = 0L
-        mainHandler.postDelayed({ runCatching { tryAutoSearchVidmate(pkg) } }, 850L)
-        mainHandler.postDelayed({ runCatching { tryAutoSearchVidmate(pkg) } }, 1750L)
-        mainHandler.postDelayed({ runCatching { tryAutoSearchVidmate(pkg) } }, 2800L)
+        vidmateSubmittedAtMs = 0L
+        vidmateResultTapAttempts = 0
+        val delays = longArrayOf(750L, 1450L, 2300L, 3300L, 4500L, 5900L, 7500L, 9500L, 11800L)
+        delays.forEach { delayMs ->
+            mainHandler.postDelayed({ runCatching { tryAutoSearchVidmate(pkg) } }, delayMs)
+        }
+    }
+
+    private fun clearVidmateAutomation() {
+        vidmateSearchQuery = ""
+        vidmateSearchDeadlineMs = 0L
+        vidmateStage = VidmateStage.NONE
+        vidmateSubmittedAtMs = 0L
+        vidmateResultTapAttempts = 0
     }
 
     fun scheduleYouTubeAutoPlay(pkg: String, query: String) {
@@ -181,68 +256,354 @@ class ZoyaAccessibilityService : AccessibilityService() {
         }
         youtubeTargetPkg = pkg
         youtubeAutoPlayQuery = clean
-        youtubeAutoPlayDeadlineMs = System.currentTimeMillis() + 12_000L
+        youtubeAutoPlayDeadlineMs = System.currentTimeMillis() + 14_000L
         youtubeLastActionMs = 0L
-        mainHandler.postDelayed({ runCatching { tryAutoTapFirstYouTubeResult() } }, 1050L)
-        mainHandler.postDelayed({ runCatching { tryAutoTapFirstYouTubeResult() } }, 2100L)
-        mainHandler.postDelayed({ runCatching { tryAutoTapFirstYouTubeResult() } }, 3300L)
+        val delays = longArrayOf(850L, 1650L, 2600L, 3700L, 5000L, 6500L)
+        delays.forEach { delayMs ->
+            mainHandler.postDelayed({ runCatching { tryAutoTapFirstYouTubeResult() } }, delayMs)
+        }
     }
 
     private fun tryAutoTapWhatsAppSend(pkg: String) {
+        if (System.currentTimeMillis() > whatsAppAutoSendDeadlineMs) return
+        val now = System.currentTimeMillis()
+        if (now - whatsAppSendLastCheckMs < 280L) return
+
         val root = rootInActiveWindow ?: return
-        val ids = listOf("$pkg:id/send", "com.whatsapp:id/send", "com.whatsapp.w4b:id/send")
+        val activePkg = root.packageName?.toString().orEmpty()
+        if (activePkg != "com.whatsapp" && activePkg != "com.whatsapp.w4b" &&
+            !pkg.startsWith("com.whatsapp")
+        ) {
+            return
+        }
+        if (activePkg != "com.whatsapp" && activePkg != "com.whatsapp.w4b") return
+
+        // Verify we are inside a chat screen with non-empty message box before tapping Send
+        val entryIds = listOf("$activePkg:id/entry", "com.whatsapp:id/entry", "com.whatsapp.w4b:id/entry")
+        val entryNode = entryIds.asSequence()
+            .flatMap { id -> runCatching { root.findAccessibilityNodeInfosByViewId(id) }.getOrDefault(emptyList()).asSequence() }
+            .firstOrNull { it.isVisibleToUser }
+            ?: findFirstEditableNode(root)
+        val entryText = entryNode?.text?.toString()?.trim().orEmpty()
+        val hasDraftText = if (whatsAppExpectedMessage.isNotBlank()) {
+            entryText.isNotBlank() && !entryText.equals("Message", ignoreCase = true)
+        } else {
+            true
+        }
+        if (!hasDraftText) return
+
+        whatsAppSendLastCheckMs = now
+        val ids = listOf("$activePkg:id/send", "com.whatsapp:id/send", "com.whatsapp.w4b:id/send")
+        var sendNode: AccessibilityNodeInfo? = null
         for (viewId in ids) {
-            val nodes = root.findAccessibilityNodeInfosByViewId(viewId)
-            val clickable = nodes.firstOrNull { it.isClickable && it.isEnabled }
-            if (clickable != null && clickable.performAction(AccessibilityNodeInfo.ACTION_CLICK)) {
-                whatsAppAutoSendDeadlineMs = 0L
-                return
+            val nodes = runCatching { root.findAccessibilityNodeInfosByViewId(viewId) }.getOrDefault(emptyList())
+            val clickable = nodes.firstOrNull { node ->
+                if (!node.isVisibleToUser || !node.isEnabled) return@firstOrNull false
+                val desc = node.contentDescription?.toString()?.lowercase().orEmpty()
+                !desc.contains("voice") && !desc.contains("audio") && !desc.contains("record")
+            }
+            if (clickable != null) {
+                sendNode = clickable
+                break
+            }
+        }
+        if (sendNode == null) {
+            sendNode = findWhatsAppSendFallbackNode(root)
+        }
+
+        if (sendNode != null && clickNodeOrTap(sendNode)) {
+            whatsAppAutoSendDeadlineMs = 0L
+            whatsAppExpectedMessage = ""
+            whatsAppTimeoutRunnable?.let { mainHandler.removeCallbacks(it) }
+            whatsAppTimeoutRunnable = null
+            val cb = whatsAppSendCallback
+            whatsAppSendCallback = null
+            if (cb != null) {
+                mainHandler.post { runCatching { cb.invoke(true) } }
             }
         }
     }
 
+    private fun findWhatsAppSendFallbackNode(node: AccessibilityNodeInfo?, depth: Int = 0): AccessibilityNodeInfo? {
+        if (node == null || depth > 14) return null
+        val screenH = resources.displayMetrics.heightPixels.coerceAtLeast(1200)
+        val screenW = resources.displayMetrics.widthPixels.coerceAtLeast(720)
+        if (node.isVisibleToUser && node.isClickable && node.isEnabled && !node.isEditable) {
+            val rect = Rect()
+            node.getBoundsInScreen(rect)
+            val desc = node.contentDescription?.toString()?.trim()?.lowercase().orEmpty()
+            val text = node.text?.toString()?.trim()?.lowercase().orEmpty()
+            val viewId = node.viewIdResourceName?.lowercase().orEmpty()
+            val inBottomRight = rect.bottom >= (screenH * 0.50f).toInt() && rect.right >= (screenW * 0.72f).toInt()
+            val isSendLabel = desc == "send" || text == "send" || desc == "भेजें" || text == "भेजें" || viewId.endsWith(":id/send")
+            val isVoice = desc.contains("voice") || desc.contains("record") || viewId.contains("voice")
+            if (inBottomRight && isSendLabel && !isVoice) {
+                return node
+            }
+        }
+        for (i in 0 until node.childCount) {
+            val child = runCatching { node.getChild(i) }.getOrNull() ?: continue
+            val found = findWhatsAppSendFallbackNode(child, depth + 1)
+            if (found != null) return found
+        }
+        return null
+    }
+
     private fun tryAutoSearchVidmate(expectedPkg: String) {
         val query = vidmateSearchQuery.trim()
-        if (query.isBlank() || System.currentTimeMillis() > vidmateSearchDeadlineMs) return
+        if (vidmateStage == VidmateStage.NONE || query.isBlank()) return
         val now = System.currentTimeMillis()
-        if (now - vidmateLastActionMs < 450L) return
+        if (now > vidmateSearchDeadlineMs) {
+            clearVidmateAutomation()
+            return
+        }
+        if (now - vidmateLastActionMs < 480L) return
 
         val root = rootInActiveWindow ?: return
         val activePkg = root.packageName?.toString().orEmpty()
         if (activePkg != expectedPkg && !activePkg.contains("vidmate", ignoreCase = true)) return
 
-        val editable = findFirstEditableNode(root)
-        if (editable != null) {
-            vidmateLastActionMs = now
-            val existing = editable.text?.toString()?.trim().orEmpty()
-            if (!existing.equals(query, ignoreCase = true)) {
-                editable.performAction(AccessibilityNodeInfo.ACTION_FOCUS)
-                editable.performAction(AccessibilityNodeInfo.ACTION_CLICK)
-                val args = Bundle().apply {
-                    putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, query)
+        when (vidmateStage) {
+            VidmateStage.NONE -> return
+            VidmateStage.SEARCH_AND_PLAY -> {
+                val editable = findFirstEditableNode(root)
+                if (editable != null) {
+                    val existing = editable.text?.toString()?.trim().orEmpty()
+                    val alreadyHasQuery = existing.equals(query, ignoreCase = true)
+                    // If VidMate deep-link already loaded results matching our query, tap the first song right away
+                    if (alreadyHasQuery && vidmateAutoPlayFirst && findFirstPlayableVidmateResult(root, query) != null) {
+                        vidmateStage = VidmateStage.WAIT_AND_PLAY_FIRST
+                        vidmateSubmittedAtMs = now - 1200L
+                        tryAutoTapFirstVidmateResult(root, query, now)
+                        return
+                    }
+
+                    vidmateLastActionMs = now
+                    if (!alreadyHasQuery) {
+                        editable.performAction(AccessibilityNodeInfo.ACTION_FOCUS)
+                        editable.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+                        val args = Bundle().apply {
+                            putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, query)
+                        }
+                        editable.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)
+                    }
+                    var submitted = false
+                    val submitBtn = findVidmateSearchSubmitButton(root)
+                    if (submitBtn != null) {
+                        submitted = clickNodeOrTap(submitBtn)
+                    }
+                    if (!submitted && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                        submitted = editable.performAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_IME_ENTER.id)
+                    }
+                    if (submitted || (alreadyHasQuery && findFirstPlayableVidmateResult(root, query, requireQueryTokenMatch = true) != null)) {
+                        if (vidmateAutoPlayFirst) {
+                            vidmateStage = VidmateStage.WAIT_AND_PLAY_FIRST
+                            vidmateSubmittedAtMs = if (submitted) now else now - 1100L
+                        } else {
+                            clearVidmateAutomation()
+                        }
+                    }
+                    return
                 }
-                editable.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)
+
+                // If launched straight to search results via vidmate://search without an EditText visible, check results
+                if (vidmateAutoPlayFirst && findFirstPlayableVidmateResult(root, query, requireQueryTokenMatch = true) != null) {
+                    vidmateStage = VidmateStage.WAIT_AND_PLAY_FIRST
+                    vidmateSubmittedAtMs = now - 1200L
+                    tryAutoTapFirstVidmateResult(root, query, now)
+                    return
+                }
+
+                val searchBarTrigger = findVidmateSearchBarTrigger(root)
+                if (searchBarTrigger != null) {
+                    vidmateLastActionMs = now
+                    clickNodeOrTap(searchBarTrigger)
+                }
             }
-            var submitted = false
-            val submitBtn = findVidmateSearchSubmitButton(root)
-            if (submitBtn != null) {
-                submitted = submitBtn.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+
+            VidmateStage.WAIT_AND_PLAY_FIRST -> {
+                if (now - vidmateSubmittedAtMs < 1100L) return
+                tryAutoTapFirstVidmateResult(root, query, now)
             }
-            if (!submitted && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                submitted = editable.performAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_IME_ENTER.id)
+
+            VidmateStage.CONFIRM_PLAYER_PLAY -> {
+                if (now - vidmateLastActionMs < 1100L) return
+                if (isVidmatePlayerVisible(root)) {
+                    val overlayPlay = findVidmateOverlayPlayButton(root)
+                    if (overlayPlay != null) {
+                        vidmateLastActionMs = now
+                        clickNodeOrTap(overlayPlay)
+                    }
+                    clearVidmateAutomation()
+                    return
+                }
+                if (vidmateResultTapAttempts < 2) {
+                    tryAutoTapFirstVidmateResult(root, query, now)
+                } else {
+                    clearVidmateAutomation()
+                }
             }
-            if (submitted || existing.equals(query, ignoreCase = true)) {
-                vidmateSearchQuery = ""
-                vidmateSearchDeadlineMs = 0L
-            }
+        }
+    }
+
+    private fun tryAutoTapFirstVidmateResult(root: AccessibilityNodeInfo, query: String, now: Long) {
+        if (isVidmatePlayerVisible(root)) {
+            clearVidmateAutomation()
             return
         }
-
-        val searchBarTrigger = findVidmateSearchBarTrigger(root)
-        if (searchBarTrigger != null) {
-            vidmateLastActionMs = now
-            clickNodeOrParent(searchBarTrigger)
+        val candidate = findFirstPlayableVidmateResult(root, query) ?: return
+        vidmateLastActionMs = now
+        vidmateResultTapAttempts++
+        if (clickNodeOrTap(candidate)) {
+            vidmateStage = VidmateStage.CONFIRM_PLAYER_PLAY
+            vidmateSearchDeadlineMs = minOf(vidmateSearchDeadlineMs, now + 4500L)
         }
+    }
+
+    private fun isVidmatePlayerVisible(node: AccessibilityNodeInfo?, depth: Int = 0): Boolean {
+        if (node == null || depth > 12) return false
+        if (node.isVisibleToUser) {
+            val viewId = node.viewIdResourceName?.lowercase().orEmpty()
+            val desc = node.contentDescription?.toString()?.lowercase().orEmpty()
+            val text = node.text?.toString()?.lowercase().orEmpty()
+            if (viewId.contains("player_control") ||
+                viewId.contains("video_player") ||
+                viewId.contains("exo_play") ||
+                viewId.contains("exo_pause") ||
+                viewId.contains("ijkplayer") ||
+                viewId.contains("fullscreen") ||
+                desc == "pause video" ||
+                desc == "pause" ||
+                text == "pause"
+            ) {
+                return true
+            }
+        }
+        for (i in 0 until node.childCount) {
+            val child = runCatching { node.getChild(i) }.getOrNull() ?: continue
+            if (isVidmatePlayerVisible(child, depth + 1)) return true
+        }
+        return false
+    }
+
+    private fun findVidmateOverlayPlayButton(node: AccessibilityNodeInfo?, depth: Int = 0): AccessibilityNodeInfo? {
+        if (node == null || depth > 12) return null
+        if (node.isVisibleToUser && node.isEnabled) {
+            val rect = Rect()
+            node.getBoundsInScreen(rect)
+            val screenH = resources.displayMetrics.heightPixels.coerceAtLeast(1200)
+            val viewId = node.viewIdResourceName?.lowercase().orEmpty()
+            val desc = node.contentDescription?.toString()?.trim()?.lowercase().orEmpty()
+            val text = node.text?.toString()?.trim()?.lowercase().orEmpty()
+            val inUpperPlayerArea = rect.top in (screenH * 0.08f).toInt()..(screenH * 0.45f).toInt()
+            if (inUpperPlayerArea && (desc == "play" || desc == "play video" || text == "play" || viewId.contains("iv_play") || viewId.contains("play_btn"))) {
+                return node
+            }
+        }
+        for (i in 0 until node.childCount) {
+            val child = runCatching { node.getChild(i) }.getOrNull() ?: continue
+            val found = findVidmateOverlayPlayButton(child, depth + 1)
+            if (found != null) return found
+        }
+        return null
+    }
+
+    private fun findFirstPlayableVidmateResult(
+        root: AccessibilityNodeInfo,
+        query: String,
+        requireQueryTokenMatch: Boolean = false
+    ): AccessibilityNodeInfo? {
+        val screenH = resources.displayMetrics.heightPixels.coerceAtLeast(1200)
+        val screenW = resources.displayMetrics.widthPixels.coerceAtLeast(720)
+        val headerCutoff = (screenH * 0.16f).toInt()
+        val footerCutoff = (screenH * 0.88f).toInt()
+        val queryTokens = query.lowercase()
+            .split(Regex("\\s+"))
+            .filter { it.length >= 2 && it !in setOf("latest", "hindi", "songs", "song", "gana", "gaana", "music", "video") }
+
+        val scored = mutableListOf<Triple<Int, Int, AccessibilityNodeInfo>>()
+
+        fun scan(node: AccessibilityNodeInfo?, depth: Int) {
+            if (node == null || depth > 18) return
+            if (node.isVisibleToUser && node.isEnabled) {
+                val rect = Rect()
+                node.getBoundsInScreen(rect)
+                val cls = node.className?.toString().orEmpty()
+                val viewId = node.viewIdResourceName?.lowercase().orEmpty()
+                val isEditable = node.isEditable || cls.contains("EditText")
+                val inBodyBounds = rect.top >= headerCutoff &&
+                    rect.bottom <= footerCutoff &&
+                    rect.height() >= 85 &&
+                    rect.width() >= (screenW * 0.28f).toInt()
+                val isScrollContainer = cls.contains("RecyclerView") || cls.contains("ListView") || cls.contains("ScrollView")
+
+                if (!isEditable && !isScrollContainer && inBodyBounds) {
+                    val ownDesc = node.contentDescription?.toString()?.trim().orEmpty()
+                    val ownText = node.text?.toString()?.trim().orEmpty()
+                    val aggregated = if (node.isClickable || viewId.contains("item") || viewId.contains("card") || viewId.contains("video")) {
+                        collectDescendantText(node, 4).ifBlank { "$ownText $ownDesc".trim() }
+                    } else {
+                        "$ownText $ownDesc".trim()
+                    }
+                    val lower = aggregated.lowercase()
+
+                    val isBadUi = lower.isBlank() ||
+                        lower.startsWith("sponsored") ||
+                        lower.contains("ad ·") ||
+                        lower.contains("install") ||
+                        lower.contains("open app") ||
+                        lower.startsWith("shorts") ||
+                        lower == "download" ||
+                        lower == "downloads" ||
+                        lower == "share" ||
+                        lower == "subscribe" ||
+                        lower == "search" ||
+                        lower == "home" ||
+                        lower == "trending" ||
+                        lower == "music" ||
+                        lower == "all" ||
+                        lower == "videos" ||
+                        lower == "sites" ||
+                        viewId.contains("search") ||
+                        viewId.contains("tab") ||
+                        viewId.contains("btn_download") ||
+                        viewId.contains("iv_download") ||
+                        viewId.contains("clear")
+
+                    if (!isBadUi && (node.isClickable || rect.height() >= 110)) {
+                        var score = 0
+                        val matchedTokens = queryTokens.count { lower.contains(it) }
+                        score += matchedTokens * 40
+                        if (Regex("\\b\\d{1,2}:\\d{2}\\b").containsMatchIn(lower)) score += 35
+                        if (lower.contains("views") || lower.contains("ago") || lower.contains("youtube") || lower.contains("official") || lower.contains("audio") || lower.contains("lyrical") || lower.contains("full video")) {
+                            score += 25
+                        }
+                        if (viewId.contains("video") || viewId.contains("result") || viewId.contains("thumb") || viewId.contains("cover") || viewId.contains("item") || viewId.contains("card") || viewId.contains("song")) {
+                            score += 20
+                        }
+                        if (node.isClickable) score += 15
+                        if (aggregated.length >= 16 && rect.height() >= 120) score += 15
+                        if (ownText.equals("play", ignoreCase = true) || ownDesc.equals("play", ignoreCase = true)) score += 30
+
+                        val meetsTokenRule = !requireQueryTokenMatch || queryTokens.isEmpty() || matchedTokens > 0
+                        if (meetsTokenRule && score >= 40) {
+                            scored.add(Triple(score, rect.top, node))
+                        }
+                    }
+                }
+            }
+            for (i in 0 until node.childCount) {
+                val child = runCatching { node.getChild(i) }.getOrNull() ?: continue
+                scan(child, depth + 1)
+            }
+        }
+
+        scan(root, 0)
+        // Prefer the top-most high-confidence song card in the upper/mid search list
+        return scored
+            .sortedWith(compareBy<Triple<Int, Int, AccessibilityNodeInfo>> { it.second / 90 }.thenByDescending { it.first })
+            .firstOrNull()
+            ?.third
     }
 
     private fun findFirstEditableNode(node: AccessibilityNodeInfo?, depth: Int = 0): AccessibilityNodeInfo? {
@@ -292,9 +653,11 @@ class ZoyaAccessibilityService : AccessibilityService() {
             val viewId = node.viewIdResourceName?.lowercase().orEmpty()
             val text = node.text?.toString()?.trim()?.lowercase().orEmpty()
             val desc = node.contentDescription?.toString()?.trim()?.lowercase().orEmpty()
-            if (text == "search" || text == "go" || desc == "search" ||
+            if (text == "search" || text == "go" || text == "खोजें" ||
+                desc == "search" || desc == "go" || desc == "submit" ||
                 viewId.contains("btn_search") || viewId.contains("search_btn") ||
-                viewId.contains("iv_search") || viewId.contains("search_go")
+                viewId.contains("tv_search") || viewId.contains("iv_search") ||
+                viewId.contains("search_go") || viewId.contains("search_submit")
             ) {
                 return node
             }
@@ -324,7 +687,7 @@ class ZoyaAccessibilityService : AccessibilityService() {
 
         val candidate = findFirstPlayableYouTubeResult(root) ?: return
         youtubeLastActionMs = now
-        if (clickNodeOrParent(candidate)) {
+        if (clickNodeOrTap(candidate)) {
             youtubeAutoPlayQuery = ""
             youtubeAutoPlayDeadlineMs = 0L
         }
@@ -350,39 +713,95 @@ class ZoyaAccessibilityService : AccessibilityService() {
         return false
     }
 
-    private fun findFirstPlayableYouTubeResult(node: AccessibilityNodeInfo?, depth: Int = 0): AccessibilityNodeInfo? {
-        if (node == null || depth > 14) return null
-        if (node.isVisibleToUser && node.isClickable && node.isEnabled) {
-            val rect = Rect()
-            node.getBoundsInScreen(rect)
-            val desc = node.contentDescription?.toString()?.trim().orEmpty()
-            val text = node.text?.toString()?.trim().orEmpty()
-            val combined = "$text $desc".trim()
-            val lower = combined.lowercase()
-            val viewId = node.viewIdResourceName?.lowercase().orEmpty()
-            val isHeaderOrChip = rect.top < 250 || rect.height() < 120 || rect.width() < 280
-            val isAdOrShort = lower.startsWith("sponsored") ||
-                lower.contains("ad ·") ||
-                lower.startsWith("shorts") ||
-                lower == "search" ||
-                lower == "voice search" ||
-                lower == "filters"
-            val looksLikeVideo = !isHeaderOrChip && !isAdOrShort && (
-                (combined.length >= 14 && (lower.contains("minutes") || lower.contains("seconds") || lower.contains("views") || lower.contains("ago") || Regex("\\b\\d+:\\d{2}\\b").containsMatchIn(lower))) ||
-                    viewId.contains("video_info") ||
-                    viewId.contains("thumbnail") ||
-                    (combined.length >= 22 && rect.height() >= 180)
-                )
-            if (looksLikeVideo) {
-                return node
+    private fun findFirstPlayableYouTubeResult(root: AccessibilityNodeInfo): AccessibilityNodeInfo? {
+        val screenH = resources.displayMetrics.heightPixels.coerceAtLeast(1200)
+        val headerCutoff = (screenH * 0.14f).toInt()
+        val footerCutoff = (screenH * 0.88f).toInt()
+        val candidates = mutableListOf<Pair<Int, AccessibilityNodeInfo>>()
+
+        fun scan(node: AccessibilityNodeInfo?, depth: Int) {
+            if (node == null || depth > 16) return
+            if (node.isVisibleToUser && node.isClickable && node.isEnabled) {
+                val rect = Rect()
+                node.getBoundsInScreen(rect)
+                val cls = node.className?.toString().orEmpty()
+                val viewId = node.viewIdResourceName?.lowercase().orEmpty()
+                val isScrollContainer = cls.contains("RecyclerView") || cls.contains("ScrollView")
+                val inFeedBounds = rect.top >= headerCutoff &&
+                    rect.bottom <= footerCutoff &&
+                    rect.height() >= 110 &&
+                    rect.width() >= 240
+
+                if (!isScrollContainer && inFeedBounds) {
+                    val ownDesc = node.contentDescription?.toString()?.trim().orEmpty()
+                    val ownText = node.text?.toString()?.trim().orEmpty()
+                    val descendant = collectDescendantText(node, 4)
+                    val combined = descendant.ifBlank { "$ownText $ownDesc".trim() }
+                    val lower = combined.lowercase()
+                    val isAdOrShort = lower.startsWith("sponsored") ||
+                        lower.contains("ad ·") ||
+                        lower.startsWith("shorts") ||
+                        lower.contains("shorts") && rect.height() < 260 ||
+                        lower == "search" ||
+                        lower == "voice search" ||
+                        lower == "filters" ||
+                        lower == "all" ||
+                        lower == "videos" ||
+                        lower == "unwatched" ||
+                        lower == "watched"
+                    val looksLikeVideo = !isAdOrShort && (
+                        (combined.length >= 12 && (
+                            lower.contains("minutes") ||
+                                lower.contains("seconds") ||
+                                lower.contains("views") ||
+                                lower.contains("ago") ||
+                                Regex("\\b\\d{1,2}:\\d{2}\\b").containsMatchIn(lower)
+                            )) ||
+                            viewId.contains("video_info") ||
+                            viewId.contains("thumbnail") ||
+                            (combined.length >= 18 && rect.height() >= 160)
+                        )
+                    if (looksLikeVideo) {
+                        candidates.add(rect.top to node)
+                    }
+                }
+            }
+            for (i in 0 until node.childCount) {
+                val child = runCatching { node.getChild(i) }.getOrNull() ?: continue
+                scan(child, depth + 1)
             }
         }
-        for (i in 0 until node.childCount) {
-            val child = runCatching { node.getChild(i) }.getOrNull() ?: continue
-            val found = findFirstPlayableYouTubeResult(child, depth + 1)
-            if (found != null) return found
+
+        scan(root, 0)
+        return candidates.minByOrNull { it.first }?.second
+    }
+
+    private fun collectDescendantText(node: AccessibilityNodeInfo?, maxDepth: Int, depth: Int = 0): String {
+        if (node == null || depth > maxDepth) return ""
+        val parts = mutableListOf<String>()
+        val t = node.text?.toString()?.trim().orEmpty()
+        val d = node.contentDescription?.toString()?.trim().orEmpty()
+        if (t.isNotBlank()) parts.add(t)
+        if (d.isNotBlank() && !d.equals(t, ignoreCase = true)) parts.add(d)
+        if (depth < maxDepth) {
+            for (i in 0 until node.childCount) {
+                val child = runCatching { node.getChild(i) }.getOrNull() ?: continue
+                val sub = collectDescendantText(child, maxDepth, depth + 1)
+                if (sub.isNotBlank()) parts.add(sub)
+            }
         }
-        return null
+        return parts.joinToString(" ").replace(Regex("\\s+"), " ").trim()
+    }
+
+    private fun clickNodeOrTap(node: AccessibilityNodeInfo?): Boolean {
+        if (node == null) return false
+        if (clickNodeOrParent(node)) return true
+        val rect = Rect()
+        node.getBoundsInScreen(rect)
+        if (!rect.isEmpty && rect.centerX() > 0 && rect.centerY() > 0) {
+            return dispatchTapGesture(rect.centerX().toFloat(), rect.centerY().toFloat())
+        }
+        return false
     }
 
     private fun clickNodeOrParent(node: AccessibilityNodeInfo?): Boolean {

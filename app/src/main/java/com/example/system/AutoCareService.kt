@@ -230,7 +230,7 @@ class AutoCareService : Service() {
         isServiceRunning = true
         prefs = ZoyaPreferences(applicationContext)
         hardware = DeviceHardwareHelper(applicationContext)
-        hardware.initTts {}
+        hardware.initTts(onSpeakingChanged = {})
         powerManager = getSystemService(Context.POWER_SERVICE) as? PowerManager
 
         createNotificationChannels()

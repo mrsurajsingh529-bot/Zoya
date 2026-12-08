@@ -92,7 +92,9 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONObject
 import java.io.File
 import java.net.HttpURLConnection
@@ -100,6 +102,7 @@ import java.net.URL
 import java.net.URLEncoder
 import java.util.Locale
 import java.util.concurrent.atomic.AtomicLong
+import kotlin.coroutines.resume
 import kotlin.math.abs
 import kotlin.math.roundToInt
 import kotlin.math.sin
@@ -152,6 +155,8 @@ class DeviceHardwareHelper(private val context: Context) {
     private var findMyPhoneJob: Job? = null
     private var findPhoneMediaPlayer: MediaPlayer? = null
     private var localMediaPlayer: MediaPlayer? = null
+    private var localQueueTracks: List<LocalMediaTrack> = emptyList()
+    private var localQueueIndex: Int = 0
     private var findPhoneFallbackJob: Job? = null
     private var findPhoneWakeLock: PowerManager.WakeLock? = null
     private var savedAlarmVolume: Int? = null
@@ -384,7 +389,7 @@ class DeviceHardwareHelper(private val context: Context) {
     }
 
     fun initTts(
-        onSpeakingChanged: (Boolean) -> Unit,
+        onSpeakingChanged: (Boolean) -> Unit = {},
         onTtsReady: ((TtsReadinessStatus) -> Unit)? = null
     ) {
         speakingCallback = onSpeakingChanged
@@ -1601,29 +1606,47 @@ class DeviceHardwareHelper(private val context: Context) {
         if (ContextCompat.checkSelfPermission(context, Manifest.permission.READ_CONTACTS) != PackageManager.PERMISSION_GRANTED) {
             return null to null
         }
+        fun normalizeName(value: String): String = value
+            .lowercase(Locale.ROOT)
+            .replace(Regex("[^\\p{L}\\p{N}\\s]"), " ")
+            .replace(Regex("\\s+"), " ")
+            .trim()
         return runCatching {
             val uri = ContactsContract.CommonDataKinds.Phone.CONTENT_URI
             val projection = arrayOf(
                 ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME,
                 ContactsContract.CommonDataKinds.Phone.NUMBER
             )
-            val needle = raw.lowercase(Locale.ROOT)
-            var bestMatch: Pair<String?, String?> = null to null
+            val needleRaw = raw.lowercase(Locale.ROOT)
+            val needleNorm = normalizeName(raw)
+            var prefixMatch: Pair<String?, String?> = null to null
+            var containsMatch: Pair<String?, String?> = null to null
             context.contentResolver.query(uri, projection, null, null, null)?.use { cursor ->
                 val nameIdx = cursor.getColumnIndex(ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME)
                 val numIdx = cursor.getColumnIndex(ContactsContract.CommonDataKinds.Phone.NUMBER)
                 while (cursor.moveToNext()) {
                     val displayName = if (nameIdx >= 0) cursor.getString(nameIdx).orEmpty() else ""
                     val phoneNumber = if (numIdx >= 0) cursor.getString(numIdx).orEmpty() else ""
+                    if (phoneNumber.isBlank()) continue
                     val lowerName = displayName.lowercase(Locale.ROOT)
-                    if (lowerName == needle && phoneNumber.isNotBlank()) {
+                    val normName = normalizeName(displayName)
+                    if (lowerName == needleRaw || (needleNorm.isNotBlank() && normName == needleNorm)) {
                         return@use phoneNumber to displayName
                     }
-                    if (bestMatch.first == null && (lowerName.contains(needle) || needle.contains(lowerName)) && phoneNumber.isNotBlank()) {
-                        bestMatch = phoneNumber to displayName
+                    val tokens = normName.split(" ").filter { it.isNotBlank() }
+                    if (prefixMatch.first == null && needleNorm.isNotBlank() &&
+                        (normName.startsWith(needleNorm) || tokens.any { it == needleNorm })
+                    ) {
+                        prefixMatch = phoneNumber to displayName
+                    }
+                    if (containsMatch.first == null &&
+                        (lowerName.contains(needleRaw) || needleRaw.contains(lowerName) ||
+                            (needleNorm.isNotBlank() && (normName.contains(needleNorm) || needleNorm.contains(normName))))
+                    ) {
+                        containsMatch = phoneNumber to displayName
                     }
                 }
-                bestMatch
+                prefixMatch.takeIf { !it.first.isNullOrBlank() } ?: containsMatch
             } ?: (null to null)
         }.getOrDefault(null to null)
     }
@@ -1741,6 +1764,129 @@ class DeviceHardwareHelper(private val context: Context) {
         } else {
             ActionExecutionResult(true, "Ho gaya Boss, call kaat di hai.")
         }
+    }
+
+    fun isAccessibilityServiceReady(): Boolean = isAccessibilityEnabled()
+
+    fun hasWhatsAppRequiredPermissions(): Boolean {
+        val hasContacts = ContextCompat.checkSelfPermission(
+            context,
+            Manifest.permission.READ_CONTACTS
+        ) == PackageManager.PERMISSION_GRANTED
+        val hasSendSms = ContextCompat.checkSelfPermission(
+            context,
+            Manifest.permission.SEND_SMS
+        ) == PackageManager.PERMISSION_GRANTED
+        return hasContacts && hasSendSms && isAccessibilityEnabled()
+    }
+
+    fun requestWhatsAppRequiredPermissions(activity: Activity? = null) {
+        val mainActivity = activity as? MainActivity
+        if (mainActivity != null) {
+            mainActivity.runOnUiThread { mainActivity.requestWhatsAppPermissions() }
+            return
+        }
+        val permIntent = Intent(context, MainActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP
+            putExtra(MainActivity.EXTRA_REQUEST_WHATSAPP_PERMISSIONS, true)
+        }
+        runCatching { context.startActivity(permIntent) }
+    }
+
+    suspend fun sendWhatsAppWithVerification(
+        recipient: String,
+        message: String,
+        activity: Activity? = null
+    ): ActionExecutionResult {
+        if (!hasWhatsAppRequiredPermissions()) {
+            withContext(Dispatchers.Main) {
+                requestWhatsAppRequiredPermissions(activity)
+            }
+            return ActionExecutionResult(false, "Babu, WhatsApp wali permission de do na")
+        }
+
+        val cleanRecipient = recipient.trim()
+        val cleanMsg = message.trim()
+        val encodedMsg = if (cleanMsg.isNotBlank()) "?text=${Uri.encode(cleanMsg)}" else ""
+        val waPackages = listOf("com.whatsapp", "com.whatsapp.w4b")
+
+        if (cleanRecipient.isNotBlank() && !cleanRecipient.equals("Contact", ignoreCase = true)) {
+            val (resolvedNumber, matchedName) = withContext(Dispatchers.IO) {
+                resolveContactNumber(cleanRecipient)
+            }
+            if (!resolvedNumber.isNullOrBlank()) {
+                val waDigits = normalizeWhatsAppDigits(resolvedNumber)
+                val url = "https://wa.me/$waDigits$encodedMsg"
+                val svc = ZoyaAccessibilityService.instance
+                val deferred = kotlinx.coroutines.CompletableDeferred<Boolean>()
+                if (svc != null && cleanMsg.isNotBlank()) {
+                    svc.scheduleWhatsAppAutoSend(cleanMsg) { sent ->
+                        if (!deferred.isCompleted) deferred.complete(sent)
+                    }
+                } else if (!deferred.isCompleted) {
+                    deferred.complete(false)
+                }
+
+                val launched = withContext(Dispatchers.Main) {
+                    var ok = false
+                    for (pkg in waPackages) {
+                        val targetedView = Intent(Intent.ACTION_VIEW, Uri.parse(url))
+                            .setPackage(pkg)
+                            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                        if (launchIntent(targetedView, activity)) {
+                            ok = true
+                            break
+                        }
+                    }
+                    if (!ok) {
+                        val genericView = Intent(Intent.ACTION_VIEW, Uri.parse(url))
+                            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                        ok = launchIntent(genericView, activity)
+                    }
+                    ok
+                }
+
+                if (!launched) {
+                    if (!deferred.isCompleted) deferred.complete(false)
+                    return ActionExecutionResult(false, "Babu, nahi gaya, ek baar send dabaa do")
+                }
+
+                val label = matchedName ?: cleanRecipient
+                if (cleanMsg.isBlank()) {
+                    return ActionExecutionResult(true, "Ho gaya Babu, $label ki WhatsApp chat khol di hai")
+                }
+
+                val verifiedSent = withTimeoutOrNull(7_200L) { deferred.await() } == true
+                return if (verifiedSent) {
+                    ActionExecutionResult(true, "Ho gaya Babu, $label ko WhatsApp pe bhej diya ❤️")
+                } else {
+                    ActionExecutionResult(false, "Babu, nahi gaya, ek baar send dabaa do")
+                }
+            }
+        }
+
+        // Contact not matched in Contacts: open WhatsApp with message prefilled so user can pick/send, never lie!
+        withContext(Dispatchers.Main) {
+            var opened = false
+            if (cleanMsg.isNotBlank()) {
+                for (pkg in waPackages) {
+                    val sendIntent = Intent(Intent.ACTION_SEND).apply {
+                        type = "text/plain"
+                        putExtra(Intent.EXTRA_TEXT, cleanMsg)
+                        setPackage(pkg)
+                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    }
+                    if (launchIntent(sendIntent, activity)) {
+                        opened = true
+                        break
+                    }
+                }
+            }
+            if (!opened) {
+                launchPackageOrUrl(waPackages, "https://wa.me/$encodedMsg", activity)
+            }
+        }
+        return ActionExecutionResult(false, "Babu, nahi gaya, ek baar send dabaa do")
     }
 
     private fun normalizeWhatsAppDigits(rawNumber: String): String {
@@ -1942,15 +2088,23 @@ class DeviceHardwareHelper(private val context: Context) {
             val encoded = URLEncoder.encode(clean, "UTF-8")
             val conn = (URL("https://www.youtube.com/results?search_query=$encoded").openConnection() as HttpURLConnection).apply {
                 requestMethod = "GET"
-                connectTimeout = 1600
-                readTimeout = 1800
-                setRequestProperty("User-Agent", "Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 Chrome/120.0.0.0 Mobile Safari/537.36")
-                setRequestProperty("Accept-Language", "en-IN,en;q=0.9")
+                connectTimeout = 2500
+                readTimeout = 3000
+                setRequestProperty("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36")
+                setRequestProperty("Accept-Language", "hi-IN,en-IN;q=0.9,en;q=0.8")
+                setRequestProperty("Cookie", "SOCS=CAI")
             }
             conn.inputStream.bufferedReader().use { reader ->
                 val html = reader.readText()
-                val match = Regex("\"videoId\"\\s*:\\s*\"([a-zA-Z0-9_-]{11})\"").find(html)
-                match?.groupValues?.getOrNull(1)
+                // Prefer actual organic video renderers over ads, channels, or shorts shelves
+                Regex("\"videoRenderer\"\\s*:\\s*\\{\\s*\"videoId\"\\s*:\\s*\"([a-zA-Z0-9_-]{11})\"")
+                    .find(html)?.groupValues?.getOrNull(1)
+                    ?: Regex("\"videoWithContextRenderer\"\\s*:\\s*\\{[^\\}]{0,120}?\"videoId\"\\s*:\\s*\"([a-zA-Z0-9_-]{11})\"")
+                        .find(html)?.groupValues?.getOrNull(1)
+                    ?: Regex("\"/watch\\?v=([a-zA-Z0-9_-]{11})")
+                        .find(html)?.groupValues?.getOrNull(1)
+                    ?: Regex("\"videoId\"\\s*:\\s*\"([a-zA-Z0-9_-]{11})\"")
+                        .find(html)?.groupValues?.getOrNull(1)
             }
         }.getOrNull()
     }
@@ -2061,6 +2215,8 @@ class DeviceHardwareHelper(private val context: Context) {
     }
 
     fun stopExternalOrLocalMedia(): ActionExecutionResult {
+        localQueueTracks = emptyList()
+        localQueueIndex = 0
         stopLocalMediaPlayer()
         runCatching {
             audioManager?.dispatchMediaKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_MEDIA_PAUSE))
@@ -2072,6 +2228,11 @@ class DeviceHardwareHelper(private val context: Context) {
     }
 
     fun skipToNextMediaTrack(): ActionExecutionResult {
+        if (localQueueTracks.isNotEmpty() && localMediaPlayer != null) {
+            if (playNextInLocalQueue()) {
+                return ActionExecutionResult(true, "Ho gaya Boss, agla gaana chala diya")
+            }
+        }
         runCatching {
             audioManager?.dispatchMediaKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_MEDIA_NEXT))
             audioManager?.dispatchMediaKeyEvent(KeyEvent(KeyEvent.ACTION_UP, KeyEvent.KEYCODE_MEDIA_NEXT))
@@ -2228,6 +2389,35 @@ class DeviceHardwareHelper(private val context: Context) {
         }
     }
 
+    fun playLocalQueue(tracks: List<LocalMediaTrack>, startIndex: Int = 0): Boolean {
+        if (tracks.isEmpty()) return false
+        localQueueTracks = tracks
+        val attempts = minOf(5, tracks.size)
+        for (offset in 0 until attempts) {
+            val idx = ((startIndex + offset) % tracks.size + tracks.size) % tracks.size
+            localQueueIndex = idx
+            val track = tracks[idx]
+            val ok = playLocalTrack(
+                track = track,
+                onCompletion = {
+                    playNextInLocalQueue()
+                },
+                onError = {}
+            )
+            if (ok) return true
+        }
+        localQueueTracks = emptyList()
+        localQueueIndex = 0
+        return false
+    }
+
+    fun playNextInLocalQueue(): Boolean {
+        val list = localQueueTracks
+        if (list.isEmpty()) return false
+        val nextIdx = (localQueueIndex + 1) % list.size
+        return playLocalQueue(list, nextIdx)
+    }
+
     fun toggleLocalMediaPlayPause(): Boolean {
         val mp = localMediaPlayer ?: return false
         return runCatching {
@@ -2270,8 +2460,8 @@ class DeviceHardwareHelper(private val context: Context) {
             }
         }
 
-        // Schedule Accessibility search-box input fallback in case VidMate ignores search extras
-        ZoyaAccessibilityService.instance?.scheduleVidmateAutoSearch(vidmatePkg, cleanQuery)
+        // Schedule Accessibility 2-stage search + automatic first song play
+        ZoyaAccessibilityService.instance?.scheduleVidmateAutoSearch(vidmatePkg, cleanQuery, autoPlayFirst = true)
 
         val searchIntent = Intent(Intent.ACTION_SEARCH).apply {
             setPackage(vidmatePkg)
@@ -2295,7 +2485,12 @@ class DeviceHardwareHelper(private val context: Context) {
                 (launchWithExtras != null && launchIntent(launchWithExtras, activity))
 
         return if (launched) {
-            ActionExecutionResult(true, "VidMate me chala diya Boss")
+            val accessibilityReady = ZoyaAccessibilityService.isServiceConnected || ZoyaAccessibilityService.instance != null
+            if (accessibilityReady) {
+                ActionExecutionResult(true, "VidMate me $cleanQuery ka pehla gaana chala rahi hu Boss ❤️")
+            } else {
+                ActionExecutionResult(true, "VidMate me $cleanQuery search kar diya Boss! Pehla gaana automatic chalane ke liye Accessibility me Zoya Touch Control ON kar do")
+            }
         } else {
             ActionExecutionResult(false, "Boss, VidMate app open nahi ho paya.")
         }
@@ -2308,19 +2503,24 @@ class DeviceHardwareHelper(private val context: Context) {
         val hasYtMusic = pm.getLaunchIntentForPackage("com.google.android.apps.youtube.music") != null
 
         if (clean.isBlank()) {
+            val phoneTracks = getPlayAllPhoneTracks("", shuffleIfNoName = true)
+            if (phoneTracks.isNotEmpty() && playLocalQueue(phoneTracks, 0)) {
+                return ActionExecutionResult(true, "Ho gaya Babu, gana chala diya ❤️")
+            }
             return when {
+                findInstalledYouTubePackage() != null -> {
+                    val yt = openYouTubeSearch("latest hindi hit songs", activity, isVideo = false)
+                    if (yt.executed) ActionExecutionResult(true, "Ho gaya Babu, gana chala diya ❤️") else yt
+                }
                 hasSpotify -> {
                     val ok = launchPackageOnly(listOf("com.spotify.music"), activity)
-                    if (ok) ActionExecutionResult(true, "Ho gaya Boss, Spotify khol diya!")
+                    if (ok) ActionExecutionResult(true, "Ho gaya Babu, gana chala diya ❤️")
                     else ActionExecutionResult(false, "Boss, Spotify open nahi ho paya.")
                 }
                 hasYtMusic -> {
                     val ok = launchPackageOnly(listOf("com.google.android.apps.youtube.music"), activity)
-                    if (ok) ActionExecutionResult(true, "Ho gaya Boss, YouTube Music khol diya!")
+                    if (ok) ActionExecutionResult(true, "Ho gaya Babu, gana chala diya ❤️")
                     else ActionExecutionResult(false, "Boss, YouTube Music open nahi ho paya.")
-                }
-                findInstalledYouTubePackage() != null -> {
-                    openYouTubeSearch("latest hindi songs", activity, isVideo = false)
                 }
                 else -> playOfflineMusic("", activity)
             }
@@ -2352,6 +2552,36 @@ class DeviceHardwareHelper(private val context: Context) {
         return playOfflineMusic(clean, activity)
     }
 
+    suspend fun playPhoneMusicPlayAll(activity: Activity? = null): ActionExecutionResult {
+        val tracks = withContext(Dispatchers.IO) {
+            getPlayAllPhoneTracks("", shuffleIfNoName = true)
+        }
+        if (tracks.isNotEmpty()) {
+            val started = withContext(Dispatchers.Main) {
+                playLocalQueue(tracks, 0)
+            }
+            if (started) {
+                return ActionExecutionResult(true, "Ho gaya Babu, gana chala diya ❤️")
+            }
+        }
+        if (isNetworkAvailable() && findInstalledYouTubePackage() != null) {
+            val yt = openYouTubeAutoPlay("latest hindi hit songs", activity, isVideo = false)
+            if (yt.executed) {
+                return ActionExecutionResult(true, "Ho gaya Babu, gana chala diya ❤️")
+            }
+        }
+        val offlineRes = withContext(Dispatchers.Main) {
+            playOfflineMusic("", activity)
+        }
+        return if (offlineRes.executed) {
+            ActionExecutionResult(true, "Ho gaya Babu, gana chala diya ❤️")
+        } else if (!hasMediaReadPermission()) {
+            ActionExecutionResult(false, "Babu, ye wali permission de do na, fir me phone ke saare gaane baja dungi")
+        } else {
+            offlineRes
+        }
+    }
+
     suspend fun openMusicPlayerAutoPlay(query: String = "", activity: Activity? = null): ActionExecutionResult {
         val clean = query.trim()
         val pm = context.packageManager
@@ -2359,41 +2589,42 @@ class DeviceHardwareHelper(private val context: Context) {
         val hasYtMusic = pm.getLaunchIntentForPackage("com.google.android.apps.youtube.music") != null
 
         if (clean.isBlank()) {
-            return when {
-                hasSpotify -> {
-                    val ok = withContext(Dispatchers.Main) { launchPackageOnly(listOf("com.spotify.music"), activity) }
-                    if (ok) ActionExecutionResult(true, "Ho gaya Boss, Spotify khol diya!")
-                    else ActionExecutionResult(false, "Boss, Spotify open nahi ho paya.")
-                }
-                hasYtMusic -> {
-                    val ok = withContext(Dispatchers.Main) { launchPackageOnly(listOf("com.google.android.apps.youtube.music"), activity) }
-                    if (ok) ActionExecutionResult(true, "Ho gaya Boss, YouTube Music khol diya!")
-                    else ActionExecutionResult(false, "Boss, YouTube Music open nahi ho paya.")
-                }
-                findInstalledYouTubePackage() != null -> {
-                    openYouTubeAutoPlay("latest hindi songs", activity, isVideo = false)
-                }
-                else -> withContext(Dispatchers.Main) { playOfflineMusic("", activity) }
-            }
+            return playPhoneMusicPlayAll(activity)
         }
 
         if (hasSpotify) {
+            val spotifyPlayFromSearch = Intent(MediaStore.INTENT_ACTION_MEDIA_PLAY_FROM_SEARCH).apply {
+                setPackage("com.spotify.music")
+                putExtra(MediaStore.EXTRA_MEDIA_FOCUS, "vnd.android.cursor.item/*")
+                putExtra(SearchManager.QUERY, clean)
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
             val spotifyUri = Intent(Intent.ACTION_VIEW, Uri.parse("spotify:search:${Uri.encode(clean)}"))
                 .setPackage("com.spotify.music")
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            val ok = withContext(Dispatchers.Main) { launchIntent(spotifyUri, activity) }
+            val ok = withContext(Dispatchers.Main) {
+                (spotifyPlayFromSearch.resolveActivity(pm) != null && launchIntent(spotifyPlayFromSearch, activity)) ||
+                    launchIntent(spotifyUri, activity)
+            }
             if (ok) {
                 return ActionExecutionResult(true, "Ho gaya Boss, Spotify par $clean chala diya!")
             }
         }
         if (hasYtMusic) {
+            val ytMusicPlayFromSearch = Intent(MediaStore.INTENT_ACTION_MEDIA_PLAY_FROM_SEARCH).apply {
+                setPackage("com.google.android.apps.youtube.music")
+                putExtra(MediaStore.EXTRA_MEDIA_FOCUS, "vnd.android.cursor.item/*")
+                putExtra(SearchManager.QUERY, clean)
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
             val ytMusicIntent = Intent(Intent.ACTION_SEARCH).apply {
                 setPackage("com.google.android.apps.youtube.music")
                 putExtra(SearchManager.QUERY, clean)
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             }
             val ok = withContext(Dispatchers.Main) {
-                (ytMusicIntent.resolveActivity(pm) != null && launchIntent(ytMusicIntent, activity)) ||
+                (ytMusicPlayFromSearch.resolveActivity(pm) != null && launchIntent(ytMusicPlayFromSearch, activity)) ||
+                    (ytMusicIntent.resolveActivity(pm) != null && launchIntent(ytMusicIntent, activity)) ||
                     launchPackageOnly(listOf("com.google.android.apps.youtube.music"), activity)
             }
             if (ok) {
@@ -2540,47 +2771,88 @@ class DeviceHardwareHelper(private val context: Context) {
         val cleanQuery = query.trim().lowercase(Locale.ROOT)
         val tokens = cleanQuery.split(Regex("\\s+")).filter { it.length >= 2 }
         val results = mutableListOf<LocalMediaTrack>()
-        runCatching {
-            val proj = arrayOf(
-                MediaStore.Audio.Media._ID,
-                MediaStore.Audio.Media.DISPLAY_NAME,
-                MediaStore.Audio.Media.TITLE
-            )
-            context.contentResolver.query(
-                MediaStore.Audio.Media.EXTERNAL_CONTENT_URI,
-                proj,
-                "${MediaStore.Audio.Media.IS_MUSIC} != 0",
-                null,
-                "${MediaStore.Audio.Media.DATE_ADDED} DESC"
-            )?.use { cursor ->
-                val idIdx = cursor.getColumnIndex(MediaStore.Audio.Media._ID)
-                val nameIdx = cursor.getColumnIndex(MediaStore.Audio.Media.DISPLAY_NAME)
-                val titleIdx = cursor.getColumnIndex(MediaStore.Audio.Media.TITLE)
-                while (cursor.moveToNext() && results.size < 30) {
-                    val id = if (idIdx >= 0) cursor.getLong(idIdx) else 0L
-                    val rawName = if (nameIdx >= 0) cursor.getString(nameIdx).orEmpty() else ""
-                    val rawTitle = if (titleIdx >= 0) cursor.getString(titleIdx).orEmpty() else ""
-                    val displayTitle = rawTitle.ifBlank { rawName.substringBeforeLast('.') }.ifBlank { "Offline Song" }
-                    val matches = tokens.isEmpty() || tokens.any {
-                        displayTitle.lowercase(Locale.ROOT).contains(it) || rawName.lowercase(Locale.ROOT).contains(it)
-                    }
-                    if (matches) {
-                        val contentUri = ContentUris.withAppendedId(MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, id).toString()
-                        results.add(LocalMediaTrack(id = "offline_a_$id", title = displayTitle, pathOrUri = contentUri, isVideo = false))
+
+        fun queryMediaStoreAudio(onlyIsMusic: Boolean) {
+            runCatching {
+                val proj = arrayOf(
+                    MediaStore.Audio.Media._ID,
+                    MediaStore.Audio.Media.DISPLAY_NAME,
+                    MediaStore.Audio.Media.TITLE,
+                    MediaStore.Audio.Media.DATA,
+                    MediaStore.Audio.Media.DURATION
+                )
+                val selection = if (onlyIsMusic) "${MediaStore.Audio.Media.IS_MUSIC} != 0" else null
+                context.contentResolver.query(
+                    MediaStore.Audio.Media.EXTERNAL_CONTENT_URI,
+                    proj,
+                    selection,
+                    null,
+                    "${MediaStore.Audio.Media.DATE_ADDED} DESC"
+                )?.use { cursor ->
+                    val idIdx = cursor.getColumnIndex(MediaStore.Audio.Media._ID)
+                    val nameIdx = cursor.getColumnIndex(MediaStore.Audio.Media.DISPLAY_NAME)
+                    val titleIdx = cursor.getColumnIndex(MediaStore.Audio.Media.TITLE)
+                    val dataIdx = cursor.getColumnIndex(MediaStore.Audio.Media.DATA)
+                    val durIdx = cursor.getColumnIndex(MediaStore.Audio.Media.DURATION)
+                    while (cursor.moveToNext() && results.size < 200) {
+                        val id = if (idIdx >= 0) cursor.getLong(idIdx) else 0L
+                        val rawName = if (nameIdx >= 0) cursor.getString(nameIdx).orEmpty() else ""
+                        val rawTitle = if (titleIdx >= 0) cursor.getString(titleIdx).orEmpty() else ""
+                        val dataPath = if (dataIdx >= 0) cursor.getString(dataIdx).orEmpty().lowercase(Locale.ROOT) else ""
+                        val duration = if (durIdx >= 0) cursor.getLong(durIdx) else 0L
+                        if (dataPath.contains("/ringtones/") ||
+                            dataPath.contains("/notifications/") ||
+                            dataPath.contains("/alarms/") ||
+                            dataPath.contains("whatsapp voice notes") ||
+                            dataPath.contains("/opus/")
+                        ) {
+                            continue
+                        }
+                        if (duration in 1L..14_999L) continue
+                        val displayTitle = rawTitle.ifBlank { rawName.substringBeforeLast('.') }.ifBlank { "Offline Song" }
+                        val matches = tokens.isEmpty() || tokens.any {
+                            displayTitle.lowercase(Locale.ROOT).contains(it) || rawName.lowercase(Locale.ROOT).contains(it)
+                        }
+                        if (matches) {
+                            val contentUri = ContentUris.withAppendedId(MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, id).toString()
+                            results.add(LocalMediaTrack(id = "offline_a_$id", title = displayTitle, pathOrUri = contentUri, isVideo = false))
+                        }
                     }
                 }
             }
         }
+
+        queryMediaStoreAudio(onlyIsMusic = true)
+        if (results.isEmpty()) {
+            queryMediaStoreAudio(onlyIsMusic = false)
+        }
         return results
+    }
+
+    fun getPlayAllPhoneTracks(query: String = "", shuffleIfNoName: Boolean = true): List<LocalMediaTrack> {
+        val clean = query.trim()
+        val msTracks = scanAllLocalAudioTracks(clean)
+        val vidmateAudio = searchVidmateDownloads(clean).filter { !it.isVideo }
+        val seenKeys = mutableSetOf<String>()
+        val combined = mutableListOf<LocalMediaTrack>()
+        for (t in (msTracks + vidmateAudio)) {
+            val key = t.pathOrUri.ifBlank { t.title.lowercase(Locale.ROOT) }
+            if (seenKeys.add(key)) {
+                combined.add(t)
+            }
+        }
+        return if (clean.isBlank() && shuffleIfNoName && combined.size > 1) {
+            combined.shuffled()
+        } else {
+            combined
+        }
     }
 
     fun playOfflineMusic(query: String = "", activity: Activity? = null): ActionExecutionResult {
         val clean = query.trim()
-        val downloaded = searchVidmateDownloads(clean)
-        val localTracks = if (downloaded.isNotEmpty()) downloaded else scanAllLocalAudioTracks(clean)
-        val first = localTracks.firstOrNull()
-        if (first != null && playLocalTrack(first)) {
-            return ActionExecutionResult(true, "Chala di hu Boss")
+        val localTracks = getPlayAllPhoneTracks(clean, shuffleIfNoName = clean.isBlank())
+        if (localTracks.isNotEmpty() && playLocalQueue(localTracks, 0)) {
+            return ActionExecutionResult(true, "Ho gaya Babu, gana chala diya ❤️")
         }
         val selectorOk = runCatching {
             val musicIntent = Intent.makeMainSelectorActivity(Intent.ACTION_MAIN, Intent.CATEGORY_APP_MUSIC)
@@ -2588,7 +2860,7 @@ class DeviceHardwareHelper(private val context: Context) {
             launchIntent(musicIntent, activity)
         }.getOrDefault(false)
         if (selectorOk) {
-            return ActionExecutionResult(true, "Chala di hu Boss")
+            return ActionExecutionResult(true, "Ho gaya Babu, gana chala diya ❤️")
         }
         val offlineMusicApps = listOf(
             "com.sec.android.app.music",
@@ -2600,7 +2872,7 @@ class DeviceHardwareHelper(private val context: Context) {
             "com.google.android.apps.youtube.music"
         )
         if (launchPackageOnly(offlineMusicApps, activity)) {
-            return ActionExecutionResult(true, "Chala di hu Boss")
+            return ActionExecutionResult(true, "Ho gaya Babu, gana chala diya ❤️")
         }
         return ActionExecutionResult(false, "Boss, offline music player ya downloaded gaana phone me nahi mila")
     }

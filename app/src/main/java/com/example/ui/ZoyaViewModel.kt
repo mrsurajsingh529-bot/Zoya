@@ -414,12 +414,13 @@ class ZoyaViewModel(application: Application) : AndroidViewModel(application) {
             action.startsWith("vidmate_online:") ||
             action.startsWith("youtube_search:") ||
             action.startsWith("play_video:") ||
-            action.startsWith("play_music:") ||
+            (action.startsWith("play_music:") && action.removePrefix("play_music:").trim().isNotBlank()) ||
             action.startsWith("play_store_download:") ||
             action.startsWith("call_contact:") ||
             action.startsWith("call_direct:") ||
             action == "sos_emergency" ||
             action == "call_sos" ||
+            action.startsWith("whatsapp:") ||
             action.startsWith("send_whatsapp:") ||
             action == "open_whatsapp" ||
             action == "go_home" ||
@@ -1149,7 +1150,8 @@ class ZoyaViewModel(application: Application) : AndroidViewModel(application) {
             }
             val needsAsyncMediaLaunch = effectiveImmediateAction.startsWith("youtube_search:") ||
                 effectiveImmediateAction.startsWith("play_video:") ||
-                (effectiveImmediateAction.startsWith("play_music:") && !offlineEffective) ||
+                effectiveImmediateAction.startsWith("play_music:") ||
+                effectiveImmediateAction.startsWith("whatsapp:") ||
                 effectiveImmediateAction == "mood_udaas"
             if (needsAsyncMediaLaunch) {
                 viewModelScope.launch {
@@ -1184,7 +1186,9 @@ class ZoyaViewModel(application: Application) : AndroidViewModel(application) {
                         }
                         persist()
                         val keepMicActive = _uiState.value.alwaysListeningEnabled || _uiState.value.wakeWordEnabled || ZoyaVoiceService.isServiceRunning
-                        if (launchingExternal && outcome.executed && keepMicActive && hasRecordAudioPermission()) {
+                        val shouldSpeakInBg = launchingExternal && keepMicActive && hasRecordAudioPermission() &&
+                            (outcome.executed || effectiveImmediateAction.startsWith("whatsapp:"))
+                        if (shouldSpeakInBg) {
                             val appCtx = getApplication<Application>()
                             if (speakReply) {
                                 ZoyaVoiceService.speakInBackground(appCtx, replyText)
@@ -2128,24 +2132,37 @@ class ZoyaViewModel(application: Application) : AndroidViewModel(application) {
     // In-App Vidmate Mini Player & YouTube Player
     fun startMiniPlayerPlaylist(tracks: List<LocalMediaTrack>, startIndex: Int = 0) {
         if (tracks.isEmpty()) return
-        val safeIdx = startIndex.coerceIn(0, tracks.lastIndex)
-        val track = tracks[safeIdx]
-        val ok = hardware.playLocalTrack(
-            track = track,
-            onCompletion = {
-                viewModelScope.launch { nextMiniPlayerTrack() }
-            },
-            onError = { msg ->
-                viewModelScope.launch {
-                    _uiState.update { it.copy(miniPlayerPlaying = false, apiErrorBanner = msg) }
+        val baseIdx = ((startIndex % tracks.size) + tracks.size) % tracks.size
+        val attempts = minOf(5, tracks.size)
+        var chosenIdx = baseIdx
+        var chosenTrack = tracks[baseIdx]
+        var ok = false
+        for (offset in 0 until attempts) {
+            val idx = (baseIdx + offset) % tracks.size
+            val candidate = tracks[idx]
+            val started = hardware.playLocalTrack(
+                track = candidate,
+                onCompletion = {
+                    viewModelScope.launch { nextMiniPlayerTrack() }
+                },
+                onError = { msg ->
+                    viewModelScope.launch {
+                        _uiState.update { it.copy(miniPlayerPlaying = false, apiErrorBanner = msg) }
+                    }
                 }
+            )
+            if (started) {
+                chosenIdx = idx
+                chosenTrack = candidate
+                ok = true
+                break
             }
-        )
+        }
         _uiState.update {
             it.copy(
                 miniPlayerPlaylist = tracks,
-                miniPlayerIndex = safeIdx,
-                miniPlayerTrack = track,
+                miniPlayerIndex = chosenIdx,
+                miniPlayerTrack = chosenTrack,
                 miniPlayerPlaying = ok
             )
         }
@@ -3251,9 +3268,46 @@ class ZoyaViewModel(application: Application) : AndroidViewModel(application) {
             }
             return outcome
         }
-        if (action.startsWith("play_music:") && !isOfflineEffective(_uiState.value)) {
+        if (action.startsWith("whatsapp:")) {
+            val parts = action.removePrefix("whatsapp:").split(":", limit = 2)
+            val recipient = parts.getOrNull(0)?.trim().orEmpty()
+            val msg = parts.getOrNull(1)?.trim().orEmpty()
+            return hardware.sendWhatsAppWithVerification(recipient, msg, activity)
+        }
+        if (action.startsWith("play_music:")) {
             val query = action.removePrefix("play_music:").trim()
-            return hardware.openMusicPlayerAutoPlay(query, activity)
+            if (query.isBlank()) {
+                val phoneTracks = withContext(Dispatchers.IO) {
+                    hardware.getPlayAllPhoneTracks("", shuffleIfNoName = true)
+                }
+                if (phoneTracks.isNotEmpty()) {
+                    withContext(Dispatchers.Main) {
+                        startMiniPlayerPlaylist(phoneTracks, 0)
+                    }
+                    if (_uiState.value.miniPlayerPlaying) {
+                        return ActionExecutionResult(true, "Ho gaya Babu, gana chala diya ❤️")
+                    }
+                }
+                return hardware.playPhoneMusicPlayAll(activity)
+            }
+            return if (!isOfflineEffective(_uiState.value)) {
+                hardware.openMusicPlayerAutoPlay(query, activity)
+            } else {
+                val localTracks = withContext(Dispatchers.IO) {
+                    hardware.getPlayAllPhoneTracks(query, shuffleIfNoName = false)
+                }
+                if (localTracks.isNotEmpty()) {
+                    withContext(Dispatchers.Main) {
+                        startMiniPlayerPlaylist(localTracks, 0)
+                    }
+                    if (_uiState.value.miniPlayerPlaying) {
+                        return ActionExecutionResult(true, "Ho gaya Babu, gana chala diya ❤️")
+                    }
+                }
+                withContext(Dispatchers.Main) {
+                    hardware.playOfflineMusic(query, activity)
+                }
+            }
         }
         return executeAction(action, activity)
     }
@@ -3718,14 +3772,20 @@ class ZoyaViewModel(application: Application) : AndroidViewModel(application) {
             }
             return hardware.appOpener(appName, activity)
         }
-        if (action.startsWith("play_music:") && isOfflineEffective(_uiState.value)) {
+        if (action.startsWith("play_music:")) {
             val query = action.removePrefix("play_music:").trim()
-            val localTracks = hardware.searchVidmateDownloads(query).ifEmpty { hardware.scanAllLocalAudioTracks(query) }
+            val localTracks = hardware.getPlayAllPhoneTracks(query, shuffleIfNoName = query.isBlank())
             if (localTracks.isNotEmpty()) {
                 startMiniPlayerPlaylist(localTracks, 0)
-                return ActionExecutionResult(true, "Chala di hu Boss")
+                if (_uiState.value.miniPlayerPlaying) {
+                    return ActionExecutionResult(true, "Ho gaya Babu, gana chala diya ❤️")
+                }
             }
-            return hardware.playOfflineMusic(query, activity)
+            return if (query.isBlank() || isOfflineEffective(_uiState.value)) {
+                hardware.playOfflineMusic(query, activity)
+            } else {
+                hardware.openMusicPlayer(query, activity)
+            }
         }
         if (action == "stop_music") {
             closeMiniPlayer()

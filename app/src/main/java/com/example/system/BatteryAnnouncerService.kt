@@ -102,7 +102,7 @@ class BatteryAnnouncerService : Service() {
         isServiceRunning = true
         prefs = ZoyaPreferences(applicationContext)
         hardware = DeviceHardwareHelper(applicationContext)
-        hardware.initTts {}
+        hardware.initTts(onSpeakingChanged = {})
 
         createNotificationChannels()
         val (initLevel, initCharging) = readBatterySnapshot()

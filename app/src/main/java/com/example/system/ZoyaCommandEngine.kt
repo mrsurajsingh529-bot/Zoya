@@ -42,7 +42,8 @@ object ZoyaCommandEngine {
 
     private fun parseWhatsAppCommand(raw: String): String? {
         val cleanedRaw = raw.trim()
-            .replace(Regex("(?i)^(?:hey|hi|ok|okay|oye|sun|suno)?\\s*(?:zoya|jiya|joya)[,!?.:\\s]*"), "")
+            .replace(Regex("(?i)^(?:hey|hi|ok|okay|oye|sun|suno)?\\s*(?:zoya|siri|jiya|joya)[,!?.:\\s]*"), "")
+            .replace(Regex("(?:व्हाट्सएप|वाट्सएप|व्हॉट्सऐप|वॉट्सऐप)"), "whatsapp")
             .trim()
         if (!Regex("(?i)(whatsapp|message|msg|sms)").containsMatchIn(cleanedRaw)) return null
         if (Regex("(?i)\\b(auto\\s*reply|autoreply|padh|padho|read|check|aaya)\\b").containsMatchIn(cleanedRaw)) return null
@@ -59,7 +60,7 @@ object ZoyaCommandEngine {
 
         // Pattern 1: "Ammi ko WhatsApp/message pe bol/bhej de - mai 10 min me aa rahi hu"
         Regex(
-            "(?i)^(.+?)\\s+ko\\s+(?:whatsapp|message|msg|sms)\\s*(?:pe|par|per|me|mein)?\\s*(?:bol\\s*(?:de|do|dena)?|bolo|kah\\s*(?:de|do)?|keh\\s*(?:de|do)?|bhej\\s*(?:de|do|dena)?|bhejo|likh\\s*(?:de|do)?|message\\s*(?:karo|kar\\s*do|bhejo|bhej\\s*do)?|msg\\s*(?:karo|kar\\s*do|bhejo)?|send\\s*(?:karo|kar\\s*do)?|karo|kar\\s*do)?\\b(.*)$"
+            "(?i)^(.+?)\\s+ko\\s+(?:whatsapp|message|msg|sms)\\s*(?:pe|par|per|me|mein)?\\s*(?:bol\\s*(?:de|do|dena)?|bolo|kah\\s*(?:de|do)?|keh\\s*(?:de|do)?|bhej\\s*(?:de|do|dena)?|bhejo|likh\\s*(?:de|do)?|likho|message\\s*(?:karo|kar\\s*do|bhejo|bhej\\s*do)?|msg\\s*(?:karo|kar\\s*do|bhejo)?|send\\s*(?:karo|kar\\s*do)?|karo|kar\\s*do)?\\b(.*)$"
         ).find(cleanedRaw)?.let { m ->
             val recipient = cleanRecipient(m.groupValues[1])
             val msg = cleanMessage(m.groupValues[2])
@@ -70,7 +71,7 @@ object ZoyaCommandEngine {
 
         // Pattern 2: "WhatsApp/Message pe Ammi ko bol/bhej de - mai 10 min me aa rahi hu"
         Regex(
-            "(?i)^(?:whatsapp|message|msg|sms)\\s*(?:pe|par|per|me|mein|karo|kar\\s*do|bhejo|bhej\\s*do|send|message|msg)?\\s+(.+?)\\s+ko\\s*(?:bol\\s*(?:de|do|dena)?|bolo|kah\\s*(?:de|do)?|keh\\s*(?:de|do)?|bhej\\s*(?:de|do|dena)?|bhejo|likh\\s*(?:de|do)?|message\\s*(?:karo|kar\\s*do|bhejo)?|msg\\s*(?:karo|bhejo)?|send\\s*(?:karo|kar\\s*do)?|karo|kar\\s*do)?\\b(.*)$"
+            "(?i)^(?:whatsapp|message|msg|sms)\\s*(?:pe|par|per|me|mein|karo|kar\\s*do|bhejo|bhej\\s*do|send|message|msg)?\\s+(.+?)\\s+ko\\s*(?:bol\\s*(?:de|do|dena)?|bolo|kah\\s*(?:de|do)?|keh\\s*(?:de|do)?|bhej\\s*(?:de|do|dena)?|bhejo|likh\\s*(?:de|do)?|likho|message\\s*(?:karo|kar\\s*do|bhejo)?|msg\\s*(?:karo|bhejo)?|send\\s*(?:karo|kar\\s*do)?|karo|kar\\s*do)?\\b(.*)$"
         ).find(cleanedRaw)?.let { m ->
             val recipient = cleanRecipient(m.groupValues[1])
             val msg = cleanMessage(m.groupValues[2])
@@ -175,10 +176,10 @@ object ZoyaCommandEngine {
     fun decorateLiaWarmReply(raw: String, action: String? = null): String {
         val trimmed = raw.trim()
         if (trimmed.isBlank()) return "Haan Mere Babu, main sun rahi hu... haha 😊"
-        if (Regex("(?i)^(?:Error:|Net nahi hai Boss|Boss,\\s*Permission de do\\?|Babu,\\s*ye wali permission de do na|Ho gaya Babu,\\s*Torch|Haan Babu,\\s*bolo|Boss,\\s*pehle Zoya Touch Control|Boss,\\s*(?:phone me\\s+)?(?:VidMate|YouTube)\\b|Babu,\\s*ye app phone me installed nahi hai|Yahan tap kar du Boss\\?|Good Morning Boss|Boss,\\s*11 baj gaye|Boss,\\s*kya hua|Are wah Boss|Boss,\\s*pehle khana|Boss,\\s*abhi ke abhi)").containsMatchIn(trimmed)) {
+        if (Regex("(?i)^(?:Error:|Net nahi hai Boss|Boss,\\s*Permission de do\\?|Babu,\\s*ye wali permission de do na|Babu,\\s*WhatsApp wali permission de do na|Babu,\\s*nahi gaya|Ho gaya Babu,\\s*gana chala diya|Ho gaya Babu,\\s*.+?\\s+ko WhatsApp pe bhej diya|Ho gaya Babu,\\s*Torch|Haan Babu,\\s*bolo|Boss,\\s*pehle Zoya Touch Control|Boss,\\s*(?:phone me\\s+)?(?:VidMate|YouTube)\\b|Babu,\\s*ye app phone me installed nahi hai|Yahan tap kar du Boss\\?|Good Morning Boss|Boss,\\s*11 baj gaye|Boss,\\s*kya hua|Are wah Boss|Boss,\\s*pehle khana|Boss,\\s*abhi ke abhi)").containsMatchIn(trimmed)) {
             return DeviceHardwareHelper.enforceFemaleZoyaGrammar(trimmed)
         }
-        if (action == "find_my_phone" || action == "offline_net_required" || action == "torch_on" || action == "torch_off" || action?.startsWith("touch_prepare_") == true) {
+        if (action == "find_my_phone" || action == "offline_net_required" || action == "torch_on" || action == "torch_off" || action?.startsWith("whatsapp:") == true || action?.startsWith("touch_prepare_") == true) {
             return trimmed
         }
 
@@ -244,7 +245,11 @@ object ZoyaCommandEngine {
             action.startsWith("play_music:") ||
                 action.startsWith("vidmate_local:") ||
                 action == "next_song" -> {
-                if (Regex("(?i)nahi\\s*mila").containsMatchIn(onlineReply)) onlineReply else "Chala di hu Meri Jaan"
+                if (Regex("(?i)(?:nahi\\s*mila|gana\\s*chala\\s*diya)").containsMatchIn(onlineReply)) {
+                    onlineReply
+                } else {
+                    "Chala di hu Meri Jaan"
+                }
             }
             action.startsWith("call:") || action.startsWith("call_direct:") -> "Laga di hu Mere Babu"
             action.startsWith("alarm:") || action.startsWith("timer:") || action.startsWith("reminder:") -> "Laga di hu Mere Babu"
@@ -323,21 +328,25 @@ object ZoyaCommandEngine {
 
         // 0e. Vidmate (App Priority: always open VidMate app unless explicitly asking for downloaded/local/offline files)
         if (lower.contains("vidmate") || lower.contains("vid mate") ||
+            lower.contains("विदमेट") || lower.contains("विडमेट") ||
             Regex("(?i)\\b(downloaded\\s*(?:gaana|gana|song|songs|music))\\b").containsMatchIn(lower)
         ) {
             val explicitLocal = Regex("(?i)\\b(downloaded|download\\s*folder|local|offline|memory\\s*card|storage)\\b").containsMatchIn(lower)
             val query = raw
+                .replace(Regex("(?i)^(?:hey|hi|ok|okay|oye|sun|suno)?\\s*(?:zoya|siri|jiya|joya)[,!?.:\\s]*"), "")
                 .replace(
-                    Regex("(?i)\\b(hey|zoya|vidmate|vid\\s*mate|online|downloaded|download|folder|local|offline|se|pe|par|me|mein|chalao|chala|bajao|baja|lagao|laga|play|search|karo|kar|do|song|songs|video|gaana|gana|please|zara)\\b"),
+                    Regex("(?i)\\b(hey|zoya|siri|jiya|joya|boss|vidmate|vid\\s*mate|online|downloaded|download|folder|local|offline|se|pe|par|per|me|mein|on|chalao|chalane|chala|bajao|baja|lagao|laga|play|search|sunao|suna|dikhao|dikha|kholo|khol|karo|kar|do|song|songs|video|videos|gaana|gana|music|koi|ek|wala|wali|accha|achha|badiya|mast|please|zara|bhi|to|pahla|pehla|pehle|automatic|chal|jaaye|jaye|mujhe)\\b"),
                     " "
                 )
+                .replace(Regex("(?:विदमेट|विडमेट|से|पे|पर|में|गाना|गाने|सोंग|वीडियो|चलाओ|चलाने|चला|बजाओ|बजा|लगाओ|लगा|सुनाओ|दिखाओ|खोलो|करो|कर|दो|कोई|एक|अच्छा|मस्त|पहला)"), " ")
                 .replace(Regex("[?!.,:]+"), " ")
                 .replace(Regex("\\s+"), " ")
                 .trim()
             if (explicitLocal) {
                 return "vidmate_local:$query"
             }
-            val wantsPlayOrSearch = Regex("(?i)\\b(chalao|chala|bajao|baja|lagao|laga|play|search|sunao|suna|dikhao|gaana|gana|song|songs|video|videos|music)\\b").containsMatchIn(lower)
+            val wantsPlayOrSearch = Regex("(?i)\\b(chalao|chalane|chala|bajao|baja|lagao|laga|play|search|sunao|suna|dikhao|dikha|gaana|gana|song|songs|video|videos|music)\\b").containsMatchIn(lower) ||
+                Regex("(?:चलाओ|चलाने|चला|बजाओ|बजा|लगाओ|सुनाओ|दिखाओ|गाना|गाने|वीडियो|म्यूजिक)").containsMatchIn(raw)
             return if (wantsPlayOrSearch) {
                 "vidmate_online:${query.ifBlank { "latest hindi songs" }}"
             } else {
@@ -635,13 +644,13 @@ object ZoyaCommandEngine {
                 return "next_song"
             }
             if (Regex("(?i)\\b(video|videos|clip|clips)\\b").containsMatchIn(lower) &&
-                Regex("(?i)\\b(dikhao|dikha|chalao|chala|bajao|play|lagao|laga|sunao|kholo|search)\\b").containsMatchIn(lower) &&
-                !Regex("(?i)\\b(whatsapp|photo|camera|selfie|vidmate)\\b").containsMatchIn(lower)
+                Regex("(?i)\\b(dikhao|dikha|chalao|chalane|chala|bajao|play|lagao|laga|sunao|suna|kholo|search)\\b").containsMatchIn(lower) &&
+                !Regex("(?i)\\b(whatsapp|photo|camera|selfie|vidmate|vid\\s*mate)\\b").containsMatchIn(lower)
             ) {
                 val cleanedVideo = raw
-                    .replace(Regex("(?i)^(?:hey|hi|ok|okay|oye|sun|suno)?\\s*(?:zoya|jiya|joya)[,!?.:\\s]*"), "")
+                    .replace(Regex("(?i)^(?:hey|hi|ok|okay|oye|sun|suno)?\\s*(?:zoya|siri|jiya|joya)[,!?.:\\s]*"), "")
                     .replace(
-                        Regex("(?i)\\b(hey|zoya|jiya|joya|boss|youtube|yt|pe|par|on|per|dikhao|dikha|chalao|chala|bajao|baja|play|lagao|laga|sunao|kholo|khol|search|karo|kar|do|ek|koi|accha|achha|badiya|mast|mujhe|please|zara)\\b"),
+                        Regex("(?i)\\b(hey|zoya|siri|jiya|joya|boss|youtube|yt|se|pe|par|me|mein|on|per|dikhao|dikha|chalao|chalane|chala|bajao|baja|play|lagao|laga|sunao|suna|kholo|khol|search|karo|kar|do|ek|koi|accha|achha|badiya|mast|mujhe|please|zara|wala|wali)\\b"),
                         " "
                     )
                     .replace(Regex("[?!.,]+"), " ")
@@ -649,51 +658,66 @@ object ZoyaCommandEngine {
                     .trim()
                 return "play_video:${cleanedVideo.ifBlank { "funny video" }}"
             }
-            if (lower.contains("youtube") &&
-                Regex("(?i)\\b(chalao|chala|bajao|baja|lagao|laga|play|search|dikhao|kholo|khol|pe|par)\\b").containsMatchIn(lower)
+            val mentionsYouTube = lower.contains("youtube") ||
+                Regex("(?i)\\byt\\b").containsMatchIn(lower) ||
+                lower.contains("यूट्यूब")
+            if (mentionsYouTube &&
+                (Regex("(?i)\\b(chalao|chalane|chala|bajao|baja|lagao|laga|play|search|dikhao|dikha|sunao|suna|kholo|khol|gaana|gana|song|songs|music|pe|par|se|me|mein)\\b").containsMatchIn(lower) ||
+                    Regex("(?:चलाओ|चलाने|चला|बजाओ|बजा|लगाओ|सुनाओ|दिखाओ|गाना|गाने|से|पे|पर|में)").containsMatchIn(raw))
             ) {
                 val query = raw
-                    .replace(Regex("(?i)^(?:hey|hi|ok|okay|oye|sun|suno)?\\s*(?:zoya|jiya|joya)[,!?.:\\s]*"), "")
+                    .replace(Regex("(?i)^(?:hey|hi|ok|okay|oye|sun|suno)?\\s*(?:zoya|siri|jiya|joya)[,!?.:\\s]*"), "")
                     .replace(
-                        Regex("(?i)\\b(hey|zoya|jiya|joya|boss|youtube|yt|pe|par|on|per|chalao|chala|bajao|baja|lagao|laga|play|search|dikhao|kholo|khol|karo|kar|do|please|zara)\\b"),
+                        Regex("(?i)\\b(hey|zoya|siri|jiya|joya|boss|youtube|yt|se|pe|par|on|per|me|mein|chalao|chalane|chala|bajao|baja|lagao|laga|play|search|dikhao|dikha|sunao|suna|kholo|khol|karo|kar|do|please|zara|mujhe|bhi|to)\\b"),
                         " "
                     )
+                    .replace(Regex("(?:यूट्यूब|से|पे|पर|में|चलाओ|चलाने|चला|बजाओ|बजा|लगाओ|सुनाओ|दिखाओ|खोलो|करो|कर|दो)"), " ")
                     .replace(Regex("[?!.,]+"), " ")
                     .replace(Regex("\\s+"), " ")
                     .trim()
                 val nonGenericPart = query
-                    .replace(Regex("(?i)\\b(gaana|gana|song|songs|music|koi|ek|accha|achha|badiya|mast|naya|new)\\b"), " ")
+                    .replace(Regex("(?i)\\b(gaana|gana|song|songs|music|koi|ek|accha|achha|badiya|mast|naya|new|wala|wali|pahla|pehla)\\b"), " ")
+                    .replace(Regex("(?:गाना|गाने|सोंग|म्यूजिक|कोई|एक|अच्छा|मस्त|नया|पहला)"), " ")
                     .replace(Regex("\\s+"), " ")
                     .trim()
-                val wantsPlayback = Regex("(?i)\\b(chalao|chala|bajao|baja|lagao|laga|play|search|dikhao|gaana|gana|song|songs|music)\\b").containsMatchIn(lower)
+                val wantsPlayback = Regex("(?i)\\b(chalao|chalane|chala|bajao|baja|lagao|laga|play|search|dikhao|dikha|sunao|suna|gaana|gana|song|songs|music)\\b").containsMatchIn(lower) ||
+                    Regex("(?:चलाओ|चलाने|चला|बजाओ|बजा|लगाओ|सुनाओ|दिखाओ|गाना|गाने|सोंग|म्यूजिक)").containsMatchIn(raw)
                 if (nonGenericPart.isNotBlank()) {
-                    return "youtube_search:$query"
+                    val cleanPlayQuery = query
+                        .replace(Regex("(?i)\\b(koi|ek|wala|wali|pahla|pehla)\\b"), " ")
+                        .replace(Regex("\\s+"), " ")
+                        .trim()
+                    return "youtube_search:${cleanPlayQuery.ifBlank { nonGenericPart }}"
                 } else if (wantsPlayback) {
                     return "youtube_search:latest hindi songs"
                 }
             }
             if (lower.contains("spotify") &&
-                Regex("(?i)\\b(chalao|play|bajao)\\b").containsMatchIn(lower)
+                Regex("(?i)\\b(chalao|chalane|play|bajao|sunao)\\b").containsMatchIn(lower)
             ) {
                 val query = raw
-                    .replace(Regex("(?i)\\b(spotify|pe|par|on|gaana|gana|music|song|chalao|bajao|play|karo|lagao|do|please)\\b"), " ")
+                    .replace(Regex("(?i)\\b(hey|zoya|siri|babu|spotify|se|pe|par|on|gaana|gana|music|song|songs|chalao|chalane|chala|bajao|play|karo|lagao|sunao|do|de|na|please|koi|ek)\\b"), " ")
                     .replace(Regex("\\s+"), " ")
                     .trim()
-                return "play_music:$query"
+                return if (query.isBlank()) "open_app:spotify" else "play_music:$query"
             }
-            if (Regex("(?i)\\b(gaana|gana|song|songs|music)\\b").containsMatchIn(lower) &&
-                Regex("(?i)\\b(chalao|chala|bajao|baja|lagao|laga|play|sunao|suna|dikhao)\\b").containsMatchIn(lower)
+            if ((Regex("(?i)\\b(gaana|gana|song|songs|music|track|tracks)\\b").containsMatchIn(lower) || Regex("(?:गाना|गाने|सोंग|म्यूजिक)").containsMatchIn(raw)) &&
+                (Regex("(?i)\\b(chalao|chalane|chala|bajao|baja|lagao|laga|play|sunao|suna|dikhao|dikha)\\b").containsMatchIn(lower) || Regex("(?:चलाओ|चलाने|चला|बजाओ|बजा|लगाओ|सुनाओ|दिखाओ)").containsMatchIn(raw))
             ) {
                 val query = raw
-                    .replace(Regex("(?i)^(?:hey|hi|ok|okay|oye|sun|suno)?\\s*(?:zoya|jiya|joya)[,!?.:\\s]*"), "")
+                    .replace(Regex("(?i)^(?:hey|hi|ok|okay|oye|sun|suno)?\\s*(?:zoya|siri|jiya|joya)[,!?.:\\s]*"), "")
                     .replace(
-                        Regex("(?i)\\b(hey|zoya|jiya|joya|boss|chalao|chala|bajao|baja|lagao|laga|play|sunao|suna|dikhao|karo|kar|do|pe|par|on|mujhe|koi|ek|please|zara)\\b"),
+                        Regex("(?i)\\b(hey|zoya|siri|jiya|joya|boss|babu|mere\\s*babu|meri\\s*jaan|jaan|yaar|bhai|chalao|chalane|chala|bajao|baja|lagao|laga|play|sunao|suna|dikhao|dikha|karo|kar|karna|karne|do|de|dena|na|to|toh|bhi|abhi|jaldi|fir|phir|sa|si|ka|ke|ki|ko|se|pe|par|per|on|in|from|some|any|a|an|the|me|mein|mujhe|mere|mera|meri|apne|koi|ek|wala|wali|please|zara|phone|mobile|local|offline|storage|files|file|folder|random)\\b"),
                         " "
                     )
+                    .replace(Regex("(?:बाबू|मेरी\\s*जान|यार|भाई|गाना|गाने|सोंग|म्यूजिक|चलाओ|चलाने|चला|बजाओ|बजा|लगाओ|सुनाओ|दिखाओ|करो|कर|करना|दो|दे|देना|ना|तो|भी|अभी|जल्दी|कोई|एक|अच्छा|मस्त|फ़ोन|फोन|से|पे|पर|में|का|के|की|को|मुझे|मेरे|रैंडम)"), " ")
                     .replace(Regex("[?!.,]+"), " ")
                     .replace(Regex("\\s+"), " ")
                     .trim()
-                val strippedSongOnly = query.replace(Regex("(?i)\\b(gaana|gana|song|songs|music)\\b"), "").trim()
+                val strippedSongOnly = query
+                    .replace(Regex("(?i)\\b(gaana|gana|song|songs|music|track|tracks|accha|achha|badiya|badhiya|mast|naya|new|purana|old)\\b"), "")
+                    .replace(Regex("\\s+"), " ")
+                    .trim()
                 return if (strippedSongOnly.isNotBlank()) {
                     "youtube_search:$query"
                 } else {
