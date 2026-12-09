@@ -85,6 +85,7 @@ class ZoyaViewModel(application: Application) : AndroidViewModel(application) {
     private var autoCareLastWarningTestJob: Job? = null
     private var isAutoCareTestFlow: Boolean = false
     private var conversationExpiresAtMs: Long = 0L
+    private var lastWakeWordOrOrbTapMs: Long = 0L
     private var awaitingSpeechEndForContinuousLoop: Boolean = false
     private var isRecognizerBusyInUi: Boolean = false
     private val firedReminderKeys = mutableSetOf<String>()
@@ -103,7 +104,11 @@ class ZoyaViewModel(application: Application) : AndroidViewModel(application) {
                     )
                     if (!speaking && awaitingSpeechEndForContinuousLoop) {
                         awaitingSpeechEndForContinuousLoop = false
-                        if (_uiState.value.alwaysListeningEnabled) {
+                        val mediaPlaying = hardware.isMediaOrVideoAudioPlaying()
+                        if (cur.wakeWordEnabled && mediaPlaying) {
+                            deactivateConversationWindow()
+                            _uiState.update { it.copy(lastLiveTranscript = "Hey Siri bol kar commands do...") }
+                        } else if (_uiState.value.alwaysListeningEnabled && !cur.wakeWordEnabled && !mediaPlaying) {
                             activateConversationWindow(120)
                             _uiState.update { it.copy(lastLiveTranscript = "Aur bolo Babu, main sun rahi hu") }
                         }
@@ -123,23 +128,25 @@ class ZoyaViewModel(application: Application) : AndroidViewModel(application) {
         )
         viewModelScope.launch {
             val rawLoaded = prefs.stateFlow.first()
-            val shouldRestoreCuteVoice = !prefs.isCuteVoiceRestoredV1()
+            val shouldRestoreCuteVoice = !prefs.isPreviewVoiceRestoredV2()
             val loaded = if (shouldRestoreCuteVoice) {
                 rawLoaded.copy(
                     cuteVoiceEnabled = true,
                     systemVoiceHindiEnabled = false,
-                    geminiTtsEnabled = false,
+                    geminiTtsEnabled = true,
+                    geminiVoiceName = ZoyaPreferences.DEFAULT_VOICE_NAME,
+                    preferredTtsVoiceName = "",
                     speechRate = ZoyaPreferences.DEFAULT_SPEECH_RATE,
                     speechPitch = ZoyaPreferences.DEFAULT_SPEECH_PITCH,
                     naturalPauseEnabled = true
                 )
             } else {
-                rawLoaded
+                rawLoaded.copy(systemVoiceHindiEnabled = false)
             }
             prefs.setVoiceConfigSync(
                 com.example.data.VoiceConfigSnapshot(
                     geminiTtsEnabled = loaded.geminiTtsEnabled,
-                    systemVoiceHindiEnabled = loaded.systemVoiceHindiEnabled,
+                    systemVoiceHindiEnabled = false,
                     voiceName = loaded.geminiVoiceName,
                     preferredTtsVoiceName = loaded.preferredTtsVoiceName,
                     personality = loaded.voicePersonality,
@@ -153,6 +160,7 @@ class ZoyaViewModel(application: Application) : AndroidViewModel(application) {
             if (shouldRestoreCuteVoice) {
                 prefs.saveSettings(loaded)
                 prefs.markCuteVoiceRestoredV1()
+                prefs.markPreviewVoiceRestoredV2()
             }
             val now = System.currentTimeMillis()
             val normalizedReminders = loaded.reminders.map { rem ->
@@ -203,7 +211,7 @@ class ZoyaViewModel(application: Application) : AndroidViewModel(application) {
                     permissionGrantedMap = hardware.checkAllPermissions(),
                     ttsReadiness = hardware.getTtsReadinessStatus(loaded.selectedLanguage, loaded.preferredTtsVoiceName),
                     apiKeyStatus = ApiKeyStatus.WORKING,
-                    apiKeyStatusMessage = "Permanently Free Mode • Built-in Android TTS & Offline Brain"
+                    apiKeyStatusMessage = "Preview Cute Voice Active • Cloud TTS + Google Hindi Female Best Quality"
                 )
             }
             refreshBatteryDoctor()
@@ -449,6 +457,14 @@ class ZoyaViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun deactivateConversationWindow() {
+        conversationExpiresAtMs = 0L
+        lastWakeWordOrOrbTapMs = 0L
+        conversationTickerJob?.cancel()
+        hardware.abandonCommandListenAudioFocus()
+        _uiState.update { it.copy(conversationModeActive = false, conversationSecondsLeft = 0) }
+    }
+
     fun activateConversationWindow(seconds: Int = 30) {
         conversationExpiresAtMs = System.currentTimeMillis() + seconds * 1000L
         _uiState.update { it.copy(conversationModeActive = true, conversationSecondsLeft = seconds) }
@@ -493,6 +509,8 @@ class ZoyaViewModel(application: Application) : AndroidViewModel(application) {
                     selectedModel = latest.selectedModel,
                     backendBaseUrl = latest.backendBaseUrl,
                     geminiTtsEnabled = latest.geminiTtsEnabled,
+                    systemVoiceHindiEnabled = false,
+                    cuteVoiceEnabled = latest.cuteVoiceEnabled,
                     geminiVoiceName = latest.geminiVoiceName,
                     preferredTtsVoiceName = latest.preferredTtsVoiceName,
                     ttsReadiness = syncedReadiness,
@@ -594,14 +612,45 @@ class ZoyaViewModel(application: Application) : AndroidViewModel(application) {
 
     fun toggleWakeWord() {
         val next = !_uiState.value.wakeWordEnabled
-        _uiState.update { it.copy(wakeWordEnabled = next) }
-        persist()
-        syncVoiceService(inForeground = isAppInForeground)
-        FloatingOrbService.refreshOrb(getApplication())
-        if (next) {
-            val charName = _uiState.value.assistantName.ifBlank { "Zoya" }
-            speakText("Hey $charName wake word ab active hai.")
+        setSiriModeEnabled(next)
+    }
+
+    fun setSiriModeEnabled(enabled: Boolean) {
+        val app = getApplication<Application>()
+        if (enabled && !hasRecordAudioPermission()) {
+            val warn = "Babu, ye wali permission de do na, fir me iPhone jaisi ban jaungi"
+            _uiState.update { it.copy(apiErrorBanner = warn, lastLiveReply = warn) }
+            speakText(warn)
+            (activityRef?.get() as? MainActivity)?.requestMissingActionPermissions()
+            return
         }
+        _uiState.update { cur ->
+            cur.copy(
+                wakeWordEnabled = enabled,
+                alwaysListeningEnabled = enabled,
+                floatingOrbOverlay = if (enabled) true else cur.floatingOrbOverlay,
+                apiErrorBanner = null
+            )
+        }
+        persist()
+        if (enabled) {
+            hardware.playWakeBeep()
+            syncVoiceService(inForeground = isAppInForeground)
+            ZoyaVoiceService.sendAction(app, ZoyaVoiceService.ACTION_START_LISTENING)
+            if (isAppInForeground) {
+                scheduleContinuousMic(220L)
+            }
+        } else {
+            continuousMicJob?.cancel()
+            awaitingSpeechEndForContinuousLoop = false
+            isRecognizerBusyInUi = false
+            hardware.stopListening()
+            _uiState.update { it.copy(isListening = false, conversationModeActive = false, conversationSecondsLeft = 0) }
+            if (ZoyaVoiceService.isServiceRunning) {
+                ZoyaVoiceService.sendAction(app, ZoyaVoiceService.ACTION_STOP_LISTENING)
+            }
+        }
+        FloatingOrbService.refreshOrb(app)
     }
 
     fun toggleAlwaysListening(enabled: Boolean? = null) {
@@ -711,9 +760,10 @@ class ZoyaViewModel(application: Application) : AndroidViewModel(application) {
     fun selectPreferredTtsVoice(voiceName: String) {
         val clean = voiceName.trim()
         val s = _uiState.value
+        val useCloudPreview = clean.isBlank()
         prefs.setVoiceConfigSync(
             com.example.data.VoiceConfigSnapshot(
-                geminiTtsEnabled = false,
+                geminiTtsEnabled = useCloudPreview,
                 systemVoiceHindiEnabled = false,
                 voiceName = s.geminiVoiceName,
                 preferredTtsVoiceName = clean,
@@ -730,9 +780,13 @@ class ZoyaViewModel(application: Application) : AndroidViewModel(application) {
             it.copy(
                 preferredTtsVoiceName = clean,
                 systemVoiceHindiEnabled = false,
-                geminiTtsEnabled = false,
+                geminiTtsEnabled = useCloudPreview,
                 ttsReadiness = readiness,
-                voiceTestStatus = "Active Voice: ${readiness.activeVoiceLabel}"
+                voiceTestStatus = if (clean.isBlank()) {
+                    "Auto Best Quality Active: ${readiness.activeVoiceLabel}"
+                } else {
+                    "Google TTS Voice Selected: ${readiness.activeVoiceLabel}"
+                }
             )
         }
         persist()
@@ -743,7 +797,7 @@ class ZoyaViewModel(application: Application) : AndroidViewModel(application) {
         _uiState.update {
             it.copy(
                 voiceTestStatus = if (opened) {
-                    "Opened Android TTS Settings — download Hindi (India) voice data for offline speech."
+                    "Opened Google TTS Voice Data — Hindi (India) Best Quality Female download karein."
                 } else {
                     "Open Phone Settings > System > Languages > Text-to-speech output to download Hindi (India) offline voice data."
                 }
@@ -752,44 +806,68 @@ class ZoyaViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun setSystemVoiceHindiEnabled(enabled: Boolean) {
-        if (enabled) {
-            hardware.refreshSystemTtsEngine(forceRebind = true)
-        }
+        // Never allow robotic/kadak System TTS; always redirect to Preview Cute Voice + Google Hindi India Female Best Quality
+        activatePreviewCuteVoice(speakSample = false)
+    }
+
+    fun activatePreviewCuteVoice(speakSample: Boolean = true) {
+        gemini.clearCloudTtsCooldown()
+        hardware.refreshSystemTtsEngine(forceRebind = true)
         val s = _uiState.value
-        val nextLang = if (enabled) TalkLanguage.HINDI else s.selectedLanguage
-        val nextGeminiTts = if (enabled) false else s.geminiTtsEnabled
+        val nextRate = ZoyaPreferences.DEFAULT_SPEECH_RATE
+        val nextPitch = ZoyaPreferences.DEFAULT_SPEECH_PITCH
         prefs.setVoiceConfigSync(
             com.example.data.VoiceConfigSnapshot(
-                geminiTtsEnabled = nextGeminiTts,
-                systemVoiceHindiEnabled = enabled,
-                voiceName = s.geminiVoiceName,
-                preferredTtsVoiceName = s.preferredTtsVoiceName,
-                personality = s.voicePersonality,
-                tone = s.voiceTone,
-                speechRate = s.speechRate,
-                speechPitch = s.speechPitch,
-                cuteVoiceEnabled = s.cuteVoiceEnabled,
-                naturalPauseEnabled = s.naturalPauseEnabled
+                geminiTtsEnabled = true,
+                systemVoiceHindiEnabled = false,
+                voiceName = ZoyaPreferences.DEFAULT_VOICE_NAME,
+                preferredTtsVoiceName = "",
+                personality = ZoyaPreferences.DEFAULT_VOICE_PERSONALITY,
+                tone = ZoyaPreferences.DEFAULT_VOICE_TONE,
+                speechRate = nextRate,
+                speechPitch = nextPitch,
+                cuteVoiceEnabled = true,
+                naturalPauseEnabled = true
             )
         )
-        val readiness = hardware.getTtsReadinessStatus(
-            nextLang,
-            if (enabled) "" else s.preferredTtsVoiceName
-        )
+        val readiness = hardware.getTtsReadinessStatus(TalkLanguage.HINDI, "")
         _uiState.update {
             it.copy(
-                systemVoiceHindiEnabled = enabled,
-                selectedLanguage = nextLang,
-                geminiTtsEnabled = nextGeminiTts,
+                cuteVoiceEnabled = true,
+                systemVoiceHindiEnabled = false,
+                geminiTtsEnabled = true,
+                geminiVoiceName = ZoyaPreferences.DEFAULT_VOICE_NAME,
+                preferredTtsVoiceName = "",
+                voicePersonality = ZoyaPreferences.DEFAULT_VOICE_PERSONALITY,
+                voiceTone = ZoyaPreferences.DEFAULT_VOICE_TONE,
+                naturalPauseEnabled = true,
+                speechRate = nextRate,
+                speechPitch = nextPitch,
                 ttsReadiness = readiness,
-                voiceTestStatus = if (enabled) {
-                    "Phone System Voice (hi-IN • Voice I–V) ON • Rate ${String.format(Locale.US, "%.2fx", readiness.systemSpeechRate)} • Pitch ${String.format(Locale.US, "%.2f", readiness.systemSpeechPitch)}"
-                } else {
-                    "Built-in Soft Indian Female Voice active (${readiness.activeVoiceLabel})"
-                }
+                voiceTestStatus = "Preview Wali Voice ON ✨ (Cloud TTS / Google Hindi India Female Best Quality • Pitch 1.08 • 0.90x)"
             )
         }
         persist()
+        if (speakSample) {
+            val firstName = s.userName.trim().split(Regex("\\s+")).firstOrNull()?.ifBlank { "Babu" } ?: "Babu"
+            hardware.speak(
+                text = "Hii $firstName Mere Babu, ab Preview wali pyaari aur naram awaaz APK me chalu ho gayi hai ❤️",
+                language = TalkLanguage.HINDI,
+                rate = nextRate,
+                pitch = nextPitch,
+                cuteVoiceEnabled = true,
+                naturalPauseEnabled = true,
+                voiceName = ZoyaPreferences.DEFAULT_VOICE_NAME,
+                personality = ZoyaPreferences.DEFAULT_VOICE_PERSONALITY,
+                tone = ZoyaPreferences.DEFAULT_VOICE_TONE,
+                geminiTtsEnabled = true,
+                preferredVoiceName = "",
+                systemVoiceHindi = false,
+                forceRetryCloud = true
+            ) { _, statusMessage ->
+                _uiState.update { it.copy(voiceTestStatus = statusMessage) }
+            }
+        }
     }
 
     fun openPhoneTtsSettings() {
@@ -797,7 +875,7 @@ class ZoyaViewModel(application: Application) : AndroidViewModel(application) {
         _uiState.update {
             it.copy(
                 voiceTestStatus = if (opened) {
-                    "Phone TTS Settings khul gayi Boss — yahan Voice I / II / III / IV / V ya Speed/Pitch badlo!"
+                    "Google TTS Settings khul gayi Boss — yahan Hindi (India) Female Best Quality download/select kar sakte ho!"
                 } else {
                     "Phone Settings > System > Languages > Text-to-speech output open karein."
                 }
@@ -806,58 +884,51 @@ class ZoyaViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun setVoiceSettings(rate: Float, pitch: Float) {
+        val clampedRate = rate.coerceIn(0.60f, 1.50f)
+        val clampedPitch = pitch.coerceIn(0.75f, 1.50f)
         _uiState.update {
             it.copy(
-                speechRate = rate.coerceIn(0.60f, 1.50f),
-                speechPitch = pitch.coerceIn(0.75f, 1.50f)
+                speechRate = clampedRate,
+                speechPitch = clampedPitch
             )
         }
         persist()
     }
 
     fun setCuteVoiceEnabled(enabled: Boolean) {
+        if (enabled) {
+            activatePreviewCuteVoice(speakSample = false)
+            return
+        }
         val s = _uiState.value
-        val nextSystemVoice = if (enabled) false else s.systemVoiceHindiEnabled
-        val nextGeminiTts = if (enabled) false else s.geminiTtsEnabled
-        val nextRate = if (enabled) ZoyaPreferences.DEFAULT_SPEECH_RATE else s.speechRate
-        val nextPitch = if (enabled) ZoyaPreferences.DEFAULT_SPEECH_PITCH else 1.0f
-        val nextNatural = if (enabled) true else s.naturalPauseEnabled
         prefs.setVoiceConfigSync(
             com.example.data.VoiceConfigSnapshot(
-                geminiTtsEnabled = nextGeminiTts,
-                systemVoiceHindiEnabled = nextSystemVoice,
+                geminiTtsEnabled = s.geminiTtsEnabled,
+                systemVoiceHindiEnabled = false,
                 voiceName = s.geminiVoiceName,
                 preferredTtsVoiceName = s.preferredTtsVoiceName,
                 personality = s.voicePersonality,
                 tone = s.voiceTone,
-                speechRate = nextRate,
-                speechPitch = nextPitch,
-                cuteVoiceEnabled = enabled,
-                naturalPauseEnabled = nextNatural
+                speechRate = s.speechRate,
+                speechPitch = s.speechPitch,
+                cuteVoiceEnabled = false,
+                naturalPauseEnabled = s.naturalPauseEnabled
             )
         )
-        val readiness = hardware.getTtsReadinessStatus(s.selectedLanguage, s.preferredTtsVoiceName)
         _uiState.update {
             it.copy(
-                cuteVoiceEnabled = enabled,
-                systemVoiceHindiEnabled = nextSystemVoice,
-                geminiTtsEnabled = nextGeminiTts,
-                speechRate = nextRate,
-                speechPitch = nextPitch,
-                naturalPauseEnabled = nextNatural,
-                ttsReadiness = readiness,
-                voiceTestStatus = if (enabled) {
-                    "Free Built-in Soft Indian Female Voice ON (${readiness.activeVoiceLabel})"
-                } else {
-                    it.voiceTestStatus
-                }
+                cuteVoiceEnabled = false,
+                systemVoiceHindiEnabled = false
             )
         }
         persist()
     }
 
     fun setGeminiTtsEnabled(enabled: Boolean) {
-        _uiState.update { it.copy(geminiTtsEnabled = enabled) }
+        if (enabled) {
+            gemini.clearCloudTtsCooldown()
+        }
+        _uiState.update { it.copy(geminiTtsEnabled = enabled, systemVoiceHindiEnabled = false) }
         persist()
     }
 
@@ -886,13 +957,13 @@ class ZoyaViewModel(application: Application) : AndroidViewModel(application) {
 
     fun testZoyaVoice(sampleText: String, languageOverride: TalkLanguage? = null) {
         val s = _uiState.value
-        val targetLang = if (s.systemVoiceHindiEnabled) TalkLanguage.HINDI else (languageOverride ?: s.selectedLanguage)
+        val targetLang = languageOverride ?: s.selectedLanguage
         val readiness = hardware.getTtsReadinessStatus(targetLang, s.preferredTtsVoiceName)
         _uiState.update {
             it.copy(
                 ttsReadiness = readiness,
-                voiceTestStatus = if (s.systemVoiceHindiEnabled) {
-                    "Speaking via Phone System Voice (hi-IN • Voice I–V)..."
+                voiceTestStatus = if (s.geminiTtsEnabled) {
+                    "Testing Preview Voice (Cloud TTS -> Google Hindi India Female Best Quality)..."
                 } else {
                     "Speaking via ${readiness.activeVoiceLabel}..."
                 }
@@ -910,7 +981,8 @@ class ZoyaViewModel(application: Application) : AndroidViewModel(application) {
             tone = s.voiceTone,
             geminiTtsEnabled = s.geminiTtsEnabled,
             preferredVoiceName = s.preferredTtsVoiceName,
-            systemVoiceHindi = s.systemVoiceHindiEnabled
+            systemVoiceHindi = false,
+            forceRetryCloud = s.geminiTtsEnabled
         ) { _, statusMessage ->
             _uiState.update { it.copy(voiceTestStatus = statusMessage) }
         }
@@ -989,6 +1061,7 @@ class ZoyaViewModel(application: Application) : AndroidViewModel(application) {
     ) {
         val clean = text.trim()
         if (clean.isBlank()) return
+        hardware.abandonCommandListenAudioFocus()
 
         ZoyaCareNotificationScheduler.recordInteractionAndRescheduleInactivity(getApplication())
         val resolvedActivity = activity ?: activityRef?.get()
@@ -1189,6 +1262,7 @@ class ZoyaViewModel(application: Application) : AndroidViewModel(application) {
                         val shouldSpeakInBg = launchingExternal && keepMicActive && hasRecordAudioPermission() &&
                             (outcome.executed || effectiveImmediateAction.startsWith("whatsapp:"))
                         if (shouldSpeakInBg) {
+                            deactivateConversationWindow()
                             val appCtx = getApplication<Application>()
                             if (speakReply) {
                                 ZoyaVoiceService.speakInBackground(appCtx, replyText)
@@ -1252,6 +1326,7 @@ class ZoyaViewModel(application: Application) : AndroidViewModel(application) {
                         awaitingSpeechEndForContinuousLoop = true
                     }
                 } else if (launchingExternal && outcome.executed && keepMicActive && hasRecordAudioPermission()) {
+                    deactivateConversationWindow()
                     val appCtx = getApplication<Application>()
                     if (speakReply) {
                         ZoyaVoiceService.speakInBackground(appCtx, replyText)
@@ -1453,28 +1528,47 @@ class ZoyaViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    private fun extractWakeWord(spoken: String): Pair<Boolean, String> {
+    private fun extractWakeWord(
+        spoken: String,
+        strictMediaOnly: Boolean = hardware.isMediaOrVideoAudioPlaying()
+    ): Pair<Boolean, String> {
         val custom = _uiState.value.assistantName.trim().lowercase(Locale.ROOT).ifBlank { "zoya" }
-        val aliases = listOf(
-            "hey siri", "he siri", "hi siri", "ok siri", "okay siri", "hello siri",
-            "hey seeri", "hey shiri", "hey cery", "siri",
-            "हे सिरी", "हे सीरी", "हाय सिरी", "ओके सिरी", "सिरी",
+        val strictAliases = listOf(
+            "hey siri", "he siri", "a siri", "hi siri", "ok siri", "okay siri", "hello siri",
+            "hey seeri", "hey shiri", "hey seri",
+            "हे सिरी", "हे सीरी", "हाय सिरी", "ओके सिरी",
             "hey $custom", "he $custom", "hi $custom", "ok $custom", "okay $custom",
-            "hello $custom", "oye $custom", "suno $custom", "sun $custom", custom,
-            "hey zoya", "he zoya", "a zoya", "hey joya", "hey zoa", "hey zoeya", "hey jaya", "hey zia", "hey so ya",
-            "hi zoya", "ok zoya", "okay zoya", "hello zoya", "oye zoya", "suno zoya", "sun zoya", "zoya", "joya",
-            "हे जोया", "हे ज़ोया", "हे झोया", "हाय जोया", "ओके जोया", "सुनो जोया", "जोया", "ज़ोया"
-        ).distinct().sortedByDescending { it.length }
+            "hello $custom", "oye $custom", "suno $custom",
+            "hey zoya", "he zoya", "a zoya", "hey joya", "hey zoa", "hey zoeya",
+            "hi zoya", "ok zoya", "okay zoya", "hello zoya", "oye zoya", "suno zoya",
+            "हे जोया", "हे ज़ोया", "हे झोया", "हाय जोया", "ओके जोया", "सुनो जोया"
+        )
+        val aliases = if (strictMediaOnly) {
+            strictAliases
+        } else {
+            strictAliases + listOf(
+                "hey cery", "hey sir", "hey theory", "hey see", "hey city", "siri", "सिरी",
+                "sun $custom", custom, "hey jaya", "hey zia", "hey so ya",
+                "sun zoya", "zoya", "joya", "जोया", "ज़ोया"
+            )
+        }.distinct().sortedByDescending { it.length }
 
-        val lower = spoken.trim().lowercase(Locale.ROOT)
+        val trimmed = spoken.trim()
+        val lower = trimmed.lowercase(Locale.ROOT)
         for (alias in aliases) {
-            val idx = lower.indexOf(alias)
-            if (idx >= 0) {
-                val after = spoken.substring(idx + alias.length)
-                    .trimStart(',', '.', '!', ':', ' ')
-                    .trim()
-                return true to after
-            }
+            val pattern = Regex("(?i)(?:^|\\s)${Regex.escape(alias)}(?:\\s|,|\\.|!|:|$)")
+            val match = pattern.find(lower) ?: continue
+            val aliasStart = lower.indexOf(alias, match.range.first).coerceAtLeast(0)
+            val beforeWords = lower.substring(0, aliasStart)
+                .trim()
+                .split(Regex("\\s+"))
+                .count { it.isNotBlank() }
+            if (strictMediaOnly && beforeWords > 2) continue
+            val endIdx = (aliasStart + alias.length).coerceAtMost(trimmed.length)
+            val after = trimmed.substring(endIdx)
+                .trimStart(',', '.', '!', ':', ' ')
+                .trim()
+            return true to after
         }
         return false to ""
     }
@@ -1544,31 +1638,43 @@ class ZoyaViewModel(application: Application) : AndroidViewModel(application) {
                     return@startListening
                 }
 
-                val (heardWake, trailingCmd) = extractWakeWord(spoken)
+                val mediaPlaying = hardware.isMediaOrVideoAudioPlaying()
+                val (heardWake, trailingCmd) = extractWakeWord(spoken, strictMediaOnly = mediaPlaying)
                 if (heardWake) {
-                    activateConversationWindow(120)
+                    lastWakeWordOrOrbTapMs = System.currentTimeMillis()
                     if (trailingCmd.isBlank()) {
-                        val wakeReply = "Haan Babu, bolo kya keh rahe ho? ❤️"
+                        if (mediaPlaying) {
+                            hardware.requestCommandListenAudioFocus()
+                        }
+                        activateConversationWindow(if (mediaPlaying) 15 else 30)
+                        hardware.playWakeBeep()
                         _uiState.update {
                             it.copy(
-                                lastLiveReply = wakeReply,
-                                voiceBanner = com.example.data.VoiceOverlayBanner(spoken, wakeReply, true)
+                                lastLiveTranscript = "Bolo, sun rahi hu...",
+                                voiceBanner = com.example.data.VoiceOverlayBanner(spoken, "Beep • Sun rahi hu...", true)
                             )
                         }
-                        awaitingSpeechEndForContinuousLoop = true
-                        speakText(wakeReply)
+                        scheduleContinuousMic(220L)
                         return@startListening
                     }
+                    hardware.playWakeBeep()
                     sendMessage(trailingCmd, activityRef?.get(), speakReply = true, fromVoiceLoop = true)
                     return@startListening
                 }
 
-                if (cur.conversationModeActive || cur.alwaysListeningEnabled) {
-                    activateConversationWindow(120)
-                }
+                val withinRecentWake = cur.conversationModeActive &&
+                    System.currentTimeMillis() <= conversationExpiresAtMs &&
+                    (!mediaPlaying || (System.currentTimeMillis() - lastWakeWordOrOrbTapMs <= 12_000L))
 
-                if (cur.alwaysListeningEnabled || cur.conversationModeActive) {
+                if (withinRecentWake || (!cur.wakeWordEnabled && cur.alwaysListeningEnabled && !mediaPlaying)) {
                     sendMessage(spoken, activityRef?.get(), speakReply = true, fromVoiceLoop = true)
+                } else if (cur.alwaysListeningEnabled && isAppInForeground) {
+                    // Ignore video/music/speaker sounds without explicit wake word and stay silently listening
+                    hardware.abandonCommandListenAudioFocus()
+                    if (mediaPlaying && cur.conversationModeActive) {
+                        deactivateConversationWindow()
+                    }
+                    scheduleContinuousMic(450L)
                 } else {
                     _uiState.update { it.copy(isListening = false) }
                     resumeBgMicIfNeeded()
@@ -1578,7 +1684,7 @@ class ZoyaViewModel(application: Application) : AndroidViewModel(application) {
                 isRecognizerBusyInUi = false
                 val cur = _uiState.value
                 if (isAppInForeground && (cur.alwaysListeningEnabled || cur.conversationModeActive) && hasRecordAudioPermission()) {
-                    // Auto-restart in 500ms on error / no-speech; do NOT stop
+                    // Auto-restart cleanly on error / no-speech; do NOT stop
                     _uiState.update { it.copy(isListening = true) }
                     scheduleContinuousMic(500L)
                 } else {
@@ -1593,9 +1699,6 @@ class ZoyaViewModel(application: Application) : AndroidViewModel(application) {
         if (activity != null) {
             activityRef = WeakReference(activity)
         }
-        if (_uiState.value.currentScreen != AppScreen.HOME) {
-            navigateTo(AppScreen.HOME)
-        }
         if (!hasRecordAudioPermission()) {
             val permMsg = "Babu, ye wali permission de do na, fir me iPhone jaisi ban jaungi"
             _uiState.update { it.copy(apiErrorBanner = permMsg, lastLiveReply = permMsg) }
@@ -1607,16 +1710,19 @@ class ZoyaViewModel(application: Application) : AndroidViewModel(application) {
         isRecognizerBusyInUi = false
         hardware.stopSpeaking()
         hardware.stopListening()
-        activateConversationWindow(120)
-        val greeting = "Haan Babu, bolo na ❤️"
+        lastWakeWordOrOrbTapMs = System.currentTimeMillis()
+        if (hardware.isMediaOrVideoAudioPlaying()) {
+            hardware.requestCommandListenAudioFocus()
+        }
+        hardware.playWakeBeep()
+        activateConversationWindow(15)
         _uiState.update {
             it.copy(
-                lastLiveReply = greeting,
-                voiceBanner = com.example.data.VoiceOverlayBanner("Zoya Orb", greeting, true)
+                lastLiveTranscript = "Bolo, sun rahi hu...",
+                voiceBanner = com.example.data.VoiceOverlayBanner("iPhone Siri Mode", "Beep • Sun rahi hu...", true)
             )
         }
-        awaitingSpeechEndForContinuousLoop = true
-        speakText(greeting)
+        scheduleContinuousMic(200L)
     }
 
     fun startVoiceCapture(activity: Activity? = null) {
@@ -1628,12 +1734,17 @@ class ZoyaViewModel(application: Application) : AndroidViewModel(application) {
             continuousMicJob?.cancel()
             isRecognizerBusyInUi = false
             hardware.stopListening()
+            hardware.abandonCommandListenAudioFocus()
             _uiState.update { it.copy(isListening = false) }
             resumeBgMicIfNeeded()
             return
         }
 
         // In Always Listening or Conversation mode, tapping mic immediately refreshes 30s conversation listening
+        lastWakeWordOrOrbTapMs = System.currentTimeMillis()
+        if (hardware.isMediaOrVideoAudioPlaying()) {
+            hardware.requestCommandListenAudioFocus()
+        }
         activateConversationWindow(30)
         if (!hasRecordAudioPermission()) {
             val permMsg = "Babu, ye wali permission de do na, fir me iPhone jaisi ban jaungi"
@@ -1751,7 +1862,7 @@ class ZoyaViewModel(application: Application) : AndroidViewModel(application) {
             tone = s.voiceTone,
             geminiTtsEnabled = s.geminiTtsEnabled,
             preferredVoiceName = s.preferredTtsVoiceName,
-            systemVoiceHindi = s.systemVoiceHindiEnabled
+            systemVoiceHindi = false
         )
     }
 
@@ -1765,7 +1876,7 @@ class ZoyaViewModel(application: Application) : AndroidViewModel(application) {
             personality = s.voicePersonality,
             tone = s.voiceTone,
             geminiTtsEnabled = s.geminiTtsEnabled,
-            systemVoiceHindi = s.systemVoiceHindiEnabled
+            systemVoiceHindi = false
         )
     }
 

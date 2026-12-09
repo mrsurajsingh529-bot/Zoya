@@ -17,7 +17,7 @@ import org.json.JSONObject
 private val Context.dataStore by preferencesDataStore(name = "zoya_ai_prefs")
 
 data class VoiceConfigSnapshot(
-    val geminiTtsEnabled: Boolean = false,
+    val geminiTtsEnabled: Boolean = true,
     val systemVoiceHindiEnabled: Boolean = false,
     val voiceName: String = ZoyaPreferences.DEFAULT_VOICE_NAME,
     val preferredTtsVoiceName: String = "",
@@ -95,11 +95,13 @@ class ZoyaPreferences(private val context: Context) {
         val preferredTtsVoice = prefs[Keys.PREFERRED_TTS_VOICE]?.trim().orEmpty()
         val personality = normalizePersonality(prefs[Keys.VOICE_PERSONALITY])
         val tone = normalizeTone(prefs[Keys.VOICE_TONE])
-        val ttsEnabled = prefs[Keys.GEMINI_TTS_ENABLED] ?: false
+        val ttsEnabled = prefs[Keys.GEMINI_TTS_ENABLED] ?: true
         val naturalPause = prefs[Keys.NATURAL_PAUSE] ?: true
         val speechRate = (prefs[Keys.SPEECH_RATE] ?: DEFAULT_SPEECH_RATE).coerceIn(0.60f, 1.50f)
         val speechPitch = (prefs[Keys.SPEECH_PITCH] ?: DEFAULT_SPEECH_PITCH).coerceIn(0.75f, 1.50f)
-        val backendUrl = prefs[Keys.BACKEND_BASE_URL] ?: getBackendBaseUrlSync()
+        val backendUrl = prefs[Keys.BACKEND_BASE_URL]?.trim()?.takeIf {
+            it.startsWith("https://") || it.startsWith("http://")
+        } ?: getBackendBaseUrlSync()
 
         ZoyaUiState(
             userName = prefs[Keys.USER_NAME] ?: "Suraj Boss",
@@ -116,7 +118,7 @@ class ZoyaPreferences(private val context: Context) {
             selectedModel = normalizeModel(prefs[Keys.MODEL] ?: getSelectedModelSync()),
             backendBaseUrl = backendUrl,
             cuteVoiceEnabled = prefs[Keys.CUTE_VOICE] ?: true,
-            systemVoiceHindiEnabled = prefs[Keys.SYSTEM_VOICE_HINDI] ?: false,
+            systemVoiceHindiEnabled = false,
             naturalPauseEnabled = naturalPause,
             geminiTtsEnabled = ttsEnabled,
             geminiVoiceName = voiceName,
@@ -175,7 +177,7 @@ class ZoyaPreferences(private val context: Context) {
         setVoiceConfigSync(
             VoiceConfigSnapshot(
                 geminiTtsEnabled = state.geminiTtsEnabled,
-                systemVoiceHindiEnabled = state.systemVoiceHindiEnabled,
+                systemVoiceHindiEnabled = false,
                 voiceName = normalizedVoice,
                 preferredTtsVoiceName = cleanPreferredTtsVoice,
                 personality = normalizedPersonality,
@@ -204,7 +206,7 @@ class ZoyaPreferences(private val context: Context) {
             prefs[Keys.MODEL] = normalizedModel
             prefs[Keys.BACKEND_BASE_URL] = state.backendBaseUrl.trim()
             prefs[Keys.CUTE_VOICE] = state.cuteVoiceEnabled
-            prefs[Keys.SYSTEM_VOICE_HINDI] = state.systemVoiceHindiEnabled
+            prefs[Keys.SYSTEM_VOICE_HINDI] = false
             prefs[Keys.NATURAL_PAUSE] = state.naturalPauseEnabled
             prefs[Keys.GEMINI_TTS_ENABLED] = state.geminiTtsEnabled
             prefs[Keys.GEMINI_VOICE_NAME] = normalizedVoice
@@ -429,21 +431,28 @@ class ZoyaPreferences(private val context: Context) {
     }
 
     fun getBackendBaseUrlSync(): String {
-        if (syncPrefs.contains(SYNC_BACKEND_URL_KEY)) {
-            syncPrefs.edit().remove(SYNC_BACKEND_URL_KEY).apply()
+        val saved = syncPrefs.getString(SYNC_BACKEND_URL_KEY, "")?.trim()?.trimEnd('/').orEmpty()
+        return if (saved.startsWith("https://") || saved.startsWith("http://")) {
+            saved
+        } else {
+            DEFAULT_PREVIEW_BACKEND_URL
         }
-        return ""
     }
 
     fun setBackendBaseUrlSync(url: String): String {
+        val clean = url.trim().trimEnd('/')
+        if (clean.startsWith("https://") || clean.startsWith("http://")) {
+            syncPrefs.edit().putString(SYNC_BACKEND_URL_KEY, clean).apply()
+            return clean
+        }
         syncPrefs.edit().remove(SYNC_BACKEND_URL_KEY).apply()
-        return ""
+        return DEFAULT_PREVIEW_BACKEND_URL
     }
 
     fun getVoiceConfigSync(): VoiceConfigSnapshot {
         return VoiceConfigSnapshot(
-            geminiTtsEnabled = syncPrefs.getBoolean(SYNC_GEMINI_TTS_KEY, false),
-            systemVoiceHindiEnabled = syncPrefs.getBoolean(SYNC_SYSTEM_VOICE_HINDI_KEY, false),
+            geminiTtsEnabled = syncPrefs.getBoolean(SYNC_GEMINI_TTS_KEY, true),
+            systemVoiceHindiEnabled = false,
             voiceName = normalizeVoiceName(syncPrefs.getString(SYNC_VOICE_NAME_KEY, DEFAULT_VOICE_NAME)),
             preferredTtsVoiceName = syncPrefs.getString(SYNC_PREFERRED_TTS_VOICE_KEY, "")?.trim().orEmpty(),
             personality = normalizePersonality(syncPrefs.getString(SYNC_VOICE_PERSONALITY_KEY, DEFAULT_VOICE_PERSONALITY)),
@@ -461,10 +470,16 @@ class ZoyaPreferences(private val context: Context) {
         syncPrefs.edit().putBoolean(SYNC_CUTE_VOICE_RESTORED_V1_KEY, true).apply()
     }
 
+    fun isPreviewVoiceRestoredV2(): Boolean = syncPrefs.getBoolean(SYNC_PREVIEW_VOICE_RESTORED_V2_KEY, false)
+
+    fun markPreviewVoiceRestoredV2() {
+        syncPrefs.edit().putBoolean(SYNC_PREVIEW_VOICE_RESTORED_V2_KEY, true).apply()
+    }
+
     fun setVoiceConfigSync(config: VoiceConfigSnapshot) {
         syncPrefs.edit()
             .putBoolean(SYNC_GEMINI_TTS_KEY, config.geminiTtsEnabled)
-            .putBoolean(SYNC_SYSTEM_VOICE_HINDI_KEY, config.systemVoiceHindiEnabled)
+            .putBoolean(SYNC_SYSTEM_VOICE_HINDI_KEY, false)
             .putString(SYNC_VOICE_NAME_KEY, normalizeVoiceName(config.voiceName))
             .putString(SYNC_PREFERRED_TTS_VOICE_KEY, config.preferredTtsVoiceName.trim())
             .putString(SYNC_VOICE_PERSONALITY_KEY, normalizePersonality(config.personality))
@@ -536,7 +551,8 @@ class ZoyaPreferences(private val context: Context) {
     companion object {
         const val FREE_LOCAL_MODEL = "free-local-brain"
         const val DEFAULT_MODEL = FREE_LOCAL_MODEL
-        const val DEFAULT_TTS_MODEL = "android-builtin-tts"
+        const val DEFAULT_TTS_MODEL = "gemini-3.8-flash-tts"
+        const val DEFAULT_PREVIEW_BACKEND_URL = "https://ais-pre-z5553b265qo66qmmaapfk3-129933998084.asia-northeast1.run.app"
         const val DEFAULT_VOICE_NAME = "Achernar"
         const val DEFAULT_VOICE_PERSONALITY = "Soft and Gentle"
         const val DEFAULT_VOICE_TONE = "Sweet, warm, calm and friendly"
@@ -554,6 +570,7 @@ class ZoyaPreferences(private val context: Context) {
         private const val SYNC_SPEECH_PITCH_KEY = "speech_pitch"
         private const val SYNC_CUTE_VOICE_KEY = "cute_voice_enabled"
         private const val SYNC_CUTE_VOICE_RESTORED_V1_KEY = "cute_voice_restored_v1"
+        private const val SYNC_PREVIEW_VOICE_RESTORED_V2_KEY = "preview_voice_restored_v2"
         private const val SYNC_SYSTEM_VOICE_HINDI_KEY = "system_voice_hindi_enabled"
         private const val SYNC_NATURAL_PAUSE_KEY = "natural_pause"
         private const val SYNC_PROACTIVE_CARE_WINDOW_KEY = "proactive_care_window_key"

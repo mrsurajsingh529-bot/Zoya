@@ -33,9 +33,14 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.automirrored.rounded.Send
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
@@ -58,11 +63,14 @@ import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
@@ -195,30 +203,31 @@ fun ZoyaAvatarOrb(
     avatar: ZoyaAvatar,
     theme: ZoyaTheme,
     isActive: Boolean,
-    orb3DEnabled: Boolean,
+    orb3DEnabled: Boolean = false,
     showSideEqualizer: Boolean = true,
     orbSize: Dp = 164.dp,
     onClick: () -> Unit = {}
 ) {
-    val infinite = rememberInfiniteTransition(label = "orb")
+    val infinite = rememberInfiniteTransition(label = "riyaPortrait")
     val pulse by infinite.animateFloat(
         initialValue = 0f,
         targetValue = 1f,
         animationSpec = infiniteRepeatable(
-            animation = tween(if (isActive) 950 else 2400, easing = LinearEasing),
+            animation = tween(if (isActive) 950 else 2200, easing = LinearEasing),
             repeatMode = RepeatMode.Restart
         ),
         label = "pulse"
     )
-    val tilt by infinite.animateFloat(
-        initialValue = -5f,
-        targetValue = 5f,
+    val glowAlpha by infinite.animateFloat(
+        initialValue = if (isActive) 0.55f else 0.28f,
+        targetValue = if (isActive) 0.95f else 0.50f,
         animationSpec = infiniteRepeatable(
-            animation = tween(2800, easing = FastOutSlowInEasing),
+            animation = tween(if (isActive) 850 else 1900, easing = FastOutSlowInEasing),
             repeatMode = RepeatMode.Reverse
         ),
-        label = "tilt"
+        label = "glowAlpha"
     )
+    val portraitShape = RoundedCornerShape(32.dp)
 
     Row(
         verticalAlignment = Alignment.CenterVertically,
@@ -239,70 +248,48 @@ fun ZoyaAvatarOrb(
         Box(
             contentAlignment = Alignment.Center,
             modifier = Modifier
-                .size(orbSize + 44.dp)
+                .size(orbSize + 24.dp)
                 .clickable(onClick = onClick)
         ) {
-            Canvas(modifier = Modifier.fillMaxSize()) {
-                val center = Offset(size.width / 2f, size.height / 2f)
-                val baseRadius = orbSize.toPx() / 2f
-
-                // Outer glow aura
-                drawCircle(
-                    brush = Brush.radialGradient(
-                        colors = listOf(
-                            theme.accent.copy(alpha = if (isActive) 0.42f else 0.24f),
-                            theme.accentSecondary.copy(alpha = 0.10f),
-                            Color.Transparent
-                        ),
-                        center = center,
-                        radius = baseRadius + 46f
-                    ),
-                    radius = baseRadius + 46f,
-                    center = center
-                )
-
-                // Expanding ring 1
-                val r1 = baseRadius + 10f + (pulse * 22f)
-                drawCircle(
-                    color = theme.accent.copy(alpha = (1f - pulse) * 0.55f),
-                    radius = r1,
-                    center = center,
-                    style = Stroke(width = 2.5f)
-                )
-
-                // Inner glowing rim
-                drawCircle(
-                    brush = Brush.sweepGradient(
-                        colors = listOf(
-                            theme.accent,
-                            theme.accentSecondary,
-                            avatar.ringColor,
-                            theme.accent
+            Box(
+                modifier = Modifier
+                    .size(orbSize + 16.dp)
+                    .clip(RoundedCornerShape(36.dp))
+                    .background(
+                        Brush.linearGradient(
+                            colors = listOf(
+                                theme.accent.copy(alpha = glowAlpha * 0.45f),
+                                theme.accentSecondary.copy(alpha = glowAlpha * 0.35f)
+                            )
                         )
-                    ),
-                    radius = baseRadius + 4f,
-                    center = center,
-                    style = Stroke(width = 5f)
-                )
-            }
+                    )
+            )
 
-            Image(
-                painter = painterResource(id = avatar.drawableRes),
-                contentDescription = avatar.name,
-                contentScale = ContentScale.Crop,
+            Box(
                 modifier = Modifier
                     .size(orbSize)
                     .graphicsLayer {
-                        if (orb3DEnabled) {
-                            rotationY = tilt
-                            cameraDistance = 14f * density
-                            scaleX = if (isActive) 1.03f else 1f
-                            scaleY = if (isActive) 1.03f else 1f
-                        }
+                        val s = if (isActive) 1.03f else 1.0f
+                        scaleX = s
+                        scaleY = s
                     }
-                    .clip(CircleShape)
-                    .border(2.dp, Color.White.copy(alpha = 0.2f), CircleShape)
-            )
+                    .clip(portraitShape)
+                    .background(theme.surface)
+                    .border(
+                        width = if (isActive) 3.dp else 2.dp,
+                        brush = Brush.linearGradient(
+                            colors = listOf(theme.accent, theme.accentSecondary, avatar.ringColor)
+                        ),
+                        shape = portraitShape
+                    )
+            ) {
+                Image(
+                    painter = painterResource(id = avatar.drawableRes),
+                    contentDescription = avatar.name,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.fillMaxSize()
+                )
+            }
         }
 
         if (showSideEqualizer) {
@@ -595,28 +582,31 @@ fun FloatingOrbBubble(
     isMicOn: Boolean = true,
     isSpeaking: Boolean = false,
     isListening: Boolean = isMicOn,
-    orb3DEnabled: Boolean = true,
+    orb3DEnabled: Boolean = false,
+    lastReply: String = "",
     onTap: () -> Unit,
+    onSendMessage: (String) -> Unit = {},
     onToggleMic: () -> Unit = {},
     onCloseOrb: () -> Unit = {}
 ) {
     val configuration = LocalConfiguration.current
     val density = LocalDensity.current
-    val containerSizeDp = 86.dp
-    val orbSizeDp = 65.dp
-    val containerPx = with(density) { containerSizeDp.toPx() }
+    val dockSizeDp = 54.dp
+    val dockPx = with(density) { dockSizeDp.toPx() }
     val padPx = with(density) { 8.dp.toPx() }
-    val maxX = with(density) { configuration.screenWidthDp.dp.toPx() - containerPx - padPx }.coerceAtLeast(padPx)
-    val maxY = with(density) { configuration.screenHeightDp.dp.toPx() - containerPx - 80.dp.toPx() }.coerceAtLeast(padPx)
+    val maxX = with(density) { configuration.screenWidthDp.dp.toPx() - dockPx - padPx }.coerceAtLeast(padPx)
+    val maxY = with(density) { configuration.screenHeightDp.dp.toPx() - dockPx - 80.dp.toPx() }.coerceAtLeast(padPx)
 
     var offsetX by remember { mutableFloatStateOf(maxX) }
-    var offsetY by remember { mutableFloatStateOf((maxY * 0.65f).coerceAtLeast(padPx)) }
+    var offsetY by remember { mutableFloatStateOf((maxY * 0.58f).coerceAtLeast(padPx)) }
     var showMenu by remember { mutableStateOf(false) }
+    var isExpanded by remember { mutableStateOf(false) }
+    var inlineText by remember { mutableStateOf("") }
 
     val animatedX by animateFloatAsState(
         targetValue = offsetX,
         animationSpec = tween(durationMillis = 180, easing = FastOutSlowInEasing),
-        label = "orbSnapX"
+        label = "riyaDockSnapX"
     )
 
     val effectiveListening = isMicOn || isListening
@@ -624,190 +614,289 @@ fun FloatingOrbBubble(
 
     val stateScale by animateFloatAsState(
         targetValue = when {
-            isSpeaking -> 1.05f
-            isSleeping -> 0.78f
+            isSpeaking -> 1.04f
+            isSleeping -> 0.86f
             else -> 1.0f
         },
-        animationSpec = tween(durationMillis = 260, easing = FastOutSlowInEasing),
-        label = "orbStateScale"
+        animationSpec = tween(durationMillis = 220, easing = FastOutSlowInEasing),
+        label = "riyaDockScale"
     )
     val stateAlpha by animateFloatAsState(
-        targetValue = if (isSleeping) 0.48f else 1.0f,
-        animationSpec = tween(durationMillis = 260),
-        label = "orbStateAlpha"
+        targetValue = if (isSleeping) 0.58f else 1.0f,
+        animationSpec = tween(durationMillis = 220),
+        label = "riyaDockAlpha"
     )
 
-    val infinite = rememberInfiniteTransition(label = "floatingOrbAnim")
+    val infinite = rememberInfiniteTransition(label = "riyaDockPulseAnim")
     val pulseScale by infinite.animateFloat(
         initialValue = 1.0f,
-        targetValue = 1.07f,
+        targetValue = if (isSpeaking) 1.07f else 1.04f,
         animationSpec = infiniteRepeatable(
-            animation = tween(1600, easing = FastOutSlowInEasing),
+            animation = tween(if (isSpeaking) 750 else 1800, easing = FastOutSlowInEasing),
             repeatMode = RepeatMode.Reverse
         ),
-        label = "floatingPulse"
-    )
-    val wavePhase by infinite.animateFloat(
-        initialValue = 0f,
-        targetValue = (2f * PI).toFloat(),
-        animationSpec = infiniteRepeatable(
-            animation = tween(900, easing = LinearEasing),
-            repeatMode = RepeatMode.Restart
-        ),
-        label = "floatingWavePhase"
-    )
-    val tiltY by infinite.animateFloat(
-        initialValue = -8f,
-        targetValue = 8f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(2800, easing = FastOutSlowInEasing),
-            repeatMode = RepeatMode.Reverse
-        ),
-        label = "floatingTilt3D"
+        label = "riyaPulse"
     )
 
     val pinkBorder = Color(0xFFFF4DA6)
     val orangeWave = Color(0xFFFF6A1A)
     val dimGrey = Color(0xFF6B7280)
+    val dockShape = RoundedCornerShape(16.dp)
+
+    val activeBorderBrush = if (isSpeaking) {
+        Brush.linearGradient(listOf(orangeWave, pinkBorder))
+    } else if (effectiveListening) {
+        Brush.linearGradient(listOf(pinkBorder, theme.accentSecondary))
+    } else {
+        Brush.linearGradient(listOf(dimGrey, dimGrey))
+    }
 
     Box(
-        contentAlignment = Alignment.Center,
-        modifier = Modifier
-            .offset { IntOffset(animatedX.roundToInt(), offsetY.roundToInt()) }
-            .size(containerSizeDp)
-            .graphicsLayer {
-                scaleX = stateScale
-                scaleY = stateScale
-                alpha = stateAlpha
-            }
-            .pointerInput(maxX, maxY) {
-                detectDragGestures(
-                    onDragEnd = {
-                        offsetX = if (offsetX < (padPx + maxX) / 2f) padPx else maxX
-                    },
-                    onDragCancel = {
-                        offsetX = if (offsetX < (padPx + maxX) / 2f) padPx else maxX
+        modifier = Modifier.fillMaxSize()
+    ) {
+        if (isExpanded) {
+            val panelTopY = (offsetY - with(density) { 120.dp.toPx() }).coerceIn(
+                with(density) { 48.dp.toPx() },
+                with(density) { (configuration.screenHeightDp.dp - 220.dp).toPx() }.coerceAtLeast(48f)
+            )
+            Surface(
+                shape = RoundedCornerShape(18.dp),
+                color = Color(0xF5150B11),
+                border = BorderStroke(1.5.dp, pinkBorder.copy(alpha = 0.78f)),
+                shadowElevation = 12.dp,
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .offset { IntOffset(0, panelTopY.roundToInt()) }
+                    .padding(horizontal = 16.dp)
+                    .fillMaxWidth()
+            ) {
+                Column(modifier = Modifier.padding(12.dp)) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Image(
+                            painter = painterResource(id = avatar.drawableRes),
+                            contentDescription = avatar.name,
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier
+                                .size(26.dp)
+                                .clip(RoundedCornerShape(8.dp))
+                        )
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Zoya • iPhone Siri Mode",
+                                color = Color.White,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                            Text(
+                                text = when {
+                                    isSpeaking -> "Bol rahi hu..."
+                                    effectiveListening -> "Bolo, sun rahi hu..."
+                                    else -> "Ready • Type ya Mic dabao"
+                                },
+                                color = pinkBorder,
+                                fontSize = 10.sp
+                            )
+                        }
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            color = if (effectiveListening) pinkBorder.copy(alpha = 0.24f) else Color.White.copy(alpha = 0.12f),
+                            modifier = Modifier.clickable { onTap() }
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Mic,
+                                contentDescription = "Voice",
+                                tint = Color.White,
+                                modifier = Modifier.padding(6.dp).size(16.dp)
+                            )
+                        }
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            color = Color.White.copy(alpha = 0.1f),
+                            modifier = Modifier.clickable { isExpanded = false }
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Close,
+                                contentDescription = "Minimize",
+                                tint = Color(0xFFFF6B8B),
+                                modifier = Modifier.padding(6.dp).size(16.dp)
+                            )
+                        }
                     }
-                ) { change, dragAmount ->
-                    change.consume()
-                    offsetX = (offsetX + dragAmount.x).coerceIn(padPx, maxX)
-                    offsetY = (offsetY + dragAmount.y).coerceIn(padPx, maxY)
+
+                    if (lastReply.isNotBlank()) {
+                        Spacer(modifier = Modifier.height(8.dp))
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(Color.White.copy(alpha = 0.08f))
+                                .padding(horizontal = 10.dp, vertical = 7.dp)
+                        ) {
+                            Text(
+                                text = lastReply,
+                                color = Color(0xFFFCE7F3),
+                                fontSize = 12.sp,
+                                maxLines = 3,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+
+                    Spacer(modifier = Modifier.height(8.dp))
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Box(
+                            contentAlignment = Alignment.CenterStart,
+                            modifier = Modifier
+                                .weight(1f)
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(Color(0xFF22131B))
+                                .border(1.dp, pinkBorder.copy(alpha = 0.4f), RoundedCornerShape(12.dp))
+                                .padding(horizontal = 10.dp, vertical = 9.dp)
+                        ) {
+                            if (inlineText.isEmpty()) {
+                                Text(
+                                    text = "Zoya ko likh kar bolo...",
+                                    color = Color(0xFF9CA3AF),
+                                    fontSize = 12.sp
+                                )
+                            }
+                            BasicTextField(
+                                value = inlineText,
+                                onValueChange = { inlineText = it },
+                                singleLine = true,
+                                textStyle = TextStyle(color = Color.White, fontSize = 13.sp),
+                                cursorBrush = SolidColor(pinkBorder),
+                                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
+                                keyboardActions = KeyboardActions(
+                                    onSend = {
+                                        val msg = inlineText.trim()
+                                        if (msg.isNotBlank()) {
+                                            onSendMessage(msg)
+                                            inlineText = ""
+                                        }
+                                    }
+                                ),
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                        }
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = pinkBorder,
+                            modifier = Modifier.clickable {
+                                val msg = inlineText.trim()
+                                if (msg.isNotBlank()) {
+                                    onSendMessage(msg)
+                                    inlineText = ""
+                                }
+                            }
+                        ) {
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Rounded.Send,
+                                contentDescription = "Send",
+                                tint = Color.White,
+                                modifier = Modifier.padding(9.dp).size(17.dp)
+                            )
+                        }
+                    }
                 }
             }
-    ) {
-        if (isSpeaking) {
-            Canvas(modifier = Modifier.fillMaxSize()) {
-                val baseR = (orbSizeDp.toPx() * 0.5f)
-                val maxR = (size.minDimension * 0.5f) - 2f
-                val w1 = ((sin(wavePhase.toDouble()) + 1.0) / 2.0).toFloat()
-                val w2 = ((sin((wavePhase + PI * 0.7).toDouble()) + 1.0) / 2.0).toFloat()
-                val waveBrush = Brush.sweepGradient(
-                    colors = listOf(orangeWave, pinkBorder, Color(0xFFFF8A00), pinkBorder, orangeWave)
-                )
-                drawCircle(
-                    brush = waveBrush,
-                    radius = baseR + (maxR - baseR) * w1,
-                    alpha = (0.85f * (1f - w1 * 0.55f)).coerceIn(0.18f, 0.9f),
-                    style = Stroke(width = 3.dp.toPx(), cap = StrokeCap.Round)
-                )
-                drawCircle(
-                    brush = waveBrush,
-                    radius = baseR + (maxR - baseR) * w2,
-                    alpha = (0.72f * (1f - w2 * 0.6f)).coerceIn(0.12f, 0.75f),
-                    style = Stroke(width = 2.dp.toPx(), cap = StrokeCap.Round)
-                )
-            }
-        } else if (effectiveListening) {
+        }
+
+        // Compact 54dp Riya-style rounded-square floating dock icon
+        Box(
+            contentAlignment = Alignment.Center,
+            modifier = Modifier
+                .offset { IntOffset(animatedX.roundToInt(), offsetY.roundToInt()) }
+                .size(dockSizeDp)
+                .graphicsLayer {
+                    scaleX = stateScale * if (!isSleeping) pulseScale else 1f
+                    scaleY = stateScale * if (!isSleeping) pulseScale else 1f
+                    alpha = stateAlpha
+                }
+                .pointerInput(maxX, maxY) {
+                    detectDragGestures(
+                        onDragEnd = {
+                            offsetX = if (offsetX < (padPx + maxX) / 2f) padPx else maxX
+                        },
+                        onDragCancel = {
+                            offsetX = if (offsetX < (padPx + maxX) / 2f) padPx else maxX
+                        }
+                    ) { change, dragAmount ->
+                        change.consume()
+                        offsetX = (offsetX + dragAmount.x).coerceIn(padPx, maxX)
+                        offsetY = (offsetY + dragAmount.y).coerceIn(padPx, maxY)
+                    }
+                }
+        ) {
             Box(
                 modifier = Modifier
-                    .size(76.dp)
-                    .graphicsLayer {
-                        scaleX = pulseScale
-                        scaleY = pulseScale
-                    }
+                    .size(dockSizeDp)
+                    .clip(dockShape)
+                    .background(theme.surface)
+                    .border(2.dp, activeBorderBrush, dockShape)
+                    .combinedClickable(
+                        onClick = { isExpanded = !isExpanded },
+                        onLongClick = { showMenu = true }
+                    )
+            ) {
+                Image(
+                    painter = painterResource(id = avatar.drawableRes),
+                    contentDescription = "Riya Style Zoya Dock",
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.fillMaxSize()
+                )
+            }
+
+            Box(
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .padding(top = 2.dp, end = 2.dp)
+                    .size(9.dp)
                     .clip(CircleShape)
                     .background(
-                        Brush.radialGradient(
-                            colors = listOf(pinkBorder.copy(alpha = 0.55f), Color.Transparent)
-                        )
+                        when {
+                            isSpeaking -> orangeWave
+                            effectiveListening -> Color(0xFF10B981)
+                            else -> dimGrey
+                        }
                     )
+                    .border(1.5.dp, Color.White, CircleShape)
             )
-        }
 
-        val activeBorderBrush = if (isSpeaking) {
-            Brush.sweepGradient(listOf(orangeWave, pinkBorder, orangeWave))
-        } else if (effectiveListening) {
-            Brush.sweepGradient(listOf(pinkBorder, pinkBorder))
-        } else {
-            Brush.sweepGradient(listOf(dimGrey, dimGrey))
-        }
-
-        Box(
-            modifier = Modifier
-                .size(orbSizeDp)
-                .graphicsLayer {
-                    val dynamicScale = when {
-                        isSpeaking -> 1.0f + 0.06f * kotlin.math.abs(sin(wavePhase))
-                        effectiveListening -> pulseScale
-                        else -> 1.0f
-                    }
-                    scaleX = dynamicScale
-                    scaleY = dynamicScale
-                    if (orb3DEnabled && !isSleeping) {
-                        rotationY = tiltY
-                        cameraDistance = 12f * density.density
-                    }
-                }
-                .clip(CircleShape)
-                .background(theme.surface)
-                .border(3.dp, activeBorderBrush, CircleShape)
-                .combinedClickable(
-                    onClick = onTap,
-                    onLongClick = { showMenu = true }
-                )
-        ) {
-            Image(
-                painter = painterResource(id = avatar.drawableRes),
-                contentDescription = "Floating Zoya Orb",
-                contentScale = ContentScale.Crop,
-                modifier = Modifier.fillMaxSize()
-            )
-        }
-
-        Box(
-            modifier = Modifier
-                .align(Alignment.TopEnd)
-                .padding(top = 8.dp, end = 8.dp)
-                .size(13.dp)
-                .clip(CircleShape)
-                .background(
-                    when {
-                        isSpeaking -> orangeWave
-                        effectiveListening -> Color(0xFF10B981)
-                        else -> dimGrey
+            DropdownMenu(
+                expanded = showMenu,
+                onDismissRequest = { showMenu = false }
+            ) {
+                DropdownMenuItem(
+                    text = { Text("⌨️ Type / Talk Here") },
+                    onClick = {
+                        showMenu = false
+                        isExpanded = true
                     }
                 )
-                .border(2.dp, Color.White, CircleShape)
-        )
-
-        DropdownMenu(
-            expanded = showMenu,
-            onDismissRequest = { showMenu = false }
-        ) {
-            DropdownMenuItem(
-                text = { Text(if (isMicOn) "Mic OFF" else "Mic ON") },
-                onClick = {
-                    showMenu = false
-                    onToggleMic()
-                }
-            )
-            DropdownMenuItem(
-                text = { Text("Close Orb", color = Color(0xFFEF4444)) },
-                onClick = {
-                    showMenu = false
-                    onCloseOrb()
-                }
-            )
+                DropdownMenuItem(
+                    text = { Text(if (isMicOn) "🎙️ Siri Mic OFF" else "🎙️ Siri Mic ON") },
+                    onClick = {
+                        showMenu = false
+                        onToggleMic()
+                    }
+                )
+                DropdownMenuItem(
+                    text = { Text("✖ Hide Floating Icon", color = Color(0xFFEF4444)) },
+                    onClick = {
+                        showMenu = false
+                        onCloseOrb()
+                    }
+                )
+            }
         }
     }
 }

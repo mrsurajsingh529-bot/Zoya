@@ -891,9 +891,11 @@ fun ZoyaApp(viewModel: ZoyaViewModel = viewModel()) {
                         isMicOn = state.alwaysListeningEnabled || state.wakeWordEnabled,
                         isSpeaking = state.isSpeaking,
                         isListening = state.isListening || state.alwaysListeningEnabled || state.wakeWordEnabled || state.conversationModeActive,
-                        orb3DEnabled = state.orb3DEnabled,
+                        orb3DEnabled = false,
+                        lastReply = state.lastLiveReply,
                         onTap = { viewModel.onOrbTapped(hostActivity) },
-                        onToggleMic = { viewModel.toggleAlwaysListening() },
+                        onSendMessage = { msg -> viewModel.sendMessage(msg, hostActivity, speakReply = true) },
+                        onToggleMic = { viewModel.setSiriModeEnabled(!(state.alwaysListeningEnabled || state.wakeWordEnabled)) },
                         onCloseOrb = { viewModel.setFloatingOrbOverlay(false) }
                     )
                 }

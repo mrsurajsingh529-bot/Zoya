@@ -241,7 +241,7 @@ fun ZoyaDrawerContent(
                     }
                 }
 
-                // Hey Zoya quick toggle row in drawer
+                // iPhone Siri Mode (Hey Siri) quick toggle row in drawer
                 Surface(
                     color = Color.Transparent,
                     shape = RoundedCornerShape(14.dp),
@@ -269,7 +269,7 @@ fun ZoyaDrawerContent(
                         }
                         Spacer(modifier = Modifier.width(12.dp))
                         Text(
-                            text = "Hey Zoya (wake word)",
+                            text = "iPhone Siri Mode (Hey Siri)",
                             color = drawerMuted,
                             fontSize = 14.sp,
                             modifier = Modifier.weight(1f)

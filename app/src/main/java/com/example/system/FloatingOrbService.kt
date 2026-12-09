@@ -4,6 +4,7 @@ import android.Manifest
 import android.animation.ObjectAnimator
 import android.animation.PropertyValuesHolder
 import android.animation.ValueAnimator
+import android.app.AlarmManager
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
@@ -13,29 +14,30 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
-import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Outline
-import android.graphics.Paint
 import android.graphics.PixelFormat
-import android.graphics.RectF
-import android.graphics.SweepGradient
+import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.os.Build
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
+import android.os.SystemClock
 import android.provider.Settings
-import kotlin.math.PI
-import kotlin.math.sin
+import android.text.TextUtils
 import android.util.TypedValue
 import android.view.Gravity
 import android.view.HapticFeedbackConstants
+import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewOutlineProvider
 import android.view.WindowManager
 import android.view.animation.AccelerateDecelerateInterpolator
+import android.view.inputmethod.EditorInfo
+import android.view.inputmethod.InputMethodManager
+import android.widget.EditText
 import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.LinearLayout
@@ -57,6 +59,11 @@ import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
 import kotlin.math.abs
 
+/**
+ * Riya-style compact 54dp rounded-square floating dock overlay with an in-place expandable
+ * mini voice & text bar so user can speak or type over WhatsApp, YouTube, Games, or any app
+ * without leaving the active app screen.
+ */
 class FloatingOrbService : Service() {
 
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
@@ -67,21 +74,30 @@ class FloatingOrbService : Service() {
     private var prefsJob: Job? = null
 
     private var windowManager: WindowManager? = null
+
+    // Compact Riya-style 54dp floating dock icon
     private var orbRoot: FrameLayout? = null
     private var orbParams: WindowManager.LayoutParams? = null
-    private var orbWaveView: OrbWaveView? = null
-    private var orbGlowRing: View? = null
     private var orbBorderFrame: FrameLayout? = null
     private var orbBorderDrawable: GradientDrawable? = null
     private var orbAvatarImage: ImageView? = null
     private var orbStatusDot: View? = null
     private var orbStatusDotDrawable: GradientDrawable? = null
 
+    // Expandable in-place overlay bar (stays over current app — never forces leaving app)
+    private var overlayPanelRoot: FrameLayout? = null
+    private var overlayStatusText: TextView? = null
+    private var overlayReplyText: TextView? = null
+    private var overlayMicBtn: TextView? = null
+    private var overlayMicBg: GradientDrawable? = null
+    private var overlayInput: EditText? = null
+
     private var menuBackdrop: FrameLayout? = null
     private var pulseAnimator: ObjectAnimator? = null
-    private var tilt3DAnimator: ObjectAnimator? = null
-    private var waveAnimator: ValueAnimator? = null
     private var snapAnimator: ValueAnimator? = null
+
+    private var latestOverlayStatus: String = "Hey Siri bol kar commands do..."
+    private var latestOverlayReply: String = ""
 
     override fun onCreate() {
         super.onCreate()
@@ -97,17 +113,16 @@ class FloatingOrbService : Service() {
             prefs.stateFlow.collectLatest { state ->
                 val avatarChanged = state.selectedAvatarId != currentState.selectedAvatarId
                 val micChanged = isMicActive(state) != isMicActive(currentState)
-                val orb3DChanged = state.orb3DEnabled != currentState.orb3DEnabled
                 currentState = state
 
                 if (!state.floatingOrbOverlay) {
-                    removeOrbAndMenu()
+                    removeAllOverlays()
                     stopSelf()
                     return@collectLatest
                 }
 
                 if (!Settings.canDrawOverlays(this@FloatingOrbService)) {
-                    removeOrbAndMenu()
+                    removeAllOverlays()
                     return@collectLatest
                 }
 
@@ -115,7 +130,7 @@ class FloatingOrbService : Service() {
                     showOrbOverlay()
                 } else {
                     if (avatarChanged) updateAvatarImage()
-                    if (micChanged || orb3DChanged) applyOrbVisualState()
+                    if (micChanged) applyDockVisualState()
                 }
 
                 updateNotification()
@@ -131,17 +146,17 @@ class FloatingOrbService : Service() {
         startOrbForeground()
         when (intent?.action) {
             ACTION_STOP_ORB -> {
-                removeOrbAndMenu()
+                removeAllOverlays()
                 stopSelf()
                 return START_NOT_STICKY
             }
             ACTION_START_ORB, ACTION_REFRESH_ORB -> {
                 if (currentState.floatingOrbOverlay && Settings.canDrawOverlays(this)) {
                     if (orbRoot == null || orbRoot?.isAttachedToWindow != true) {
-                        if (orbRoot != null) removeOrbAndMenu()
+                        if (orbRoot != null) removeAllOverlays()
                         showOrbOverlay()
                     } else {
-                        applyOrbVisualState()
+                        applyDockVisualState()
                     }
                 }
             }
@@ -151,14 +166,42 @@ class FloatingOrbService : Service() {
 
     override fun onBind(intent: Intent?): IBinder? = null
 
+    override fun onTaskRemoved(rootIntent: Intent?) {
+        // Keep floating overlay & voice alive even when user plays heavy games or clears recents
+        if (currentState.floatingOrbOverlay && Settings.canDrawOverlays(this)) {
+            scheduleOverlayRestartFallback()
+        }
+        super.onTaskRemoved(rootIntent)
+    }
+
     override fun onDestroy() {
         isOrbServiceRunning = false
         if (activeInstance === this) activeInstance = null
         mainHandler.removeCallbacksAndMessages(null)
         prefsJob?.cancel()
-        removeOrbAndMenu()
+        removeAllOverlays()
         serviceScope.cancel()
         super.onDestroy()
+    }
+
+    private fun scheduleOverlayRestartFallback() {
+        runCatching {
+            val am = getSystemService(Context.ALARM_SERVICE) as? AlarmManager ?: return
+            val intent = Intent(this, ZoyaVoiceRestartReceiver::class.java).apply {
+                action = ZoyaVoiceRestartReceiver.ACTION_RESTART_VOICE_SERVICE
+            }
+            val pending = PendingIntent.getBroadcast(
+                this,
+                4802,
+                intent,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            )
+            am.setAndAllowWhileIdle(
+                AlarmManager.ELAPSED_REALTIME_WAKEUP,
+                SystemClock.elapsedRealtime() + 1200L,
+                pending
+            )
+        }
     }
 
     private fun isMicActive(state: ZoyaUiState): Boolean {
@@ -176,10 +219,10 @@ class FloatingOrbService : Service() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             val channel = NotificationChannel(
                 CHANNEL_ID,
-                "Zoya Floating Orb",
+                "Zoya Floating Overlay",
                 NotificationManager.IMPORTANCE_LOW
             ).apply {
-                description = "Keeps Zoya floating orb visible on top of other apps"
+                description = "Keeps Zoya floating icon visible over WhatsApp, YouTube, Games and all apps"
                 setShowBadge(false)
                 setSound(null, null)
             }
@@ -202,14 +245,14 @@ class FloatingOrbService : Service() {
 
         val charName = currentState.assistantName.ifBlank { "Zoya" }
         val text = if (isMicActive(currentState)) {
-            "$charName is listening - Tap orb to open"
+            "Zoya Active Hai • Tap icon to talk or type in-place"
         } else {
-            "$charName Mic OFF - Tap orb to open"
+            "$charName Floating Icon Ready • Tap to expand"
         }
 
         return NotificationCompat.Builder(this, CHANNEL_ID)
             .setSmallIcon(R.mipmap.ic_launcher_round)
-            .setContentTitle("$charName Floating Orb")
+            .setContentTitle("$charName Floating Dock")
             .setContentText(text)
             .setOngoing(true)
             .setOnlyAlertOnce(true)
@@ -241,50 +284,33 @@ class FloatingOrbService : Service() {
         if (orbRoot != null || !Settings.canDrawOverlays(this)) return
         val wm = windowManager ?: return
 
-        val orbPx = dp(65)
-        val containerPx = dp(86) // extra room around 65dp orb for orange-pink wave rings
-        val dotPx = dp(14)
+        // Compact Riya-style 54dp rounded-square dock icon (no circle bloat)
+        val dockPx = dp(54)
+        val dotPx = dp(9)
+        val cornerPx = dp(16).toFloat()
 
         val root = FrameLayout(this).apply {
             clipChildren = false
             clipToPadding = false
         }
 
-        // Animated Orange-Pink wave view when Zoya speaks
-        val waveView = OrbWaveView(this).apply {
-            visibility = View.INVISIBLE
-        }
-        orbWaveView = waveView
-        root.addView(waveView, FrameLayout.LayoutParams(containerPx, containerPx, Gravity.CENTER))
-
-        // Outer breathing pink glow halo
-        val glowBg = GradientDrawable(
-            GradientDrawable.Orientation.TL_BR,
-            intArrayOf(
-                Color.parseColor("#88FF4DA6"),
-                Color.parseColor("#55EC4899"),
-                Color.parseColor("#88FF6A1A")
-            )
-        ).apply {
-            shape = GradientDrawable.OVAL
-        }
-        val glowView = View(this).apply {
-            background = glowBg
-        }
-        orbGlowRing = glowView
-        root.addView(glowView, FrameLayout.LayoutParams(dp(77), dp(77), Gravity.CENTER))
-
-        // 65dp x 65dp round orb container with gradient border
         val borderDrawable = GradientDrawable().apply {
-            shape = GradientDrawable.OVAL
-            setColor(Color.parseColor("#FF180A0E"))
-            setStroke(dp(3), Color.parseColor("#FFFF4DA6"))
+            shape = GradientDrawable.RECTANGLE
+            cornerRadius = cornerPx
+            setColor(Color.parseColor("#FF140C12"))
+            setStroke(dp(2), Color.parseColor("#FFFF4DA6"))
         }
         orbBorderDrawable = borderDrawable
 
         val borderFrame = FrameLayout(this).apply {
             background = borderDrawable
-            elevation = dp(10).toFloat()
+            elevation = dp(8).toFloat()
+            outlineProvider = object : ViewOutlineProvider() {
+                override fun getOutline(view: View, outline: Outline) {
+                    outline.setRoundRect(0, 0, view.width, view.height, cornerPx)
+                }
+            }
+            clipToOutline = true
         }
         orbBorderFrame = borderFrame
 
@@ -292,42 +318,43 @@ class FloatingOrbService : Service() {
         val avatarView = ImageView(this).apply {
             setImageResource(avatarSpec.drawableRes)
             scaleType = ImageView.ScaleType.CENTER_CROP
+            val innerRadius = dp(14).toFloat()
             outlineProvider = object : ViewOutlineProvider() {
                 override fun getOutline(view: View, outline: Outline) {
-                    outline.setOval(0, 0, view.width, view.height)
+                    outline.setRoundRect(0, 0, view.width, view.height, innerRadius)
                 }
             }
             clipToOutline = true
         }
         orbAvatarImage = avatarView
 
-        val avatarInset = dp(3)
+        val inset = dp(2)
         borderFrame.addView(
             avatarView,
             FrameLayout.LayoutParams(
-                orbPx - avatarInset * 2,
-                orbPx - avatarInset * 2,
+                dockPx - inset * 2,
+                dockPx - inset * 2,
                 Gravity.CENTER
             )
         )
 
-        root.addView(borderFrame, FrameLayout.LayoutParams(orbPx, orbPx, Gravity.CENTER))
+        root.addView(borderFrame, FrameLayout.LayoutParams(dockPx, dockPx, Gravity.CENTER))
 
-        // Small green live status dot (turns grey when mic OFF)
+        // Crisp 9dp live status dot at top-right corner
         val dotDrawable = GradientDrawable().apply {
             shape = GradientDrawable.OVAL
             setColor(Color.parseColor("#10B981"))
-            setStroke(dp(2), Color.WHITE)
+            setStroke(dp(1) + 1, Color.WHITE)
         }
         orbStatusDotDrawable = dotDrawable
         val dotView = View(this).apply {
             background = dotDrawable
-            elevation = dp(12).toFloat()
+            elevation = dp(10).toFloat()
         }
         orbStatusDot = dotView
         val dotParams = FrameLayout.LayoutParams(dotPx, dotPx, Gravity.TOP or Gravity.END).apply {
-            topMargin = dp(6)
-            marginEnd = dp(6)
+            topMargin = dp(2)
+            marginEnd = dp(2)
         }
         root.addView(dotView, dotParams)
 
@@ -340,14 +367,16 @@ class FloatingOrbService : Service() {
 
         val displayMetrics = resources.displayMetrics
         val posPrefs = getSharedPreferences(POS_PREFS_NAME, Context.MODE_PRIVATE)
-        val defaultX = displayMetrics.widthPixels - containerPx - dp(10)
-        val defaultY = (displayMetrics.heightPixels * 0.62f).toInt()
-        val savedX = posPrefs.getInt(KEY_POS_X, defaultX).coerceIn(dp(4), (displayMetrics.widthPixels - containerPx - dp(4)).coerceAtLeast(dp(4)))
-        val savedY = posPrefs.getInt(KEY_POS_Y, defaultY).coerceIn(dp(32), (displayMetrics.heightPixels - containerPx - dp(48)).coerceAtLeast(dp(32)))
+        val defaultX = displayMetrics.widthPixels - dockPx - dp(10)
+        val defaultY = (displayMetrics.heightPixels * 0.56f).toInt()
+        val savedX = posPrefs.getInt(KEY_POS_X, defaultX)
+            .coerceIn(dp(6), (displayMetrics.widthPixels - dockPx - dp(6)).coerceAtLeast(dp(6)))
+        val savedY = posPrefs.getInt(KEY_POS_Y, defaultY)
+            .coerceIn(dp(32), (displayMetrics.heightPixels - dockPx - dp(48)).coerceAtLeast(dp(32)))
 
         val params = WindowManager.LayoutParams(
-            containerPx,
-            containerPx,
+            dockPx,
+            dockPx,
             layoutType,
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
                 WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
@@ -385,20 +414,20 @@ class FloatingOrbService : Service() {
                     hasMoved = false
                     longPressTriggered = false
                     mainHandler.removeCallbacks(longPressRunnable)
-                    mainHandler.postDelayed(longPressRunnable, 520L)
+                    mainHandler.postDelayed(longPressRunnable, 480L)
                     true
                 }
                 MotionEvent.ACTION_MOVE -> {
                     val dx = event.rawX - touchStartX
                     val dy = event.rawY - touchStartY
-                    if (!hasMoved && (abs(dx) > dp(8) || abs(dy) > dp(8))) {
+                    if (!hasMoved && (abs(dx) > dp(7) || abs(dy) > dp(7))) {
                         hasMoved = true
                         mainHandler.removeCallbacks(longPressRunnable)
                     }
                     if (hasMoved) {
-                        val maxX = (displayMetrics.widthPixels - containerPx - dp(4)).coerceAtLeast(dp(4))
-                        val maxY = (displayMetrics.heightPixels - containerPx - dp(36)).coerceAtLeast(dp(32))
-                        params.x = (initialX + dx.toInt()).coerceIn(dp(4), maxX)
+                        val maxX = (displayMetrics.widthPixels - dockPx - dp(6)).coerceAtLeast(dp(6))
+                        val maxY = (displayMetrics.heightPixels - dockPx - dp(36)).coerceAtLeast(dp(32))
+                        params.x = (initialX + dx.toInt()).coerceIn(dp(6), maxX)
                         params.y = (initialY + dy.toInt()).coerceIn(dp(24), maxY)
                         runCatching { wm.updateViewLayout(root, params) }
                     }
@@ -407,9 +436,9 @@ class FloatingOrbService : Service() {
                 MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
                     mainHandler.removeCallbacks(longPressRunnable)
                     if (hasMoved) {
-                        snapOrbToNearestEdge(root, params, containerPx)
+                        snapDockToNearestEdge(root, params, dockPx)
                     } else if (!longPressTriggered && event.actionMasked == MotionEvent.ACTION_UP) {
-                        onOrbTapped()
+                        onDockIconTapped()
                     }
                     true
                 }
@@ -421,20 +450,20 @@ class FloatingOrbService : Service() {
             wm.addView(root, params)
             orbRoot = root
             orbParams = params
-            applyOrbVisualState()
+            applyDockVisualState()
         }
     }
 
-    private fun snapOrbToNearestEdge(root: FrameLayout, params: WindowManager.LayoutParams, containerPx: Int) {
+    private fun snapDockToNearestEdge(root: FrameLayout, params: WindowManager.LayoutParams, dockPx: Int) {
         val wm = windowManager ?: return
         val screenW = resources.displayMetrics.widthPixels
         val leftX = dp(8)
-        val rightX = (screenW - containerPx - dp(8)).coerceAtLeast(leftX)
-        val targetX = if (params.x + containerPx / 2 < screenW / 2) leftX else rightX
+        val rightX = (screenW - dockPx - dp(8)).coerceAtLeast(leftX)
+        val targetX = if (params.x + dockPx / 2 < screenW / 2) leftX else rightX
 
         snapAnimator?.cancel()
         snapAnimator = ValueAnimator.ofInt(params.x, targetX).apply {
-            duration = 220L
+            duration = 200L
             interpolator = AccelerateDecelerateInterpolator()
             addUpdateListener { anim ->
                 params.x = anim.animatedValue as Int
@@ -448,30 +477,355 @@ class FloatingOrbService : Service() {
             .apply()
     }
 
-    private fun onOrbTapped() {
+    private fun onDockIconTapped() {
         dismissMenu()
         orbRoot?.performHapticFeedback(HapticFeedbackConstants.CONTEXT_CLICK)
+        if (overlayPanelRoot != null) {
+            dismissInPlacePanel()
+        } else {
+            showInPlaceOverlayPanel()
+        }
+    }
+
+    private fun showInPlaceOverlayPanel() {
+        if (overlayPanelRoot != null || !Settings.canDrawOverlays(this)) return
+        val wm = windowManager ?: return
+        val curParams = orbParams ?: return
+        val screenW = resources.displayMetrics.widthPixels
+        val screenH = resources.displayMetrics.heightPixels
+
+        val panelWidth = dp(304).coerceAtMost(screenW - dp(24))
+        val charName = currentState.assistantName.ifBlank { "Zoya" }
+        val avatarSpec = ZoyaCatalogs.getAvatar(currentState.selectedAvatarId)
+
+        val outerContainer = FrameLayout(this).apply {
+            clipChildren = false
+            clipToPadding = false
+        }
+
+        val cardBg = GradientDrawable().apply {
+            shape = GradientDrawable.RECTANGLE
+            cornerRadius = dp(18).toFloat()
+            setColor(Color.parseColor("#F5150B11"))
+            setStroke(dp(1) + 1, Color.parseColor("#CCFF4DA6"))
+        }
+
+        val card = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            background = cardBg
+            elevation = dp(14).toFloat()
+            setPadding(dp(12), dp(10), dp(12), dp(10))
+            isClickable = true
+        }
+
+        // Top bar: mini Riya icon + title + Mic + Open Full App + Minimize
+        val headerRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+
+        val thumbRadius = dp(8).toFloat()
+        val thumbView = ImageView(this).apply {
+            setImageResource(avatarSpec.drawableRes)
+            scaleType = ImageView.ScaleType.CENTER_CROP
+            outlineProvider = object : ViewOutlineProvider() {
+                override fun getOutline(view: View, outline: Outline) {
+                    outline.setRoundRect(0, 0, view.width, view.height, thumbRadius)
+                }
+            }
+            clipToOutline = true
+        }
+        headerRow.addView(thumbView, LinearLayout.LayoutParams(dp(26), dp(26)).apply {
+            marginEnd = dp(8)
+        })
+
+        val titleCol = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+        }
+        val titleText = TextView(this).apply {
+            text = "$charName • iPhone Siri Mode"
+            setTextColor(Color.WHITE)
+            setTypeface(typeface, Typeface.BOLD)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
+            maxLines = 1
+        }
+        val statusView = TextView(this).apply {
+            text = latestOverlayStatus
+            setTextColor(Color.parseColor("#FFF472B6"))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
+            maxLines = 1
+            ellipsize = TextUtils.TruncateAt.END
+        }
+        overlayStatusText = statusView
+        titleCol.addView(titleText)
+        titleCol.addView(statusView)
+        headerRow.addView(titleCol, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+
+        // Quick Mic trigger inside overlay
+        val micBg = GradientDrawable().apply {
+            shape = GradientDrawable.RECTANGLE
+            cornerRadius = dp(10).toFloat()
+            setColor(if (orbIsListening) Color.parseColor("#38FF4DA6") else Color.parseColor("#24FFFFFF"))
+            setStroke(dp(1), Color.parseColor("#AAFF4DA6"))
+        }
+        overlayMicBg = micBg
+        val micBtn = TextView(this).apply {
+            text = "🎙️"
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
+            gravity = Gravity.CENTER
+            background = micBg
+            setPadding(dp(7), dp(4), dp(7), dp(4))
+            setOnClickListener {
+                triggerVoiceInPlace()
+            }
+        }
+        overlayMicBtn = micBtn
+        headerRow.addView(micBtn, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+            marginEnd = dp(6)
+        })
+
+        // Optional Open Full App icon
+        val openFullBg = GradientDrawable().apply {
+            shape = GradientDrawable.RECTANGLE
+            cornerRadius = dp(10).toFloat()
+            setColor(Color.parseColor("#1FFFFFFF"))
+        }
+        val openFullBtn = TextView(this).apply {
+            text = "↗"
+            setTextColor(Color.parseColor("#FFE5E7EB"))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
+            gravity = Gravity.CENTER
+            background = openFullBg
+            setPadding(dp(8), dp(3), dp(8), dp(4))
+            setOnClickListener {
+                dismissInPlacePanel()
+                openZoyaMainChat()
+            }
+        }
+        headerRow.addView(openFullBtn, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+            marginEnd = dp(6)
+        })
+
+        // Minimize panel (stays in current app)
+        val minBg = GradientDrawable().apply {
+            shape = GradientDrawable.RECTANGLE
+            cornerRadius = dp(10).toFloat()
+            setColor(Color.parseColor("#1FFFFFFF"))
+        }
+        val closePanelBtn = TextView(this).apply {
+            text = "✖"
+            setTextColor(Color.parseColor("#FFFF6B8B"))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
+            gravity = Gravity.CENTER
+            background = minBg
+            setPadding(dp(8), dp(4), dp(8), dp(4))
+            setOnClickListener {
+                dismissInPlacePanel()
+            }
+        }
+        headerRow.addView(closePanelBtn)
+        card.addView(headerRow, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
+
+        // Live reply box (hidden until first reply arrives)
+        val replyBoxBg = GradientDrawable().apply {
+            shape = GradientDrawable.RECTANGLE
+            cornerRadius = dp(12).toFloat()
+            setColor(Color.parseColor("#1EFFFFFF"))
+        }
+        val replyTextView = TextView(this).apply {
+            text = latestOverlayReply
+            visibility = if (latestOverlayReply.isNotBlank()) View.VISIBLE else View.GONE
+            setTextColor(Color.parseColor("#FFFCE7F3"))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
+            maxLines = 4
+            ellipsize = TextUtils.TruncateAt.END
+            background = replyBoxBg
+            setPadding(dp(10), dp(7), dp(10), dp(7))
+        }
+        overlayReplyText = replyTextView
+        card.addView(replyTextView, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+            topMargin = dp(8)
+        })
+
+        // Input bar: type & send directly over WhatsApp/YouTube/Game without leaving app
+        val inputRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+
+        val inputBg = GradientDrawable().apply {
+            shape = GradientDrawable.RECTANGLE
+            cornerRadius = dp(12).toFloat()
+            setColor(Color.parseColor("#FF22131B"))
+            setStroke(dp(1), Color.parseColor("#55FF4DA6"))
+        }
+        val editText = EditText(this).apply {
+            hint = "Zoya ko likh kar bolo..."
+            setHintTextColor(Color.parseColor("#FF9CA3AF"))
+            setTextColor(Color.WHITE)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
+            background = inputBg
+            setPadding(dp(10), dp(8), dp(10), dp(8))
+            isSingleLine = true
+            imeOptions = EditorInfo.IME_ACTION_SEND
+            setOnEditorActionListener { _, actionId, event ->
+                val isSend = actionId == EditorInfo.IME_ACTION_SEND ||
+                    (event?.keyCode == KeyEvent.KEYCODE_ENTER && event.action == KeyEvent.ACTION_DOWN)
+                if (isSend) {
+                    submitOverlayText()
+                    true
+                } else {
+                    false
+                }
+            }
+        }
+        overlayInput = editText
+        inputRow.addView(editText, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
+            marginEnd = dp(8)
+        })
+
+        val sendBg = GradientDrawable().apply {
+            shape = GradientDrawable.RECTANGLE
+            cornerRadius = dp(12).toFloat()
+            setColor(Color.parseColor("#FFFF4DA6"))
+        }
+        val sendBtn = TextView(this).apply {
+            text = "➤"
+            setTextColor(Color.WHITE)
+            setTypeface(typeface, Typeface.BOLD)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
+            gravity = Gravity.CENTER
+            background = sendBg
+            setPadding(dp(12), dp(8), dp(12), dp(8))
+            setOnClickListener {
+                submitOverlayText()
+            }
+        }
+        inputRow.addView(sendBtn, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT))
+
+        card.addView(inputRow, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+            topMargin = dp(8)
+        })
+
+        outerContainer.addView(card, FrameLayout.LayoutParams(panelWidth, FrameLayout.LayoutParams.WRAP_CONTENT))
+
+        val layoutType = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
+        } else {
+            @Suppress("DEPRECATION")
+            WindowManager.LayoutParams.TYPE_PHONE
+        }
+
+        val panelX = ((screenW - panelWidth) / 2).coerceAtLeast(dp(12))
+        val panelY = (curParams.y - dp(80)).coerceIn(dp(44), (screenH - dp(240)).coerceAtLeast(dp(44)))
+
+        val panelParams = WindowManager.LayoutParams(
+            panelWidth,
+            WindowManager.LayoutParams.WRAP_CONTENT,
+            layoutType,
+            WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
+                WindowManager.LayoutParams.FLAG_WATCH_OUTSIDE_TOUCH,
+            PixelFormat.TRANSLUCENT
+        ).apply {
+            gravity = Gravity.TOP or Gravity.START
+            x = panelX
+            y = panelY
+            softInputMode = WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE
+        }
+
+        outerContainer.setOnTouchListener { _, ev ->
+            if (ev.action == MotionEvent.ACTION_OUTSIDE) {
+                hideSoftKeyboard()
+                true
+            } else {
+                false
+            }
+        }
+
+        runCatching {
+            wm.addView(outerContainer, panelParams)
+            overlayPanelRoot = outerContainer
+        }
+    }
+
+    private fun triggerVoiceInPlace() {
         if (!hasRecordAudioPermission()) {
-            val permIntent = Intent(this@FloatingOrbService, MainActivity::class.java).apply {
+            val permIntent = Intent(this, MainActivity::class.java).apply {
                 flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP
                 putExtra(ZoyaVoiceService.EXTRA_REQUEST_AUDIO_PERMISSION, true)
             }
             runCatching { startActivity(permIntent) }
             return
         }
+        hideSoftKeyboard()
+        updateOverlayStatus("Bolo, sun rahi hu...")
         serviceScope.launch {
-            val updated = currentState.copy(
-                wakeWordEnabled = true,
-                alwaysListeningEnabled = true
-            )
-            currentState = updated
-            prefs.saveSettings(updated)
+            if (!isMicActive(currentState)) {
+                val updated = currentState.copy(
+                    wakeWordEnabled = true,
+                    alwaysListeningEnabled = true
+                )
+                currentState = updated
+                prefs.saveSettings(updated)
+            }
             ZoyaVoiceService.sendOrbTap(applicationContext)
         }
     }
 
+    private fun submitOverlayText() {
+        val text = overlayInput?.text?.toString()?.trim().orEmpty()
+        if (text.isBlank()) return
+        overlayInput?.setText("")
+        hideSoftKeyboard()
+        updateOverlayStatus("Soch rahi hu...")
+        // Runs directly in ZoyaVoiceService WITHOUT opening MainActivity or leaving user's app!
+        ZoyaVoiceService.processTextInPlace(applicationContext, text)
+    }
+
+    private fun hideSoftKeyboard() {
+        runCatching {
+            val imm = getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
+            overlayInput?.windowToken?.let { token ->
+                imm?.hideSoftInputFromWindow(token, 0)
+            }
+            overlayInput?.clearFocus()
+        }
+    }
+
+    private fun updateOverlayStatus(status: String) {
+        val clean = status.trim()
+        if (clean.isBlank()) return
+        latestOverlayStatus = clean
+        overlayStatusText?.text = clean
+    }
+
+    private fun updateOverlayReply(reply: String) {
+        val clean = reply.trim()
+        if (clean.isBlank()) return
+        latestOverlayReply = clean
+        latestOverlayStatus = "Zoya replied"
+        overlayStatusText?.text = latestOverlayStatus
+        overlayReplyText?.let { tv ->
+            tv.text = clean
+            tv.visibility = View.VISIBLE
+        }
+    }
+
+    private fun dismissInPlacePanel() {
+        hideSoftKeyboard()
+        val panel = overlayPanelRoot ?: return
+        runCatching { windowManager?.removeView(panel) }
+        overlayPanelRoot = null
+        overlayStatusText = null
+        overlayReplyText = null
+        overlayMicBtn = null
+        overlayMicBg = null
+        overlayInput = null
+    }
+
     private fun openZoyaMainChat() {
         dismissMenu()
+        dismissInPlacePanel()
         val intent = Intent(this, MainActivity::class.java).apply {
             flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP
             putExtra(EXTRA_OPEN_HOME_CHAT, true)
@@ -493,8 +847,8 @@ class FloatingOrbService : Service() {
 
         val cardBg = GradientDrawable().apply {
             shape = GradientDrawable.RECTANGLE
-            cornerRadius = dp(18).toFloat()
-            setColor(Color.parseColor("#F21A0B0F"))
+            cornerRadius = dp(16).toFloat()
+            setColor(Color.parseColor("#F4160C12"))
             setStroke(dp(1), Color.parseColor("#AAFF4DA6"))
         }
 
@@ -502,65 +856,76 @@ class FloatingOrbService : Service() {
             orientation = LinearLayout.VERTICAL
             background = cardBg
             elevation = dp(14).toFloat()
-            setPadding(dp(12), dp(10), dp(12), dp(10))
+            setPadding(dp(12), dp(8), dp(12), dp(8))
             isClickable = true
         }
 
-        val openAppRow = TextView(this).apply {
-            text = "💬  Open Zoya"
+        val askHereRow = TextView(this).apply {
+            text = "⌨️  Type / Talk Here"
             setTextColor(Color.WHITE)
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
-            setPadding(dp(10), dp(10), dp(14), dp(10))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f)
+            setPadding(dp(10), dp(9), dp(12), dp(9))
+            setOnClickListener {
+                dismissMenu()
+                showInPlaceOverlayPanel()
+            }
+        }
+
+        val div0 = View(this).apply { setBackgroundColor(Color.parseColor("#22FFFFFF")) }
+
+        val openAppRow = TextView(this).apply {
+            text = "💬  Open Zoya App"
+            setTextColor(Color.WHITE)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f)
+            setPadding(dp(10), dp(9), dp(12), dp(9))
             setOnClickListener {
                 openZoyaMainChat()
             }
         }
 
-        val dividerTop = View(this).apply {
-            setBackgroundColor(Color.parseColor("#26FFFFFF"))
-        }
+        val dividerTop = View(this).apply { setBackgroundColor(Color.parseColor("#22FFFFFF")) }
 
         val micCurrentlyOn = isMicActive(currentState)
         val micToggleRow = TextView(this).apply {
-            text = if (micCurrentlyOn) "🎙️  Mic OFF" else "🎙️  Mic ON"
+            text = if (micCurrentlyOn) "🎙️  Siri Mic OFF" else "🎙️  Siri Mic ON"
             setTextColor(Color.WHITE)
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
-            setPadding(dp(10), dp(10), dp(14), dp(10))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f)
+            setPadding(dp(10), dp(9), dp(12), dp(9))
             setOnClickListener {
                 dismissMenu()
-                toggleMicFromOrb()
+                toggleMicFromDock()
             }
         }
 
-        val divider = View(this).apply {
-            setBackgroundColor(Color.parseColor("#26FFFFFF"))
-        }
+        val divider = View(this).apply { setBackgroundColor(Color.parseColor("#22FFFFFF")) }
 
         val closeOrbRow = TextView(this).apply {
-            text = "✖  Close Orb"
+            text = "✖  Hide Floating Icon"
             setTextColor(Color.parseColor("#FFFF6B8B"))
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
-            setPadding(dp(10), dp(10), dp(14), dp(10))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f)
+            setPadding(dp(10), dp(9), dp(12), dp(9))
             setOnClickListener {
                 dismissMenu()
-                closeOrbFromMenu()
+                closeDockFromMenu()
             }
         }
 
+        menuCard.addView(askHereRow)
+        menuCard.addView(div0, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(1)))
         menuCard.addView(openAppRow)
         menuCard.addView(dividerTop, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(1)))
         menuCard.addView(micToggleRow)
         menuCard.addView(divider, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(1)))
         menuCard.addView(closeOrbRow)
 
-        val menuWidth = dp(172)
+        val menuWidth = dp(182)
         val onRightHalf = curParams.x > screenW / 2
         val menuX = if (onRightHalf) {
             (curParams.x - menuWidth - dp(8)).coerceAtLeast(dp(12))
         } else {
-            (curParams.x + dp(82)).coerceAtMost((screenW - menuWidth - dp(12)).coerceAtLeast(dp(12)))
+            (curParams.x + dp(62)).coerceAtMost((screenW - menuWidth - dp(12)).coerceAtLeast(dp(12)))
         }
-        val menuY = curParams.y.coerceIn(dp(40), (screenH - dp(150)).coerceAtLeast(dp(40)))
+        val menuY = curParams.y.coerceIn(dp(40), (screenH - dp(190)).coerceAtLeast(dp(40)))
 
         val cardParams = FrameLayout.LayoutParams(menuWidth, FrameLayout.LayoutParams.WRAP_CONTENT).apply {
             gravity = Gravity.TOP or Gravity.START
@@ -596,7 +961,7 @@ class FloatingOrbService : Service() {
         menuBackdrop = null
     }
 
-    private fun toggleMicFromOrb() {
+    private fun toggleMicFromDock() {
         val nextMicOn = !isMicActive(currentState)
         serviceScope.launch {
             if (nextMicOn && !hasRecordAudioPermission()) {
@@ -613,7 +978,7 @@ class FloatingOrbService : Service() {
             )
             currentState = updated
             prefs.saveSettings(updated)
-            applyOrbVisualState()
+            applyDockVisualState()
             updateNotification()
             if (nextMicOn) {
                 ZoyaVoiceService.sendAction(applicationContext, ZoyaVoiceService.ACTION_START_LISTENING)
@@ -623,12 +988,12 @@ class FloatingOrbService : Service() {
         }
     }
 
-    private fun closeOrbFromMenu() {
+    private fun closeDockFromMenu() {
         serviceScope.launch {
             val updated = currentState.copy(floatingOrbOverlay = false)
             currentState = updated
             prefs.saveSettings(updated)
-            removeOrbAndMenu()
+            removeAllOverlays()
             stopSelf()
         }
     }
@@ -638,61 +1003,20 @@ class FloatingOrbService : Service() {
         orbAvatarImage?.setImageResource(avatarSpec.drawableRes)
     }
 
-    private fun applyOrbVisualState() {
+    private fun applyDockVisualState() {
         val micOn = isMicActive(currentState)
         val speaking = orbIsSpeaking
         val listening = micOn && (orbIsListening || hasRecordAudioPermission())
         val sleeping = !speaking && !listening
-        val use3D = currentState.orb3DEnabled
 
         pulseAnimator?.cancel()
-        tilt3DAnimator?.cancel()
-        waveAnimator?.cancel()
 
         when {
             speaking -> {
-                // Speaking state: animated Orange-Pink Wave
                 orbRoot?.animate()?.scaleX(1.04f)?.scaleY(1.04f)?.alpha(1.0f)?.setDuration(180L)?.start()
                 orbAvatarImage?.alpha = 1.0f
-                orbGlowRing?.visibility = View.VISIBLE
-                orbWaveView?.visibility = View.VISIBLE
-                orbBorderDrawable?.setStroke(dp(3), Color.parseColor("#FFFF6A1A"))
+                orbBorderDrawable?.setStroke(dp(2) + 1, Color.parseColor("#FFFF6A1A"))
                 orbStatusDotDrawable?.setColor(Color.parseColor("#FFFF6A1A"))
-
-                waveAnimator = ValueAnimator.ofFloat(0f, (2f * PI).toFloat()).apply {
-                    duration = 880L
-                    repeatCount = ValueAnimator.INFINITE
-                    interpolator = AccelerateDecelerateInterpolator()
-                    addUpdateListener { anim ->
-                        val phase = anim.animatedValue as Float
-                        orbWaveView?.updatePhase(phase)
-                        val waveScale = 1.0f + 0.06f * kotlin.math.abs(sin(phase))
-                        orbBorderFrame?.scaleX = waveScale
-                        orbBorderFrame?.scaleY = waveScale
-                    }
-                    start()
-                }
-                orbGlowRing?.animate()?.alpha(0.95f)?.setDuration(180L)?.start()
-                if (use3D) {
-                    orbAvatarImage?.let { img ->
-                        img.cameraDistance = 12f * resources.displayMetrics.density * 100f
-                        tilt3DAnimator = ObjectAnimator.ofFloat(img, View.ROTATION_Y, -10f, 10f, -10f).apply {
-                            duration = 2200L
-                            repeatCount = ObjectAnimator.INFINITE
-                            interpolator = AccelerateDecelerateInterpolator()
-                            start()
-                        }
-                    }
-                }
-            }
-            listening -> {
-                // Listening state: gentle soft breathing pulse
-                orbWaveView?.visibility = View.INVISIBLE
-                orbRoot?.animate()?.scaleX(1.0f)?.scaleY(1.0f)?.alpha(1.0f)?.setDuration(220L)?.start()
-                orbAvatarImage?.alpha = 1.0f
-                orbGlowRing?.visibility = View.VISIBLE
-                orbBorderDrawable?.setStroke(dp(3), Color.parseColor("#FFFF4DA6"))
-                orbStatusDotDrawable?.setColor(Color.parseColor("#10B981"))
 
                 orbBorderFrame?.let { frame ->
                     pulseAnimator = ObjectAnimator.ofPropertyValuesHolder(
@@ -700,123 +1024,60 @@ class FloatingOrbService : Service() {
                         PropertyValuesHolder.ofFloat(View.SCALE_X, 1.0f, 1.07f, 1.0f),
                         PropertyValuesHolder.ofFloat(View.SCALE_Y, 1.0f, 1.07f, 1.0f)
                     ).apply {
-                        duration = 1800L
+                        duration = 750L
                         repeatCount = ObjectAnimator.INFINITE
                         interpolator = AccelerateDecelerateInterpolator()
                         start()
                     }
                 }
-                orbGlowRing?.let { glow ->
-                    glow.animate().alpha(0.85f).setDuration(220L).start()
-                }
-                if (use3D) {
-                    orbAvatarImage?.let { img ->
-                        img.cameraDistance = 12f * resources.displayMetrics.density * 100f
-                        tilt3DAnimator = ObjectAnimator.ofFloat(img, View.ROTATION_Y, -8f, 8f, -8f).apply {
-                            duration = 3400L
-                            repeatCount = ObjectAnimator.INFINITE
-                            interpolator = AccelerateDecelerateInterpolator()
-                            start()
-                        }
+                overlayMicBg?.setColor(Color.parseColor("#44FF6A1A"))
+            }
+            listening -> {
+                orbRoot?.animate()?.scaleX(1.0f)?.scaleY(1.0f)?.alpha(1.0f)?.setDuration(200L)?.start()
+                orbAvatarImage?.alpha = 1.0f
+                orbBorderDrawable?.setStroke(dp(2), Color.parseColor("#FFFF4DA6"))
+                orbStatusDotDrawable?.setColor(Color.parseColor("#10B981"))
+
+                orbBorderFrame?.let { frame ->
+                    pulseAnimator = ObjectAnimator.ofPropertyValuesHolder(
+                        frame,
+                        PropertyValuesHolder.ofFloat(View.SCALE_X, 1.0f, 1.04f, 1.0f),
+                        PropertyValuesHolder.ofFloat(View.SCALE_Y, 1.0f, 1.04f, 1.0f)
+                    ).apply {
+                        duration = 1900L
+                        repeatCount = ObjectAnimator.INFINITE
+                        interpolator = AccelerateDecelerateInterpolator()
+                        start()
                     }
-                } else {
-                    orbAvatarImage?.rotationY = 0f
                 }
+                overlayMicBg?.setColor(Color.parseColor("#38FF4DA6"))
             }
             else -> {
-                // Sleeping / Mic OFF state -> Smaller & dim
-                orbWaveView?.visibility = View.INVISIBLE
-                orbRoot?.animate()?.scaleX(0.78f)?.scaleY(0.78f)?.alpha(if (sleeping) 0.48f else 0.62f)?.setDuration(260L)?.start()
-                orbAvatarImage?.alpha = 0.65f
-                orbAvatarImage?.rotationY = 0f
+                orbRoot?.animate()?.scaleX(0.86f)?.scaleY(0.86f)?.alpha(if (sleeping) 0.56f else 0.72f)?.setDuration(240L)?.start()
+                orbAvatarImage?.alpha = 0.72f
                 orbBorderFrame?.scaleX = 1f
                 orbBorderFrame?.scaleY = 1f
-                orbGlowRing?.visibility = View.INVISIBLE
-                orbBorderDrawable?.setStroke(dp(3), Color.parseColor("#FF6B7280"))
+                orbBorderDrawable?.setStroke(dp(2), Color.parseColor("#FF6B7280"))
                 orbStatusDotDrawable?.setColor(Color.parseColor("#FF6B7280"))
+                overlayMicBg?.setColor(Color.parseColor("#24FFFFFF"))
             }
         }
     }
 
-    private fun removeOrbAndMenu() {
+    private fun removeAllOverlays() {
         pulseAnimator?.cancel()
-        tilt3DAnimator?.cancel()
-        waveAnimator?.cancel()
         snapAnimator?.cancel()
         dismissMenu()
+        dismissInPlacePanel()
         val view = orbRoot ?: return
         runCatching { windowManager?.removeView(view) }
         orbRoot = null
         orbParams = null
-        orbWaveView = null
-        orbGlowRing = null
         orbBorderFrame = null
         orbBorderDrawable = null
         orbAvatarImage = null
         orbStatusDot = null
         orbStatusDotDrawable = null
-    }
-
-    private inner class OrbWaveView(context: Context) : View(context) {
-        private var phase: Float = 0f
-        private val ringPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            style = Paint.Style.STROKE
-            strokeCap = Paint.Cap.ROUND
-        }
-        private val arcRect = RectF()
-        private var sweepShader: SweepGradient? = null
-
-        fun updatePhase(newPhase: Float) {
-            phase = newPhase
-            invalidate()
-        }
-
-        override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
-            super.onSizeChanged(w, h, oldw, oldh)
-            if (w > 0 && h > 0) {
-                sweepShader = SweepGradient(
-                    w / 2f,
-                    h / 2f,
-                    intArrayOf(
-                        Color.parseColor("#FFFF6A1A"),
-                        Color.parseColor("#FFFF4DA6"),
-                        Color.parseColor("#FFFF8A00"),
-                        Color.parseColor("#FFFF2A85"),
-                        Color.parseColor("#FFFF6A1A")
-                    ),
-                    null
-                )
-            }
-        }
-
-        override fun onDraw(canvas: Canvas) {
-            super.onDraw(canvas)
-            val cx = width / 2f
-            val cy = height / 2f
-            val maxR = minOf(cx, cy) - dp(2)
-            val baseR = dp(32).toFloat()
-
-            val wave1Progress = ((sin(phase.toDouble()) + 1.0) / 2.0).toFloat()
-            val wave2Progress = ((sin((phase + PI * 0.7).toDouble()) + 1.0) / 2.0).toFloat()
-
-            // Expanding Orange-Pink Wave Ring 1
-            ringPaint.shader = sweepShader
-            ringPaint.strokeWidth = dp(3).toFloat()
-            ringPaint.alpha = (210 * (1f - wave1Progress * 0.65f)).toInt().coerceIn(40, 230)
-            val r1 = baseR + (maxR - baseR) * wave1Progress
-            canvas.drawCircle(cx, cy, r1, ringPaint)
-
-            // Secondary Orange-Pink Ripple Wave Ring 2
-            ringPaint.strokeWidth = dp(2).toFloat()
-            ringPaint.alpha = (180 * (1f - wave2Progress * 0.7f)).toInt().coerceIn(30, 200)
-            val r2 = baseR + (maxR - baseR) * wave2Progress
-            arcRect.set(cx - r2, cy - r2, cx + r2, cy + r2)
-            canvas.save()
-            canvas.rotate((phase * 180f / PI.toFloat()), cx, cy)
-            canvas.drawArc(arcRect, 0f, 150f, false, ringPaint)
-            canvas.drawArc(arcRect, 180f, 150f, false, ringPaint)
-            canvas.restore()
-        }
     }
 
     private fun dp(value: Int): Int {
@@ -860,8 +1121,22 @@ class FloatingOrbService : Service() {
             val inst = activeInstance ?: return
             inst.mainHandler.post {
                 if (inst.orbRoot != null) {
-                    inst.applyOrbVisualState()
+                    inst.applyDockVisualState()
                 }
+            }
+        }
+
+        fun showOverlayStatus(status: String) {
+            val inst = activeInstance ?: return
+            inst.mainHandler.post {
+                inst.updateOverlayStatus(status)
+            }
+        }
+
+        fun showOverlayReply(reply: String) {
+            val inst = activeInstance ?: return
+            inst.mainHandler.post {
+                inst.updateOverlayReply(reply)
             }
         }
 

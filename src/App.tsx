@@ -98,6 +98,7 @@ import {
   pickFreshVidmateTrackIndex,
   pickNaturalAlertSpeech,
   playGentleReminderChime,
+  playWakeBeep,
   resolvePlayStoreAppMeta,
   showBrowserReminderNotification,
   speakCallerAnnouncement,
@@ -175,7 +176,7 @@ import {
 
 const STORAGE_KEY = 'zoya_ai_v47_state';
 const ZOYA_MEMORY_FILE_KEY = 'Zoya Memory';
-const ZOYA_CUTE_VOICE_RESTORED_V1_KEY = 'zoya_cute_voice_restored_v1';
+const ZOYA_CUTE_VOICE_RESTORED_V1_KEY = 'zoya_preview_voice_v2';
 const LAST_INTERACTION_KEY = 'zoya_last_user_interaction_ms';
 const INACTIVITY_NOTIFIED_KEY = 'zoya_inactivity_notified_for_ms';
 const MODEL_STORAGE_KEY = 'zoya_selected_model';
@@ -253,12 +254,12 @@ function loadInitialSettings(): ZoyaPersistentSettings {
           ? parsed.chatMessages
           : DEFAULT_INITIAL_CHAT_MESSAGES,
       memories: migratedMemories,
-      cuteVoiceEnabled: shouldRestoreCuteVoice ? true : (parsed.cuteVoiceEnabled ?? true),
-      systemVoiceHindiEnabled: shouldRestoreCuteVoice ? false : (parsed.systemVoiceHindiEnabled ?? false),
+      cuteVoiceEnabled: true,
+      systemVoiceHindiEnabled: false,
       naturalPauseEnabled: shouldRestoreCuteVoice ? true : (parsed.naturalPauseEnabled ?? true),
-      geminiTtsEnabled: shouldRestoreCuteVoice ? false : (parsed.geminiTtsEnabled ?? false),
-      geminiVoiceName: parsed.geminiVoiceName || 'Achernar',
-      preferredTtsVoiceName: parsed.preferredTtsVoiceName || '',
+      geminiTtsEnabled: shouldRestoreCuteVoice ? true : (parsed.geminiTtsEnabled ?? true),
+      geminiVoiceName: shouldRestoreCuteVoice ? 'Achernar' : (parsed.geminiVoiceName || 'Achernar'),
+      preferredTtsVoiceName: shouldRestoreCuteVoice ? '' : (parsed.preferredTtsVoiceName || ''),
       voicePersonality: parsed.voicePersonality || 'Soft and Gentle',
       voiceTone: parsed.voiceTone || 'Sweet, warm, calm and friendly',
       speechRate: shouldRestoreCuteVoice
@@ -1041,16 +1042,18 @@ export default function App() {
         setIsSpeaking(false);
         // LIA continuous loop: never stop after speaking — immediately keep listening!
         if (alwaysListeningRef.current) {
-          activateConversationWindow(120);
-          setLastTranscript(VOICE_LISTENING_PROMPT);
+          if (!wakeWordEnabledRef.current) {
+            activateConversationWindow(120);
+          }
+          setLastTranscript(wakeWordEnabledRef.current ? 'Hey Siri bol kar commands do...' : VOICE_LISTENING_PROMPT);
           scheduleContinuousMic(400);
         }
       },
       settings.cuteVoiceEnabled ?? true,
       {
         naturalPause: settings.naturalPauseEnabled ?? true,
-        systemVoiceHindi: settings.systemVoiceHindiEnabled ?? false,
-        geminiTtsEnabled: settings.geminiTtsEnabled ?? false,
+        systemVoiceHindi: false,
+        geminiTtsEnabled: settings.geminiTtsEnabled ?? true,
         voiceName: settings.geminiVoiceName || 'Achernar',
         preferredTtsVoiceName: settings.preferredTtsVoiceName || '',
         personality: settings.voicePersonality || 'Soft and Gentle',
@@ -1085,8 +1088,8 @@ export default function App() {
         }
       },
       {
-        systemVoiceHindi: settings.systemVoiceHindiEnabled ?? false,
-        geminiTtsEnabled: settings.geminiTtsEnabled ?? false,
+        systemVoiceHindi: false,
+        geminiTtsEnabled: settings.geminiTtsEnabled ?? true,
         voiceName: settings.geminiVoiceName || 'Achernar',
         personality: settings.voicePersonality || 'Soft and Gentle',
         tone: settings.voiceTone || 'Sweet, warm, calm and friendly',
@@ -3274,7 +3277,7 @@ export default function App() {
     }
     isThinkingRef.current = false;
     setIsThinking(false);
-    if (alwaysListeningRef.current) {
+    if (alwaysListeningRef.current && !wakeWordEnabledRef.current) {
       activateConversationWindow(120);
     }
     // Reply format: write text to state/UI first, then speak the exact same text immediately
@@ -3458,6 +3461,15 @@ export default function App() {
           bannerCommand: bannerCmd,
           skipSpeech: immediateAction === 'find_my_phone',
         });
+        if (
+          immediateAction.startsWith('youtube_search:') ||
+          immediateAction.startsWith('play_video:') ||
+          immediateAction.startsWith('play_music:') ||
+          immediateAction.startsWith('vidmate')
+        ) {
+          conversationDeadlineRef.current = 0;
+          setConversationSecondsLeft(0);
+        }
         return;
       } catch {
         // Never let optional local action errors block Chat Reply
@@ -3612,22 +3624,32 @@ export default function App() {
     const cleanName = assistantName.trim().toLowerCase() || 'zoya';
     const escaped = cleanName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
     const wakeRegex = new RegExp(
-      `^(?:hey|he|hi|hello|ok|okay|oye|sun|suno)?\\s*(?:${escaped}|siri|seeri|shiri|zoya|jiya|joya|सिरी|सीरी|जोया|ज़ोया)[,!?.:\\s]*`,
+      `^(?:hey|he|hi|hello|ok|okay|oye|suno)?\\s*(?:${escaped}|siri|seeri|shiri|seri|zoya|joya|सिरी|सीरी|जोया|ज़ोया)[,!?.:\\s]*`,
       'i'
     );
-    const lowerSpoken = spoken.toLowerCase();
-    const containsAlias =
-      lowerSpoken.includes('hey siri') ||
-      lowerSpoken.includes('हे सिरी') ||
-      lowerSpoken.includes('हे सीरी') ||
-      lowerSpoken.includes(`hey ${cleanName}`) ||
-      lowerSpoken.includes('hey zoya') ||
-      wakeRegex.test(spoken.trim());
-
-    if (!containsAlias) {
-      return { matched: false, remainder: spoken.trim() };
+    const trimmedSpoken = spoken.trim();
+    const lowerSpoken = trimmedSpoken.toLowerCase();
+    const strictPhrases = [
+      'hey siri', 'he siri', 'a siri', 'hi siri', 'ok siri', 'okay siri', 'hello siri',
+      'hey seeri', 'hey shiri', 'hey seri', 'हे सिरी', 'हे सीरी', 'हाय सिरी', 'ओके सिरी',
+      `hey ${cleanName}`, `hi ${cleanName}`, `ok ${cleanName}`, `okay ${cleanName}`, `suno ${cleanName}`,
+      'hey zoya', 'hi zoya', 'ok zoya', 'okay zoya', 'suno zoya', 'हे जोया', 'सुनो जोया',
+    ];
+    let matchedPrefix = false;
+    for (const phrase of strictPhrases) {
+      const idx = lowerSpoken.indexOf(phrase);
+      if (idx >= 0) {
+        const prefixWords = lowerSpoken.slice(0, idx).trim().split(/\s+/).filter(Boolean).length;
+        if (prefixWords <= 2) {
+          matchedPrefix = true;
+          break;
+        }
+      }
     }
-    const remainder = spoken.trim().replace(wakeRegex, '').trim();
+    if (!matchedPrefix && !wakeRegex.test(trimmedSpoken)) {
+      return { matched: false, remainder: trimmedSpoken };
+    }
+    const remainder = trimmedSpoken.replace(wakeRegex, '').trim();
     return { matched: true, remainder };
   };
 
@@ -3683,13 +3705,14 @@ export default function App() {
           const inConversation = conversationDeadlineRef.current > Date.now();
 
           if (matched) {
-            activateConversationWindow(120);
+            activateConversationWindow(15);
             triggerVoiceUnderstoodAck();
+            playWakeBeep();
             if (!remainder) {
-              const wakeReply = 'Haan Babu, bolo kya keh rahe ho? ❤️';
-              setVoiceBanner({ userCommand: spoken, zoyaReply: wakeReply });
-              setLastReply(wakeReply);
-              speakRef.current(wakeReply);
+              // Beep once and listen silently for the command
+              setLastTranscript('Bolo, sun rahi hu...');
+              setVoiceBanner({ userCommand: spoken, zoyaReply: 'Beep • Sun rahi hu...' });
+              scheduleContinuousMic(220);
             } else {
               sendMessageRef.current(remainder);
             }
@@ -3697,7 +3720,7 @@ export default function App() {
           }
 
           if (inConversation || !wakeWordEnabledRef.current) {
-            activateConversationWindow(120);
+            activateConversationWindow(15);
             triggerVoiceUnderstoodAck();
             sendMessageRef.current(spoken);
             return;
@@ -4156,6 +4179,37 @@ export default function App() {
               speak(reply);
               return reply;
             }}
+            onActivatePreviewVoice={() => {
+              const charName = settings.assistantName || 'Zoya';
+              const firstName = settings.userName.split(/\s+/)[0] || 'Suraj';
+              updateSettings({
+                geminiTtsEnabled: true,
+                cuteVoiceEnabled: true,
+                systemVoiceHindiEnabled: false,
+                naturalPauseEnabled: true,
+                geminiVoiceName: 'Achernar',
+                preferredTtsVoiceName: '',
+                speechRate: 0.9,
+                speechPitch: 1.08,
+              });
+              const msg = `Haan Babu, ab meri Preview wali cute awaaz lag gayi hai — main ${charName} hu, bolo ${firstName} kya help karu? ❤️`;
+              showStatusToast('Preview Wali Voice lag gayi (0.90x · Pitch 1.08) ✨');
+              setVoiceTestStatus('Preview Wali Voice Active ✨');
+              speakCute(msg, settings.selectedLanguage, {
+                rate: 0.9,
+                pitch: 1.08,
+                naturalPause: true,
+                systemVoiceHindi: false,
+                geminiTtsEnabled: true,
+                voiceName: 'Achernar',
+                preferredTtsVoiceName: '',
+                personality: settings.voicePersonality || 'Soft and Gentle',
+                tone: settings.voiceTone || 'Sweet, warm, calm and friendly',
+                onStart: () => setIsSpeaking(true),
+                onEnd: () => setIsSpeaking(false),
+                onStatus: (_ok, info) => setVoiceTestStatus(info),
+              });
+            }}
           />
         )}
         {screen === 'SCREEN_SCANNER' && (
@@ -4339,6 +4393,14 @@ export default function App() {
             onSelectAvatar={(id) => updateSettings({ selectedAvatarId: id })}
             onToggle3D={(v) => updateSettings({ orb3DEnabled: v })}
             onToggleFloating={(v) => updateSettings({ floatingOrbOverlay: v })}
+            onToggleSiriMode={(v) => {
+              if (v) playWakeBeep();
+              updateSettings({
+                wakeWordEnabled: v,
+                alwaysListeningEnabled: v,
+                floatingOrbOverlay: v ? true : settings.floatingOrbOverlay,
+              });
+            }}
           />
         )}
         {screen === 'EDGE_LIGHTING' && (
@@ -4564,20 +4626,16 @@ export default function App() {
               const firstName = settings.userName.split(/\s+/)[0] || 'Suraj';
               const charName = settings.assistantName || 'Zoya';
               const sample =
-                settings.selectedLanguage === 'English' && !(settings.systemVoiceHindiEnabled ?? false)
+                settings.selectedLanguage === 'English'
                   ? `Hi ${firstName}, I am ${charName}. Take a gentle breath... I am right here beside you, ready to help.`
                   : `Hii ${firstName} Boss... kaise ho aap? Main ${charName} hu, aapki pyaari dost — bolo aaj kya karna hai?`;
-              setVoiceTestStatus(
-                (settings.systemVoiceHindiEnabled ?? false)
-                  ? 'Speaking via System Voice (Hindi • hi-IN)...'
-                  : 'Speaking via Built-in Indian Female Voice...'
-              );
+              setVoiceTestStatus('Speaking via Preview Cute Voice...');
               speakCute(sample, settings.selectedLanguage, {
                 rate: settings.speechRate,
                 pitch: settings.speechPitch,
                 naturalPause: settings.naturalPauseEnabled ?? true,
-                systemVoiceHindi: settings.systemVoiceHindiEnabled ?? false,
-                geminiTtsEnabled: settings.geminiTtsEnabled ?? false,
+                systemVoiceHindi: false,
+                geminiTtsEnabled: settings.geminiTtsEnabled ?? true,
                 voiceName: settings.geminiVoiceName || 'Achernar',
                 preferredTtsVoiceName: settings.preferredTtsVoiceName || '',
                 personality: settings.voicePersonality || 'Soft and Gentle',
@@ -4589,11 +4647,7 @@ export default function App() {
             }}
             onTestHindiCute={() => {
               const firstName = settings.userName.split(/\s+/)[0] || 'Suraj';
-              setVoiceTestStatus(
-                (settings.systemVoiceHindiEnabled ?? false)
-                  ? 'Speaking via System Voice (Hindi • hi-IN)...'
-                  : 'Speaking Hindi / Hinglish...'
-              );
+              setVoiceTestStatus('Speaking Hindi / Hinglish (Preview Cute Voice)...');
               speakCute(
                 `Namaste ${firstName} Boss... aaj ka mausam kitna pyara hai na? Boliye, main aapki kya madad karu?`,
                 'hindi',
@@ -4601,8 +4655,8 @@ export default function App() {
                   rate: settings.speechRate,
                   pitch: settings.speechPitch,
                   naturalPause: settings.naturalPauseEnabled ?? true,
-                  systemVoiceHindi: settings.systemVoiceHindiEnabled ?? false,
-                  geminiTtsEnabled: settings.geminiTtsEnabled ?? false,
+                  systemVoiceHindi: false,
+                  geminiTtsEnabled: settings.geminiTtsEnabled ?? true,
                   voiceName: settings.geminiVoiceName || 'Achernar',
                   preferredTtsVoiceName: settings.preferredTtsVoiceName || '',
                   personality: settings.voicePersonality || 'Soft and Gentle',
@@ -4623,8 +4677,8 @@ export default function App() {
                   rate: settings.speechRate,
                   pitch: settings.speechPitch,
                   naturalPause: settings.naturalPauseEnabled ?? true,
-                  systemVoiceHindi: settings.systemVoiceHindiEnabled ?? false,
-                  geminiTtsEnabled: settings.geminiTtsEnabled ?? false,
+                  systemVoiceHindi: false,
+                  geminiTtsEnabled: settings.geminiTtsEnabled ?? true,
                   voiceName: settings.geminiVoiceName || 'Achernar',
                   preferredTtsVoiceName: settings.preferredTtsVoiceName || '',
                   personality: settings.voicePersonality || 'Soft and Gentle',
@@ -4809,7 +4863,7 @@ export default function App() {
         />
       )}
 
-      {/* Floating Orb Bubble */}
+      {/* Riya-Style Compact Floating Dock + In-Place Mini Bar */}
       {settings.floatingOrbOverlay && (
         <FloatingOrbBubble
           avatar={avatar}
@@ -4818,22 +4872,23 @@ export default function App() {
           alwaysListening={settings.alwaysListeningEnabled}
           isSpeaking={isSpeaking}
           isListening={isListening || settings.alwaysListeningEnabled || settings.wakeWordEnabled || conversationSecondsLeft > 0}
-          orb3DEnabled={settings.orb3DEnabled}
+          orb3DEnabled={false}
           conversationSeconds={conversationSecondsLeft}
+          lastReply={lastReply}
           onClick={() => {
             micBlockedRef.current = false;
             stopZoyaSpeech();
             isSpeakingRef.current = false;
             setIsSpeaking(false);
+            playWakeBeep();
             activateConversationWindow(120);
-            const orbReply = 'Haan Babu, bolo na ❤️';
-            setVoiceBanner({ userCommand: 'Zoya Orb', zoyaReply: orbReply });
-            setLastReply(orbReply);
-            speakRef.current(orbReply);
+            setLastTranscript('Bolo, sun rahi hu...');
+            setVoiceBanner({ userCommand: 'iPhone Siri Mode', zoyaReply: 'Beep • Sun rahi hu...' });
             if (!isListening) {
-              scheduleContinuousMic(900);
+              scheduleContinuousMic(220);
             }
           }}
+          onSendMessage={(msg) => sendMessageRef.current(msg)}
           onOpenChat={() => {
             if (screen !== 'HOME') navigateTo('HOME');
           }}

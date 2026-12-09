@@ -218,7 +218,7 @@ export const DEFAULT_PERSISTENT_STATE: ZoyaPersistentSettings = {
   cuteVoiceEnabled: true,
   systemVoiceHindiEnabled: false,
   naturalPauseEnabled: true,
-  geminiTtsEnabled: false,
+  geminiTtsEnabled: true,
   geminiVoiceName: 'Achernar',
   preferredTtsVoiceName: '',
   voicePersonality: 'Soft and Gentle',

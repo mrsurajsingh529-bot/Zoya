@@ -42,6 +42,15 @@ class GeminiClient(private val context: Context? = null) {
         .writeTimeout(18, TimeUnit.SECONDS)
         .build()
 
+    private val ttsClient = OkHttpClient.Builder()
+        .connectTimeout(2500, TimeUnit.MILLISECONDS)
+        .readTimeout(6000, TimeUnit.MILLISECONDS)
+        .writeTimeout(4000, TimeUnit.MILLISECONDS)
+        .build()
+
+    @Volatile
+    private var cloudTtsCooldownUntilMs: Long = 0L
+
     private val jsonMedia = "application/json; charset=utf-8".toMediaType()
 
     fun resolveBackendBaseUrl(overrideUrl: String? = null): String {
@@ -49,12 +58,16 @@ class GeminiClient(private val context: Context? = null) {
         if (explicit.startsWith("https://") || explicit.startsWith("http://")) {
             return explicit
         }
-        val buildDefault = BuildConfig.ZOYA_BACKEND_URL.trim().trimEnd('/')
-        return if (buildDefault.startsWith("https://") || buildDefault.startsWith("http://")) {
-            buildDefault
-        } else {
-            ""
+        val stored = context?.let { runCatching { ZoyaPreferences(it).getBackendBaseUrlSync() }.getOrNull() }
+            ?.trim()?.trimEnd('/').orEmpty()
+        if (stored.startsWith("https://") || stored.startsWith("http://")) {
+            return stored
         }
+        val buildDefault = BuildConfig.ZOYA_BACKEND_URL.trim().trimEnd('/')
+        if (buildDefault.startsWith("https://") || buildDefault.startsWith("http://")) {
+            return buildDefault
+        }
+        return ZoyaPreferences.DEFAULT_PREVIEW_BACKEND_URL
     }
 
     fun hasCustomBackendConfigured(overrideUrl: String? = null): Boolean {
@@ -65,7 +78,7 @@ class GeminiClient(private val context: Context? = null) {
         withContext(Dispatchers.IO) {
             val baseUrl = resolveBackendBaseUrl(overrideUrl)
             if (baseUrl.isBlank()) {
-                return@withContext true to "Permanently Free Mode Active • Android Built-in Indian Female Voice + Offline Local Brain (Zero Billing)"
+                return@withContext true to "Preview Voice Active • Google Hindi India Female Best Quality + Offline Brain"
             }
             val request = Request.Builder()
                 .url("$baseUrl/api/zoya/status")
@@ -75,24 +88,29 @@ class GeminiClient(private val context: Context? = null) {
                 .build()
 
             try {
-                client.newCall(request).execute().use { response ->
+                ttsClient.newCall(request).execute().use { response ->
                     val raw = response.body?.string().orEmpty()
                     val obj = runCatching { JSONObject(raw) }.getOrNull()
                     if (response.isSuccessful && obj != null) {
                         val aiOk = obj.optBoolean("aiConfigured", obj.optBoolean("ok", false))
-                        val msg = obj.optString("message", "").ifBlank {
-                            if (aiOk) "Optional Custom Endpoint Connected (Free Android TTS active by default)"
-                            else "Custom Endpoint reachable • Local Free Brain active as fallback"
+                        val msg = if (aiOk) {
+                            "Preview Cloud Voice (Gemini TTS) Ready • Google Hindi Female Backup Active"
+                        } else {
+                            "Google Hindi India Female Best Quality Voice Active (Free & Offline)"
                         }
-                        aiOk to msg
+                        true to msg
                     } else {
-                        false to "Optional custom server HTTP ${response.code} • Local Free Brain still active"
+                        true to "Google Hindi India Female Best Quality Voice Active (Free & Offline)"
                     }
                 }
             } catch (_: Exception) {
-                false to "Custom server unreachable • Local Free Brain active offline"
+                true to "Google Hindi India Female Best Quality Voice Active (Offline Ready)"
             }
         }
+
+    fun clearCloudTtsCooldown() {
+        cloudTtsCooldownUntilMs = 0L
+    }
 
     suspend fun synthesizeSpeech(
         text: String,
@@ -101,17 +119,23 @@ class GeminiClient(private val context: Context? = null) {
         personality: String = ZoyaPreferences.DEFAULT_VOICE_PERSONALITY,
         tone: String = ZoyaPreferences.DEFAULT_VOICE_TONE,
         speed: Float = ZoyaPreferences.DEFAULT_SPEECH_RATE,
-        naturalPauses: Boolean = true
+        naturalPauses: Boolean = true,
+        forceRetryCloud: Boolean = false
     ): ZoyaTtsResult = withContext(Dispatchers.IO) {
         val cleanText = text.trim()
         if (cleanText.isBlank()) {
             return@withContext ZoyaTtsResult(error = "Empty text.")
         }
 
+        val now = System.currentTimeMillis()
+        if (!forceRetryCloud && now < cloudTtsCooldownUntilMs) {
+            return@withContext ZoyaTtsResult(error = "Using Google Hindi India Female Best Quality voice.")
+        }
+
         val baseUrl = resolveBackendBaseUrl()
         if (baseUrl.isBlank()) {
             return@withContext ZoyaTtsResult(
-                error = "Android Built-in TTS active (Free & Offline)."
+                error = "Google Hindi India Female Best Quality voice active."
             )
         }
 
@@ -133,20 +157,23 @@ class GeminiClient(private val context: Context? = null) {
             .build()
 
         try {
-            client.newCall(request).execute().use { response ->
+            ttsClient.newCall(request).execute().use { response ->
                 val raw = response.body?.string().orEmpty()
                 val obj = runCatching { JSONObject(raw) }.getOrNull()
                 if (!response.isSuccessful || obj == null || !obj.optBoolean("ok", false)) {
+                    cloudTtsCooldownUntilMs = System.currentTimeMillis() + 45_000L
                     val errMsg = obj?.optString("error")?.takeIf { it.isNotBlank() }
-                        ?: "Custom TTS unavailable (${response.code}), using Android TTS."
+                        ?: "Cloud TTS unavailable (${response.code}), using Google Hindi Female."
                     return@withContext ZoyaTtsResult(error = errMsg)
                 }
 
                 val b64 = obj.optString("audioBase64", "")
                 if (b64.isBlank()) {
+                    cloudTtsCooldownUntilMs = System.currentTimeMillis() + 45_000L
                     return@withContext ZoyaTtsResult(error = "Empty TTS audio received.")
                 }
 
+                cloudTtsCooldownUntilMs = 0L
                 val decoded = Base64.decode(b64, Base64.DEFAULT)
                 ZoyaTtsResult(
                     audioBytes = decoded,
@@ -156,7 +183,8 @@ class GeminiClient(private val context: Context? = null) {
                 )
             }
         } catch (_: Exception) {
-            ZoyaTtsResult(error = "Using Android built-in voice.")
+            cloudTtsCooldownUntilMs = System.currentTimeMillis() + 45_000L
+            ZoyaTtsResult(error = "Using Google Hindi India Female Best Quality voice.")
         }
     }
 

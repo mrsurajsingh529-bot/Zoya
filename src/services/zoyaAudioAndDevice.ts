@@ -20,6 +20,49 @@ if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
   window.speechSynthesis.onvoiceschanged = warmVoices;
 }
 
+let lastWebWakeBeepMs = 0;
+
+export function playWakeBeep() {
+  if (typeof window === 'undefined') return;
+  const now = Date.now();
+  if (now - lastWebWakeBeepMs < 450) return;
+  lastWebWakeBeepMs = now;
+  try {
+    const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+    if (!AudioCtx) return;
+    const ctx = new AudioCtx();
+    const t0 = ctx.currentTime;
+
+    const osc1 = ctx.createOscillator();
+    const g1 = ctx.createGain();
+    osc1.type = 'sine';
+    osc1.frequency.setValueAtTime(520, t0);
+    g1.gain.setValueAtTime(0.001, t0);
+    g1.gain.exponentialRampToValueAtTime(0.16, t0 + 0.02);
+    g1.gain.exponentialRampToValueAtTime(0.001, t0 + 0.085);
+    osc1.connect(g1).connect(ctx.destination);
+    osc1.start(t0);
+    osc1.stop(t0 + 0.09);
+
+    const osc2 = ctx.createOscillator();
+    const g2 = ctx.createGain();
+    osc2.type = 'sine';
+    osc2.frequency.setValueAtTime(784, t0 + 0.1);
+    g2.gain.setValueAtTime(0.001, t0 + 0.1);
+    g2.gain.exponentialRampToValueAtTime(0.18, t0 + 0.12);
+    g2.gain.exponentialRampToValueAtTime(0.001, t0 + 0.195);
+    osc2.connect(g2).connect(ctx.destination);
+    osc2.start(t0 + 0.1);
+    osc2.stop(t0 + 0.21);
+
+    window.setTimeout(() => {
+      ctx.close().catch(() => {});
+    }, 320);
+  } catch {
+    // ignore audio chime failures
+  }
+}
+
 export function getCuteVoicePreset(language: TalkLanguage | 'hindi' | 'english' | 'urdu') {
   const key = language.toLowerCase();
   const langTag: 'hi-IN' | 'en-US' | 'ur-PK' =
@@ -457,25 +500,8 @@ export function speakCute(
   const effectiveRate = Math.max(0.6, Math.min(1.5, options?.rate ?? preset.rate));
   const effectivePitch = Math.max(0.75, Math.min(1.5, options?.pitch ?? preset.pitch));
   const volume = Math.max(0.5, Math.min(1, options?.volume ?? 1));
-  const useSystemVoiceHindi = options?.systemVoiceHindi ?? false;
-  const useGeminiTts = !useSystemVoiceHindi && (options?.geminiTtsEnabled ?? false);
-
-  if (useSystemVoiceHindi) {
-    options?.onStatus?.(true, 'Speaking via System Voice (Hindi • hi-IN)');
-    playBrowserFallbackUtterance(
-      cleaned,
-      'hi-IN',
-      1.0,
-      1.0,
-      volume,
-      sessionId,
-      options?.onStart,
-      options?.onEnd,
-      undefined,
-      true
-    );
-    return;
-  }
+  const useSystemVoiceHindi = false;
+  const useGeminiTts = options?.geminiTtsEnabled ?? true;
 
   if (!useGeminiTts) {
     const picked = selectBestBrowserVoice(preset.langTag, options?.preferredTtsVoiceName);
@@ -666,8 +692,8 @@ export function speakZoya(
     pitch: pitch ?? (cuteVoiceEnabled ? 1.08 : 1.0),
     volume: 1,
     naturalPause: extra?.naturalPause ?? true,
-    systemVoiceHindi: extra?.systemVoiceHindi ?? false,
-    geminiTtsEnabled: extra?.geminiTtsEnabled ?? false,
+    systemVoiceHindi: false,
+    geminiTtsEnabled: extra?.geminiTtsEnabled ?? true,
     voiceName: extra?.voiceName ?? 'Achernar',
     preferredTtsVoiceName: extra?.preferredTtsVoiceName ?? '',
     personality: extra?.personality ?? 'Soft and Gentle',
@@ -823,11 +849,11 @@ export function speakCallerAnnouncement(
   const combinedText = built.chunks.map((c) => c.text).filter(Boolean).join('. ').trim();
   speakCute(combinedText, language, {
     rate: cuteVoiceEnabled ? 0.9 : rate,
-    pitch: cuteVoiceEnabled ? 1.0 : pitch,
+    pitch: cuteVoiceEnabled ? 1.08 : pitch,
     volume: 1,
     naturalPause: true,
-    systemVoiceHindi: voiceOptions?.systemVoiceHindi ?? false,
-    geminiTtsEnabled: voiceOptions?.geminiTtsEnabled ?? false,
+    systemVoiceHindi: false,
+    geminiTtsEnabled: voiceOptions?.geminiTtsEnabled ?? true,
     voiceName: voiceOptions?.voiceName ?? 'Achernar',
     personality: voiceOptions?.personality ?? 'Soft and Gentle',
     tone: voiceOptions?.tone ?? 'Sweet, warm, calm and friendly',

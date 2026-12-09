@@ -233,11 +233,7 @@ fun SettingsScreen(
         SettingsMenuEntry("Good Morning Briefing", "roz subah Zoya ki awaaz", Icons.Rounded.WbSunny, AppScreen.GOOD_MORNING),
         SettingsMenuEntry(
             "Awaaz, Speed & Overlay",
-            if (state.systemVoiceHindiEnabled) {
-                "System Voice (Hindi • hi-IN) • Phone Rate ${String.format(Locale.US, "%.2fx", state.ttsReadiness.systemSpeechRate)}"
-            } else {
-                "${state.ttsReadiness.activeVoiceLabel} • ${String.format(Locale.US, "%.2fx", state.speechRate)} • Pitch ${String.format(Locale.US, "%.2f", state.speechPitch)}"
-            },
+            "${if (state.geminiTtsEnabled) "Preview Wali Voice (Cloud + Google Best)" else state.ttsReadiness.activeVoiceLabel} • ${String.format(Locale.US, "%.2fx", state.speechRate)} • Pitch ${String.format(Locale.US, "%.2f", state.speechPitch)}",
             Icons.Rounded.GraphicEq,
             AppScreen.VOICE_SPEED_OVERLAY
         ),
@@ -319,7 +315,7 @@ fun SettingsScreen(
                             fontWeight = FontWeight.Bold
                         )
 
-                        // 0. Voice: Ladki ki Awaaz (Built-in Free Soft Indian Female Voice)
+                        // 0. Preview Wali Voice (Gemini/Cloud TTS + Google Hindi India Female Best Quality)
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
                             modifier = Modifier.fillMaxWidth()
@@ -328,24 +324,23 @@ fun SettingsScreen(
                             Spacer(modifier = Modifier.width(10.dp))
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(
-                                    text = "Voice: Ladki ki Awaaz ${if (state.cuteVoiceEnabled && !state.systemVoiceHindiEnabled) "ON" else "OFF"}",
+                                    text = "Preview Wali Voice (Cute Awaaz)",
                                     color = Color.White,
                                     fontSize = 14.sp,
                                     fontWeight = FontWeight.SemiBold
                                 )
                                 Text(
-                                    text = if (state.systemVoiceHindiEnabled) {
-                                        "System Voice active • Tap ON to restore Soft Indian Female TTS"
-                                    } else {
-                                        "Built-in Android Indian Female TTS • ${String.format(Locale.US, "%.2fx", state.speechRate)} • Pitch ${String.format(Locale.US, "%.2f", state.speechPitch)}"
-                                    },
-                                    color = Color.White.copy(alpha = 0.6f),
+                                    text = "Cloud TTS + Google Hindi India Female Best Quality • ${String.format(Locale.US, "%.2fx", state.speechRate)} • Pitch ${String.format(Locale.US, "%.2f", state.speechPitch)}",
+                                    color = Color.White.copy(alpha = 0.68f),
                                     fontSize = 11.sp
                                 )
                             }
                             Switch(
-                                checked = state.cuteVoiceEnabled && !state.systemVoiceHindiEnabled,
-                                onCheckedChange = { viewModel.setCuteVoiceEnabled(it) },
+                                checked = state.cuteVoiceEnabled && state.geminiTtsEnabled,
+                                onCheckedChange = { enabled ->
+                                    if (enabled) viewModel.activatePreviewCuteVoice(speakSample = true)
+                                    else viewModel.setCuteVoiceEnabled(false)
+                                },
                                 colors = SwitchDefaults.colors(
                                     checkedThumbColor = Color.White,
                                     checkedTrackColor = Color(0xFF10B981)
@@ -353,38 +348,47 @@ fun SettingsScreen(
                             )
                         }
 
-                        // 1. Voice - System Voice (Hindi) (Optional Phone Google TTS Voice I-V)
+                        Button(
+                            onClick = { viewModel.activatePreviewCuteVoice(speakSample = true) },
+                            colors = ButtonDefaults.buttonColors(containerColor = theme.accent),
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Icon(Icons.Rounded.AutoAwesome, contentDescription = null, tint = Color.White, modifier = Modifier.size(16.dp))
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(
+                                text = "Preview Wali Voice Lagao ✨",
+                                color = Color.White,
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+
+                        // 1. Offline Google Best Quality Fallback Status (Kadak System TTS permanently disabled)
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
-                            modifier = Modifier.fillMaxWidth()
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(Color.White.copy(alpha = 0.04f))
+                                .clickable { viewModel.navigateTo(AppScreen.VOICE_SPEED_OVERLAY) }
+                                .padding(horizontal = 10.dp, vertical = 8.dp)
                         ) {
                             ZoyaIconBadge(icon = Icons.Rounded.GraphicEq, theme = theme)
                             Spacer(modifier = Modifier.width(10.dp))
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(
-                                    text = "Voice - System Voice (Hindi)",
+                                    text = "Google TTS Best Quality (Auto Backup)",
                                     color = Color.White,
-                                    fontSize = 14.sp,
+                                    fontSize = 13.5.sp,
                                     fontWeight = FontWeight.SemiBold
                                 )
                                 Text(
-                                    text = if (state.systemVoiceHindiEnabled) {
-                                        "ON • Phone Hindi Voice I–V (hi-IN) + Phone Rate/Pitch"
-                                    } else {
-                                        "OFF • Using Zoya's Soft Indian Female voice & sliders"
-                                    },
-                                    color = Color.White.copy(alpha = 0.6f),
+                                    text = "${state.ttsReadiness.activeVoiceLabel} • Kadak System TTS OFF ✓",
+                                    color = Color.White.copy(alpha = 0.62f),
                                     fontSize = 11.sp
                                 )
                             }
-                            Switch(
-                                checked = state.systemVoiceHindiEnabled,
-                                onCheckedChange = { viewModel.setSystemVoiceHindiEnabled(it) },
-                                colors = SwitchDefaults.colors(
-                                    checkedThumbColor = Color.White,
-                                    checkedTrackColor = Color(0xFF10B981)
-                                )
-                            )
                         }
 
                         // 2. Language: Hindi / English
@@ -447,6 +451,36 @@ fun SettingsScreen(
                                 colors = SwitchDefaults.colors(
                                     checkedThumbColor = Color.White,
                                     checkedTrackColor = Color(0xFF10B981)
+                                )
+                            )
+                        }
+
+                        // 3b. iPhone Siri Mode (Hey Siri ON): Beep + Silent Listen across all apps
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            ZoyaIconBadge(icon = Icons.Rounded.RecordVoiceOver, theme = theme)
+                            Spacer(modifier = Modifier.width(10.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "iPhone Siri Mode (Hey Siri ${if (state.wakeWordEnabled) "ON" else "OFF"})",
+                                    color = Color.White,
+                                    fontSize = 14.sp,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                                Text(
+                                    text = "\"Hey Siri\" bolte hi Beep baje aur silent sune, har app pe ready rahe",
+                                    color = Color.White.copy(alpha = 0.6f),
+                                    fontSize = 11.sp
+                                )
+                            }
+                            Switch(
+                                checked = state.wakeWordEnabled,
+                                onCheckedChange = { viewModel.setSiriModeEnabled(it) },
+                                colors = SwitchDefaults.colors(
+                                    checkedThumbColor = Color.White,
+                                    checkedTrackColor = theme.accent
                                 )
                             )
                         }
@@ -1285,17 +1319,17 @@ fun Avatar3DScreen(
             modifier = Modifier.padding(horizontal = 16.dp)
         ) {
             ZoyaToggleRow(
-                icon = Icons.Rounded.AutoAwesome,
-                title = "3D Orb Animation",
-                subtitle = "Gentle 3D depth tilt and halo pulse",
-                checked = state.orb3DEnabled,
+                icon = Icons.Rounded.RecordVoiceOver,
+                title = "iPhone Siri Mode (Hey Siri)",
+                subtitle = "Beep wake + silent far-field mic over WhatsApp, YouTube & Games",
+                checked = state.wakeWordEnabled,
                 theme = theme,
-                onCheckedChange = { viewModel.set3DOrb(it) }
+                onCheckedChange = { viewModel.setSiriModeEnabled(it) }
             )
             ZoyaToggleRow(
                 icon = Icons.Rounded.Layers,
-                title = "Floating Orb Overlay",
-                subtitle = "Draggable mini Zoya bubble across screens",
+                title = "Riya Floating Overlay",
+                subtitle = "Compact floating icon to talk or type without leaving any app",
                 checked = state.floatingOrbOverlay,
                 theme = theme,
                 onCheckedChange = { viewModel.setFloatingOrbOverlay(it) }
@@ -3883,7 +3917,7 @@ fun VoiceSpeedOverlayScreen(
     ) {
         ZoyaSubScreenTopBar(
             title = "Awaaz, Speed & Overlay",
-            subtitle = "Built-in Android TTS • Free Offline Indian Female Voice",
+            subtitle = "Preview Cloud TTS + Google Hindi India Female Best Quality",
             theme = theme,
             onBack = { viewModel.navigateBack() }
         )
@@ -3892,22 +3926,73 @@ fun VoiceSpeedOverlayScreen(
             verticalArrangement = Arrangement.spacedBy(12.dp),
             modifier = Modifier.padding(16.dp)
         ) {
-            // Optional Phone System Voice (Hindi) Card (Google TTS Phone Voice I–V + Phone Speed/Pitch)
-            ZoyaToggleRow(
-                icon = Icons.Rounded.GraphicEq,
-                title = "Voice - System Voice (Hindi)",
-                subtitle = if (state.systemVoiceHindiEnabled) {
-                    "ON • Phone Google TTS Voice I–V (hi-IN) • Phone Rate ${String.format(Locale.US, "%.2fx", readiness.systemSpeechRate)} • Pitch ${String.format(Locale.US, "%.2f", readiness.systemSpeechPitch)}"
-                } else {
-                    "OFF • Using Zoya's Built-in Soft Indian Female voice & rate/pitch sliders below"
-                },
-                checked = state.systemVoiceHindiEnabled,
-                theme = theme,
-                onCheckedChange = { viewModel.setSystemVoiceHindiEnabled(it) }
-            )
-
-            // Built-in Android TTS & Offline Hindi Voice Readiness Card
+            // Preview Wali Voice One-Tap Activation Card (Gemini / Cloud TTS + Google Hindi India Female Best Quality)
             ZoyaCardSurface(theme = theme, highlighted = true) {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        ZoyaIconBadge(icon = Icons.Rounded.AutoAwesome, theme = theme)
+                        Spacer(modifier = Modifier.width(10.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Preview Wali Voice (Same Cute Awaaz)",
+                                color = Color.White,
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 14.5.sp
+                            )
+                            Text(
+                                text = "Gemini Cloud TTS (Achernar) + Google Hindi India Female Best Quality • Pitch 1.08 • Speed 0.90x",
+                                color = Color.White.copy(alpha = 0.72f),
+                                fontSize = 11.5.sp
+                            )
+                        }
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(Color(0xFF10B981).copy(alpha = 0.22f))
+                                .padding(horizontal = 8.dp, vertical = 4.dp)
+                        ) {
+                            Text(
+                                text = if (state.geminiTtsEnabled) "Preview ON ✓" else "Google Best ✓",
+                                color = Color(0xFF4ADE80),
+                                fontSize = 10.5.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                    }
+
+                    Text(
+                        text = "Button dabate hi APK me bhi Preview wali pyaari awaaz chalu hogi. Agar Cloud TTS free me na chale to automatic Google TTS \"Hindi India - Female - Best Quality\" (Pitch 1.08, Speed 0.90x) select hogi — kadak System TTS kabhi nahi lagegi.",
+                        color = Color.White.copy(alpha = 0.72f),
+                        fontSize = 11.5.sp
+                    )
+
+                    Button(
+                        onClick = {
+                            rate = ZoyaPreferences.DEFAULT_SPEECH_RATE
+                            pitch = ZoyaPreferences.DEFAULT_SPEECH_PITCH
+                            viewModel.activatePreviewCuteVoice(speakSample = true)
+                        },
+                        colors = ButtonDefaults.buttonColors(containerColor = theme.accent),
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Icon(Icons.Rounded.RecordVoiceOver, contentDescription = null, tint = Color.White, modifier = Modifier.size(17.dp))
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(
+                            text = "Preview Wali Voice",
+                            color = Color.White,
+                            fontSize = 13.5.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                }
+            }
+
+            // Google TTS Best Quality & Offline Hindi Voice Readiness Card
+            ZoyaCardSurface(theme = theme) {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
@@ -3947,12 +4032,10 @@ fun VoiceSpeedOverlayScreen(
                     }
 
                     Text(
-                        text = if (state.systemVoiceHindiEnabled) {
-                            "Phone ke Text-to-Speech setting me jo Hindi (India) Voice I / II / III / IV / V aur Speech Rate/Pitch select hogi, Zoya turant usi awaaz me bolegi!"
-                        } else if (readiness.hindiOfflineAvailable) {
-                            "Hindi offline voice data installed — Zoya speaks smoothly in Hindi & Hinglish with zero paid API or internet."
+                        text = if (readiness.hindiOfflineAvailable) {
+                            "Google TTS Hindi (India) Female Best Quality ready hai — bina internet bhi smooth Hindi & Hinglish bolegi."
                         } else {
-                            "Tap below to download free Hindi (India) offline voice data in Android TTS settings."
+                            "Best offline quality ke liye niche Voice Data dabakar Google TTS me Hindi (India) download karein."
                         },
                         color = Color.White.copy(alpha = 0.7f),
                         fontSize = 11.5.sp
@@ -3964,11 +4047,11 @@ fun VoiceSpeedOverlayScreen(
                     ) {
                         Button(
                             onClick = { viewModel.openPhoneTtsSettings() },
-                            colors = ButtonDefaults.buttonColors(containerColor = theme.accent),
+                            colors = ButtonDefaults.buttonColors(containerColor = Color.White.copy(alpha = 0.14f)),
                             modifier = Modifier.weight(1f)
                         ) {
                             Text(
-                                text = "Phone TTS Settings (Voice I–V)",
+                                text = "Google TTS Settings",
                                 color = Color.White,
                                 fontSize = 11.5.sp,
                                 fontWeight = FontWeight.Bold
@@ -3996,7 +4079,7 @@ fun VoiceSpeedOverlayScreen(
                 icon = Icons.Rounded.Favorite,
                 title = "Soft & Gentle Indian Female Preset",
                 subtitle = "Speed 0.90x • Pitch 1.08 • Sweet, warm & calm",
-                checked = state.cuteVoiceEnabled && !state.systemVoiceHindiEnabled,
+                checked = state.cuteVoiceEnabled,
                 theme = theme,
                 onCheckedChange = { enabled ->
                     viewModel.setCuteVoiceEnabled(enabled)
@@ -4016,11 +4099,11 @@ fun VoiceSpeedOverlayScreen(
                 onCheckedChange = { viewModel.setNaturalPauseEnabled(it) }
             )
 
-            // Installed Indian Female Voice Selector (Built-in Android TTS)
+            // Installed Indian Female Voice Selector (Google TTS)
             ZoyaCardSurface(theme = theme) {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(
-                        text = "Indian Female Voice (Built-in Android TTS)",
+                        text = "Google TTS Indian Female Voice",
                         color = Color.White,
                         fontWeight = FontWeight.Bold,
                         fontSize = 14.sp
@@ -4037,8 +4120,8 @@ fun VoiceSpeedOverlayScreen(
                             .padding(horizontal = 12.dp, vertical = 9.dp)
                     ) {
                         Column(modifier = Modifier.weight(1f)) {
-                            Text("Auto (Best Soft Indian Female)", color = Color.White, fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
-                            Text("Prioritizes offline hi-IN female voice, falls back cleanly to en-IN", color = Color.White.copy(alpha = 0.62f), fontSize = 11.sp)
+                            Text("Auto (Hindi India - Female - Best Quality)", color = Color.White, fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
+                            Text("Forces Google TTS highest-quality Hindi India Female voice (never robotic)", color = Color.White.copy(alpha = 0.62f), fontSize = 11.sp)
                         }
                         if (autoSelected) {
                             Icon(Icons.Rounded.CheckCircle, contentDescription = null, tint = Color(0xFF4ADE80), modifier = Modifier.size(18.dp))
@@ -4225,8 +4308,8 @@ fun VoiceSpeedOverlayScreen(
 
                     ZoyaToggleRow(
                         icon = Icons.Rounded.AutoAwesome,
-                        title = "Cloud Voice Fallback",
-                        subtitle = "OFF by default • Built-in Android Indian Female TTS is 100% Free",
+                        title = "Gemini / Cloud TTS (Preview Voice)",
+                        subtitle = "ON • Same Preview voice (Achernar) + Google Hindi India Female fallback",
                         checked = state.geminiTtsEnabled,
                         theme = theme,
                         onCheckedChange = { viewModel.setGeminiTtsEnabled(it) }
@@ -4236,8 +4319,8 @@ fun VoiceSpeedOverlayScreen(
 
             ZoyaToggleRow(
                 icon = Icons.Rounded.Layers,
-                title = "Floating Orb Overlay",
-                subtitle = "Quick-access floating Zoya button",
+                title = "Riya Floating Overlay",
+                subtitle = "Compact floating Zoya icon on top of every app screen",
                 checked = state.floatingOrbOverlay,
                 theme = theme,
                 onCheckedChange = { viewModel.setFloatingOrbOverlay(it) }
@@ -4261,7 +4344,7 @@ fun VoiceSpeedOverlayScreen(
                                 fontWeight = FontWeight.Bold
                             )
                             Text(
-                                text = "Boss, Orb ke liye Display over other apps wali permission ON kar do, fir har jagah khul jayega",
+                                text = "Boss, Floating Icon ke liye Display over other apps wali permission ON kar do, fir har app pe rahega",
                                 color = Color.White.copy(alpha = 0.72f),
                                 fontSize = 11.sp
                             )
@@ -4277,12 +4360,12 @@ fun VoiceSpeedOverlayScreen(
             }
 
             ZoyaToggleRow(
-                icon = Icons.Rounded.AutoAwesome,
-                title = "3D Avatar Orb",
-                subtitle = "Animated depth and halo pulse",
-                checked = state.orb3DEnabled,
+                icon = Icons.Rounded.RecordVoiceOver,
+                title = "iPhone Siri Mode (Hey Siri)",
+                subtitle = "Wake beep + silent far-field listening across apps & screen off",
+                checked = state.wakeWordEnabled,
                 theme = theme,
-                onCheckedChange = { viewModel.set3DOrb(it) }
+                onCheckedChange = { viewModel.setSiriModeEnabled(it) }
             )
         }
     }

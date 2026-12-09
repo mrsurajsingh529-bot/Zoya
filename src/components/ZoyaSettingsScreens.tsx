@@ -164,6 +164,7 @@ export const SettingsScreen: React.FC<{
   onUpdateHw: (patch: Partial<DeviceHardwareState>) => void;
   onClearHistory: () => void;
   onTriggerMood?: (moodKey: 'udaas' | 'gussa' | 'neend' | 'bore') => string;
+  onActivatePreviewVoice?: () => void;
 }> = ({
   state,
   theme,
@@ -175,6 +176,7 @@ export const SettingsScreen: React.FC<{
   onUpdateHw,
   onClearHistory,
   onTriggerMood,
+  onActivatePreviewVoice,
 }) => {
   const allowedCount = ZOYA_PERMISSIONS.filter((p) => state.permissionGrantedMap[p.id]).length;
   const activeMood = getMoodById(state.selectedMoodId);
@@ -203,9 +205,9 @@ export const SettingsScreen: React.FC<{
     { title: 'Good Morning Briefing', subtitle: 'roz subah Zoya ki awaaz', icon: <Sun className="w-5 h-5" />, target: 'GOOD_MORNING' },
     {
       title: 'Awaaz, Speed & Overlay',
-      subtitle: (state.systemVoiceHindiEnabled ?? false)
-        ? 'System Voice (Hindi · hi-IN) · Phone/Browser Voice'
-        : `Built-in Indian Female TTS · ${state.speechRate.toFixed(2)}x · Pitch ${state.speechPitch.toFixed(2)}`,
+      subtitle: (state.geminiTtsEnabled ?? true)
+        ? `Preview Wali Voice (Gemini + Hindi Female Best) · ${state.speechRate.toFixed(2)}x · Pitch ${state.speechPitch.toFixed(2)}`
+        : `Google Hindi India Female Best Quality · ${state.speechRate.toFixed(2)}x · Pitch ${state.speechPitch.toFixed(2)}`,
       icon: <AudioLines className="w-5 h-5" />,
       target: 'VOICE_SPEED_OVERLAY',
     },
@@ -268,42 +270,67 @@ export const SettingsScreen: React.FC<{
             </span>
           </div>
 
-          {/* 0. Voice: Ladki ki Awaaz ON/OFF */}
+          {/* 0. Preview Wali Voice (Cute Awaaz) */}
           <ToggleRow
             icon={<Volume2 className="w-5 h-5" />}
-            title="Voice: Ladki ki Awaaz ON"
-            subtitle={(state.systemVoiceHindiEnabled ?? false)
-              ? 'System Voice active · Tap ON to restore Soft Indian Female TTS'
-              : `Built-in Indian Female TTS · ${state.speechRate.toFixed(2)}x · Pitch ${state.speechPitch.toFixed(2)}`}
-            checked={state.cuteVoiceEnabled && !(state.systemVoiceHindiEnabled ?? false)}
+            title="Preview Wali Voice (Cute Awaaz)"
+            subtitle={(state.geminiTtsEnabled ?? true)
+              ? `Gemini Cloud TTS (Achernar) + Hindi Female Best · ${state.speechRate.toFixed(2)}x · Pitch ${state.speechPitch.toFixed(2)}`
+              : `Google Hindi India Female Best Quality · ${state.speechRate.toFixed(2)}x · Pitch ${state.speechPitch.toFixed(2)}`}
+            checked={state.geminiTtsEnabled ?? true}
             theme={theme}
             onChange={(next) =>
               onUpdate({
-                cuteVoiceEnabled: next,
-                systemVoiceHindiEnabled: next ? false : state.systemVoiceHindiEnabled,
-                geminiTtsEnabled: next ? false : state.geminiTtsEnabled,
-                speechRate: next ? 0.9 : state.speechRate,
-                speechPitch: next ? 1.08 : 1.0,
-                naturalPauseEnabled: next ? true : state.naturalPauseEnabled,
+                geminiTtsEnabled: next,
+                cuteVoiceEnabled: true,
+                systemVoiceHindiEnabled: false,
+                speechRate: 0.9,
+                speechPitch: 1.08,
+                geminiVoiceName: 'Achernar',
+                naturalPauseEnabled: true,
               })
             }
           />
 
-          {/* 1. Voice - System Voice (Hindi) (Optional) */}
-          <ToggleRow
-            icon={<AudioLines className="w-5 h-5" />}
-            title="Voice - System Voice (Hindi)"
-            subtitle={(state.systemVoiceHindiEnabled ?? false) ? 'ON · System Hindi Voice (hi-IN · Voice I–V)' : 'OFF · Using Zoya Soft Indian Female & sliders'}
-            checked={state.systemVoiceHindiEnabled ?? false}
-            theme={theme}
-            onChange={(next) =>
-              onUpdate({
-                systemVoiceHindiEnabled: next,
-                selectedLanguage: next ? 'Hindi' : state.selectedLanguage,
-                geminiTtsEnabled: next ? false : state.geminiTtsEnabled,
-              })
-            }
-          />
+          <button
+            type="button"
+            onClick={() => {
+              if (onActivatePreviewVoice) {
+                onActivatePreviewVoice();
+              } else {
+                onUpdate({
+                  geminiTtsEnabled: true,
+                  cuteVoiceEnabled: true,
+                  systemVoiceHindiEnabled: false,
+                  naturalPauseEnabled: true,
+                  geminiVoiceName: 'Achernar',
+                  preferredTtsVoiceName: '',
+                  speechRate: 0.9,
+                  speechPitch: 1.08,
+                });
+              }
+            }}
+            className="w-full py-2.5 px-3.5 rounded-xl text-xs font-bold text-white flex items-center justify-center gap-2 cursor-pointer transition hover:opacity-95"
+            style={{ backgroundColor: theme.accent }}
+          >
+            <Sparkles className="w-4 h-4" />
+            <span>Preview Wali Voice Lagao ✨</span>
+          </button>
+
+          {/* 1. Google TTS Hindi Female Best Quality (Auto Backup, Kadak System TTS Permanently OFF) */}
+          <button
+            type="button"
+            onClick={() => onNavigate('VOICE_SPEED_OVERLAY')}
+            className="w-full flex items-center gap-3 p-3.5 rounded-2xl border text-left transition cursor-pointer hover:bg-white/[0.04]"
+            style={{ backgroundColor: 'rgba(255,255,255,0.03)', borderColor: theme.surfaceBorder }}
+          >
+            <span className="text-white/80 shrink-0"><AudioLines className="w-5 h-5" /></span>
+            <div className="min-w-0 flex-1">
+              <div className="text-sm font-semibold text-white">Google TTS • Hindi India Female Best Quality</div>
+              <div className="text-xs text-white/60">Auto Offline Backup · Kadak System TTS OFF ✓</div>
+            </div>
+            <ChevronRight className="w-4 h-4 text-white/40 shrink-0" />
+          </button>
 
           {/* 2. Language: Hindi / English */}
           <div
@@ -343,6 +370,22 @@ export const SettingsScreen: React.FC<{
             checked={state.alwaysListeningEnabled}
             theme={theme}
             onChange={(next) => onUpdate({ alwaysListeningEnabled: next, wakeWordEnabled: next })}
+          />
+
+          {/* 3b. iPhone Siri Mode (Hey Siri ON) */}
+          <ToggleRow
+            icon={<AudioLines className="w-5 h-5" />}
+            title={`iPhone Siri Mode (Hey Siri ${state.wakeWordEnabled ? 'ON' : 'OFF'})`}
+            subtitle='"Hey Siri" bolte hi Beep baje aur silent sune, har screen pe ready rahe'
+            checked={state.wakeWordEnabled}
+            theme={theme}
+            onChange={(next) =>
+              onUpdate({
+                wakeWordEnabled: next,
+                alwaysListeningEnabled: next,
+                floatingOrbOverlay: next ? true : state.floatingOrbOverlay,
+              })
+            }
           />
 
           {/* 4. Theme: Dark / Light */}
@@ -813,14 +856,15 @@ export const Avatar3DScreen: React.FC<{
   onSelectAvatar: (id: string) => void;
   onToggle3D: (val: boolean) => void;
   onToggleFloating: (val: boolean) => void;
-}> = ({ state, theme, onBack, onSelectAvatar, onToggle3D, onToggleFloating }) => {
+  onToggleSiriMode?: (val: boolean) => void;
+}> = ({ state, theme, onBack, onSelectAvatar, onToggle3D: _onToggle3D, onToggleFloating, onToggleSiriMode }) => {
   const active = getAvatarById(state.selectedAvatarId);
   return (
     <div className="flex flex-col h-full w-full max-w-2xl mx-auto">
-      <ZoyaSubScreenTopBar title="Avatar, 3D & Overlays" subtitle="6 avatars · 3D orb · Floating overlay" onBack={onBack} />
+      <ZoyaSubScreenTopBar title="Avatar & Riya Floating Dock" subtitle="6 avatars · Siri Mode · Riya Overlay" onBack={onBack} />
       <div className="flex-1 overflow-y-auto p-4 space-y-5">
         <div className="flex flex-col items-center py-2">
-          <div className="w-36 h-36 rounded-full overflow-hidden border-4 shadow-xl" style={{ borderColor: theme.accent }}>
+          <div className="w-36 h-36 rounded-[30px] overflow-hidden border-4 shadow-xl" style={{ borderColor: theme.accent }}>
             <ZoyaAvatarImage avatar={active} className="w-full h-full" />
           </div>
           <h2 className="mt-3 text-lg font-bold text-white">{active.name}</h2>
@@ -838,7 +882,7 @@ export const Avatar3DScreen: React.FC<{
                 className="flex flex-col items-center gap-1.5 cursor-pointer"
               >
                 <div
-                  className="w-16 h-16 rounded-full overflow-hidden border-2 transition-transform"
+                  className="w-16 h-16 rounded-2xl overflow-hidden border-2 transition-transform"
                   style={{
                     borderColor: selected ? theme.accent : 'rgba(255,255,255,0.2)',
                     transform: selected ? 'scale(1.08)' : 'scale(1)',
@@ -853,18 +897,20 @@ export const Avatar3DScreen: React.FC<{
         </div>
 
         <div className="space-y-2.5">
-          <ToggleRow
-            icon={<Sparkles className="w-5 h-5" />}
-            title="3D Orb Animation"
-            subtitle="Depth tilt & glowing halo pulse"
-            checked={state.orb3DEnabled}
-            theme={theme}
-            onChange={onToggle3D}
-          />
+          {onToggleSiriMode && (
+            <ToggleRow
+              icon={<AudioLines className="w-5 h-5" />}
+              title="iPhone Siri Mode (Hey Siri)"
+              subtitle="Wake beep + silent far-field mic across screens"
+              checked={state.wakeWordEnabled}
+              theme={theme}
+              onChange={onToggleSiriMode}
+            />
+          )}
           <ToggleRow
             icon={<Layers className="w-5 h-5" />}
-            title="Floating Orb Overlay"
-            subtitle="Quick-access mini Zoya bubble across screens"
+            title="Riya Floating Overlay"
+            subtitle="Compact floating icon to talk or type without leaving any screen"
             checked={state.floatingOrbOverlay}
             theme={theme}
             onChange={onToggleFloating}
@@ -2477,48 +2523,74 @@ export const VoiceSpeedOverlayScreen: React.FC<{
 }) => {
   const cuteEnabled = state.cuteVoiceEnabled ?? true;
   const naturalPause = state.naturalPauseEnabled ?? true;
-  const geminiTtsEnabled = state.geminiTtsEnabled ?? false;
+  const geminiTtsEnabled = state.geminiTtsEnabled ?? true;
   const displayRate = state.speechRate;
   const displayPitch = state.speechPitch;
   const browserVoices = listIndianFemaleBrowserVoices(state.selectedLanguage);
+
+  const activatePreviewCuteVoice = () => {
+    onUpdate({
+      geminiTtsEnabled: true,
+      cuteVoiceEnabled: true,
+      systemVoiceHindiEnabled: false,
+      naturalPauseEnabled: true,
+      geminiVoiceName: 'Achernar',
+      preferredTtsVoiceName: '',
+      speechRate: 0.9,
+      speechPitch: 1.08,
+    });
+    window.setTimeout(() => {
+      onTestVoice();
+    }, 60);
+  };
 
   return (
     <div className="flex flex-col h-full w-full max-w-2xl mx-auto">
       <ZoyaSubScreenTopBar
         title="Awaaz, Speed & Overlay"
-        subtitle="Built-in TTS · Free Offline Indian Female Voice"
+        subtitle="Preview Cute Voice · Gemini + Google Hindi India Female Best Quality"
         onBack={onBack}
       />
       <div className="flex-1 overflow-y-auto p-4 space-y-3">
-        <ToggleRow
-          icon={<AudioLines className="w-5 h-5" />}
-          title="Voice - System Voice (Hindi)"
-          subtitle={(state.systemVoiceHindiEnabled ?? false)
-            ? 'ON · Phone/Browser ki System Hindi Voice (hi-IN • Voice I–V) + System Speed/Pitch active'
-            : 'OFF · Using Zoya Built-in Soft Indian Female voice selector & rate/pitch sliders below'}
-          checked={state.systemVoiceHindiEnabled ?? false}
-          theme={theme}
-          onChange={(next) =>
-            onUpdate({
-              systemVoiceHindiEnabled: next,
-              selectedLanguage: next ? 'Hindi' : state.selectedLanguage,
-              geminiTtsEnabled: next ? false : state.geminiTtsEnabled,
-            })
-          }
-        />
+        <div
+          className="rounded-2xl p-4 border space-y-2.5"
+          style={{ backgroundColor: `${theme.accent}1A`, borderColor: theme.accent }}
+        >
+          <div className="flex items-center justify-between gap-2">
+            <div className="text-sm font-bold text-white flex items-center gap-2">
+              <Sparkles className="w-4 h-4" style={{ color: theme.accent }} />
+              <span>Preview Wali Voice (Same Cute Awaaz)</span>
+            </div>
+            <span className="text-[11px] font-bold text-emerald-300">
+              {geminiTtsEnabled ? 'Active ✓' : 'Tap Apply'}
+            </span>
+          </div>
+          <p className="text-xs text-white/75 leading-relaxed">
+            Gemini / Cloud TTS (Achernar) + Google TTS &quot;Hindi India - Female - Best Quality&quot; backup · Pitch 1.08 · Speed 0.90x. Kadak System Voice hamesha OFF rehti hai.
+          </p>
+          <button
+            type="button"
+            onClick={activatePreviewCuteVoice}
+            className="w-full py-2.5 rounded-xl text-xs font-bold text-white flex items-center justify-center gap-2 cursor-pointer transition hover:opacity-95"
+            style={{ backgroundColor: theme.accent }}
+          >
+            <Volume2 className="w-4 h-4" />
+            <span>Preview Wali Voice</span>
+          </button>
+        </div>
 
         <div
           className="rounded-2xl p-4 border space-y-2"
           style={{ backgroundColor: theme.surface, borderColor: `${theme.accent}66` }}
         >
           <div className="flex items-center justify-between gap-2">
-            <div className="text-sm font-bold text-white">Built-in Free Speech Engine</div>
-            <span className="px-2 py-0.5 rounded-md bg-emerald-500/20 text-emerald-300 text-[11px] font-bold">
+            <div className="text-sm font-bold text-white">Preview Cute + Google Best Hindi Voice</div>
+            <span className="text-[11px] font-bold text-emerald-300">
               Zero Billing ✓
             </span>
           </div>
           <p className="text-xs text-white/70 leading-relaxed">
-            Android build uses Phone Google Text-to-speech Hindi Voice (Voice I–V) at hi-IN with Phone Settings Speech Rate & Pitch when "Voice - System Voice (Hindi)" is ON.
+            Zoya pehle Preview Gemini Cloud TTS (Achernar) se bolti hai, aur offline hone par Google TTS ki &quot;Hindi India - Female - Best Quality&quot; voice (Pitch 1.08 · Speed 0.90x) force select hoti hai.
           </p>
         </div>
 
@@ -2526,7 +2598,7 @@ export const VoiceSpeedOverlayScreen: React.FC<{
           icon={<Heart className="w-5 h-5" />}
           title="Soft & Gentle Indian Female Preset"
           subtitle="Speed 0.90x · Pitch 1.08 · Sweet, warm, calm & friendly"
-          checked={cuteEnabled && !(state.systemVoiceHindiEnabled ?? false)}
+          checked={cuteEnabled}
           theme={theme}
           onChange={(enabled) => {
             if (enabled) {
@@ -2534,13 +2606,12 @@ export const VoiceSpeedOverlayScreen: React.FC<{
               onUpdate({
                 cuteVoiceEnabled: true,
                 systemVoiceHindiEnabled: false,
-                geminiTtsEnabled: false,
                 naturalPauseEnabled: true,
                 speechRate: preset.rate,
                 speechPitch: preset.pitch,
               });
             } else {
-              onUpdate({ cuteVoiceEnabled: false });
+              onUpdate({ cuteVoiceEnabled: false, systemVoiceHindiEnabled: false });
             }
           }}
         />
@@ -2563,7 +2634,7 @@ export const VoiceSpeedOverlayScreen: React.FC<{
           </div>
           <button
             type="button"
-            onClick={() => onUpdate({ preferredTtsVoiceName: '', systemVoiceHindiEnabled: false, geminiTtsEnabled: false })}
+            onClick={() => onUpdate({ preferredTtsVoiceName: '', systemVoiceHindiEnabled: false })}
             className="w-full flex items-center justify-between gap-2 px-3 py-2.5 rounded-xl border text-left transition cursor-pointer"
             style={{
               backgroundColor: !state.preferredTtsVoiceName ? `${theme.accent}26` : 'rgba(255,255,255,0.04)',
@@ -2571,8 +2642,8 @@ export const VoiceSpeedOverlayScreen: React.FC<{
             }}
           >
             <div>
-              <div className="text-xs font-bold text-white">Auto (Best Soft Indian Female)</div>
-              <div className="text-[11px] text-white/60">Picks best hi-IN / en-IN female voice automatically</div>
+              <div className="text-xs font-bold text-white">Auto (Hindi India - Female - Best Quality)</div>
+              <div className="text-[11px] text-white/60">Picks best Google Hindi / Indian Female voice automatically</div>
             </div>
             {!state.preferredTtsVoiceName && <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />}
           </button>
@@ -2583,7 +2654,7 @@ export const VoiceSpeedOverlayScreen: React.FC<{
               <button
                 key={v.name}
                 type="button"
-                onClick={() => onUpdate({ preferredTtsVoiceName: v.name, systemVoiceHindiEnabled: false, geminiTtsEnabled: false })}
+                onClick={() => onUpdate({ preferredTtsVoiceName: v.name, systemVoiceHindiEnabled: false })}
                 className="w-full flex items-center justify-between gap-2 px-3 py-2 rounded-xl border text-left transition cursor-pointer"
                 style={{
                   backgroundColor: selected ? `${theme.accent}26` : 'rgba(255,255,255,0.04)',
@@ -2713,35 +2784,41 @@ export const VoiceSpeedOverlayScreen: React.FC<{
 
           <ToggleRow
             icon={<Sparkles className="w-5 h-5" />}
-            title="Optional Custom Cloud TTS"
-            subtitle="OFF by default · Built-in TTS is 100% Free & Offline"
+            title="Gemini / Cloud TTS (Preview Voice)"
+            subtitle="ON by default · Same cute Preview voice, with Google Best Hindi Female auto backup"
             checked={geminiTtsEnabled}
             theme={theme}
-            onChange={(enabled) => onUpdate({ geminiTtsEnabled: enabled })}
+            onChange={(enabled) => onUpdate({ geminiTtsEnabled: enabled, systemVoiceHindiEnabled: false })}
           />
         </div>
 
         <ToggleRow
           icon={<Layers className="w-5 h-5" />}
-          title="Floating Orb Overlay"
-          subtitle="Quick-access floating Zoya button"
+          title="Riya Floating Overlay"
+          subtitle="Compact floating Zoya icon on every screen"
           checked={state.floatingOrbOverlay}
           theme={theme}
           onChange={(v) =>
             onUpdate(
               v
-                ? { floatingOrbOverlay: true, alwaysListeningEnabled: true }
+                ? { floatingOrbOverlay: true, alwaysListeningEnabled: true, wakeWordEnabled: true }
                 : { floatingOrbOverlay: false }
             )
           }
         />
         <ToggleRow
-          icon={<Sparkles className="w-5 h-5" />}
-          title="3D Avatar Orb"
-          subtitle="Animated depth and halo pulse"
-          checked={state.orb3DEnabled}
+          icon={<AudioLines className="w-5 h-5" />}
+          title="iPhone Siri Mode (Hey Siri)"
+          subtitle="Wake beep + silent far-field listening without repeated voice prompt"
+          checked={state.wakeWordEnabled}
           theme={theme}
-          onChange={(v) => onUpdate({ orb3DEnabled: v })}
+          onChange={(v) =>
+            onUpdate({
+              wakeWordEnabled: v,
+              alwaysListeningEnabled: v,
+              floatingOrbOverlay: v ? true : state.floatingOrbOverlay,
+            })
+          }
         />
       </div>
     </div>

@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { ArrowLeft, X } from 'lucide-react';
+import { ArrowLeft, Mic, Send, X } from 'lucide-react';
 import type { EdgeStyle, VoiceOverlayBanner, ZoyaAvatar, ZoyaTheme } from '../data/zoyaTypes';
 
 export const ZoyaAvatarImage: React.FC<{
@@ -71,32 +71,25 @@ export const ZoyaAvatarOrb: React.FC<{
       <button
         type="button"
         onClick={onClick}
-        className="relative flex items-center justify-center rounded-full focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/60 transition-transform duration-200 active:scale-95 cursor-pointer"
-        style={{ width: sizePx + 34, height: sizePx + 34 }}
+        className="relative flex items-center justify-center rounded-[36px] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/60 transition-transform duration-200 active:scale-95 cursor-pointer"
+        style={{ width: sizePx + 22, height: sizePx + 22 }}
         aria-label={`Interact with ${avatar.name}`}
       >
-        {/* Radial glow aura */}
         <div
-          className="absolute inset-0 rounded-full pointer-events-none"
+          className="absolute inset-0 rounded-[34px] pointer-events-none"
           style={{
-            background: `radial-gradient(circle, ${theme.accent}${isActive ? '66' : '38'} 0%, ${theme.accentSecondary}18 55%, transparent 72%)`,
-            animation: 'orbPulse 2.6s ease-in-out infinite',
-          }}
-        />
-        {/* Animated gradient halo ring */}
-        <div
-          className="absolute inset-2 rounded-full pointer-events-none"
-          style={{
-            border: `2px solid ${theme.accent}`,
-            boxShadow: `0 0 28px ${theme.glow}55, inset 0 0 18px ${theme.accent}33`,
+            background: `linear-gradient(135deg, ${theme.accent}${isActive ? '55' : '30'}, ${theme.accentSecondary}24)`,
+            boxShadow: `0 0 24px ${theme.glow}45`,
           }}
         />
         <div
-          className="relative rounded-full overflow-hidden border-2 border-white/25 transition-transform duration-500"
+          className="relative rounded-[30px] overflow-hidden border-[2.5px] transition-transform duration-300"
           style={{
             width: sizePx,
             height: sizePx,
-            transform: orb3DEnabled && isActive ? 'scale(1.03)' : 'scale(1)',
+            borderColor: theme.accent,
+            backgroundColor: theme.surface,
+            transform: isActive ? 'scale(1.03)' : 'scale(1)',
           }}
         >
           <ZoyaAvatarImage avatar={avatar} className="w-full h-full" />
@@ -296,7 +289,9 @@ export const FloatingOrbBubble: React.FC<{
   isListening?: boolean;
   orb3DEnabled?: boolean;
   conversationSeconds?: number;
+  lastReply?: string;
   onClick: () => void;
+  onSendMessage?: (msg: string) => void;
   onOpenChat?: () => void;
   onToggleMic?: () => void;
   onCloseOrb?: () => void;
@@ -307,9 +302,10 @@ export const FloatingOrbBubble: React.FC<{
   alwaysListening = true,
   isSpeaking = false,
   isListening = false,
-  orb3DEnabled = true,
   conversationSeconds = 0,
+  lastReply = '',
   onClick,
+  onSendMessage,
   onOpenChat,
   onToggleMic,
   onCloseOrb,
@@ -318,6 +314,8 @@ export const FloatingOrbBubble: React.FC<{
   const [pos, setPos] = useState<{ x: number; y: number } | null>(null);
   const [isDragging, setIsDragging] = useState(false);
   const [menuOpen, setMenuOpen] = useState(false);
+  const [isExpanded, setIsExpanded] = useState(false);
+  const [inlineText, setInlineText] = useState('');
   const suppressClickRef = useRef(false);
   const longPressTimerRef = useRef<number | null>(null);
   const longPressFiredRef = useRef(false);
@@ -339,8 +337,8 @@ export const FloatingOrbBubble: React.FC<{
     startY: 0,
     origX: 0,
     origY: 0,
-    elW: 76,
-    elH: 76,
+    elW: 54,
+    elH: 54,
   });
 
   const clampPosition = (x: number, y: number, elW: number, elH: number) => {
@@ -356,8 +354,8 @@ export const FloatingOrbBubble: React.FC<{
   useEffect(() => {
     const initPosition = () => {
       const rect = btnRef.current?.getBoundingClientRect();
-      const elW = rect?.width || 76;
-      const elH = rect?.height || 76;
+      const elW = rect?.width || 54;
+      const elH = rect?.height || 54;
       let initial: { x: number; y: number } | null = null;
       try {
         const saved = localStorage.getItem(ORB_POS_STORAGE_KEY);
@@ -371,7 +369,7 @@ export const FloatingOrbBubble: React.FC<{
         // ignore storage errors
       }
       if (!initial) {
-        initial = clampPosition(window.innerWidth - elW - 10, window.innerHeight * 0.64, elW, elH);
+        initial = clampPosition(window.innerWidth - elW - 10, window.innerHeight * 0.58, elW, elH);
       }
       setPos(initial);
     };
@@ -380,12 +378,12 @@ export const FloatingOrbBubble: React.FC<{
 
     const handleResize = () => {
       const rect = btnRef.current?.getBoundingClientRect();
-      const elW = rect?.width || 76;
-      const elH = rect?.height || 76;
+      const elW = rect?.width || 54;
+      const elH = rect?.height || 54;
       setPos((prev) =>
         prev
           ? clampPosition(prev.x, prev.y, elW, elH)
-          : clampPosition(window.innerWidth - elW - 10, window.innerHeight * 0.64, elW, elH)
+          : clampPosition(window.innerWidth - elW - 10, window.innerHeight * 0.58, elW, elH)
       );
     };
 
@@ -418,8 +416,8 @@ export const FloatingOrbBubble: React.FC<{
       startY: e.clientY,
       origX: curX,
       origY: curY,
-      elW: rect.width || 76,
-      elH: rect.height || 76,
+      elW: rect.width || 54,
+      elH: rect.height || 54,
     };
     suppressClickRef.current = false;
     longPressFiredRef.current = false;
@@ -433,7 +431,7 @@ export const FloatingOrbBubble: React.FC<{
         suppressClickRef.current = true;
         setMenuOpen(true);
       }
-    }, 520);
+    }, 480);
 
     try {
       e.currentTarget.setPointerCapture(e.pointerId);
@@ -479,7 +477,6 @@ export const FloatingOrbBubble: React.FC<{
       const dx = e.clientX - d.startX;
       const dy = e.clientY - d.startY;
       const clamped = clampPosition(d.origX + dx, d.origY + dy, d.elW, d.elH);
-      // Stick to nearest horizontal screen edge
       const pad = 8;
       const maxX = Math.max(pad, window.innerWidth - d.elW - pad);
       const snappedX = clamped.x + d.elW / 2 < window.innerWidth / 2 ? pad : maxX;
@@ -500,157 +497,209 @@ export const FloatingOrbBubble: React.FC<{
   const isSleeping = !isSpeaking && !micOn;
   const isOnLeft = pos ? pos.x < window.innerWidth / 2 : false;
 
+  const submitInline = () => {
+    const clean = inlineText.trim();
+    if (!clean) return;
+    onSendMessage?.(clean);
+    setInlineText('');
+  };
+
   return (
-    <div
-      ref={btnRef}
-      onPointerDown={handlePointerDown}
-      onPointerMove={handlePointerMove}
-      onPointerUp={finishDrag}
-      onPointerCancel={finishDrag}
-      onContextMenu={(e) => {
-        e.preventDefault();
-        setMenuOpen((prev) => !prev);
-      }}
-      onClick={(e) => {
-        if (suppressClickRef.current || longPressFiredRef.current) {
-          e.preventDefault();
-          suppressClickRef.current = false;
-          longPressFiredRef.current = false;
-          return;
-        }
-        if (menuOpen) {
-          setMenuOpen(false);
-          return;
-        }
-        onClick();
-      }}
-      role="button"
-      tabIndex={0}
-      aria-label={`Floating ${assistantName} Orb — tap to speak or long press for options`}
-      className={`fixed z-50 w-[84px] h-[84px] flex items-center justify-center touch-none select-none ${
-        isDragging ? 'cursor-grabbing' : 'transition-[left,top,transform,opacity] duration-250 cursor-grab'
-      } ${pos ? '' : 'bottom-24 right-3'}`}
-      style={{
-        ...(pos ? { left: `${pos.x}px`, top: `${pos.y}px` } : {}),
-        transform: isDragging
-          ? 'scale(1.06)'
-          : isSpeaking
-            ? 'scale(1.04)'
-            : isSleeping
-              ? 'scale(0.78)'
-              : 'scale(1)',
-        opacity: isSleeping ? 0.48 : 1,
-      }}
-    >
-      {/* Orange-Pink moving wave rings when Zoya speaks */}
-      {isSpeaking && (
-        <>
-          <span
-            className="absolute inset-1 rounded-full pointer-events-none"
-            style={{
-              border: '3px solid transparent',
-              background:
-                'conic-gradient(from 0deg, #FF6A1A, #FF4DA6, #FF8A00, #FF2A85, #FF6A1A) border-box',
-              WebkitMask: 'linear-gradient(#fff 0 0) padding-box, linear-gradient(#fff 0 0)',
-              WebkitMaskComposite: 'xor',
-              maskComposite: 'exclude',
-              animation: 'orbWaveSpin 1.1s linear infinite, orbOrangePinkWave 0.9s ease-out infinite',
-            }}
-          />
-          <span
-            className="absolute inset-0 rounded-full pointer-events-none"
-            style={{
-              background:
-                'radial-gradient(circle, rgba(255,106,26,0.5) 0%, rgba(255,77,166,0.34) 52%, transparent 74%)',
-              animation: 'orbOrangePinkWave 1.15s ease-out infinite',
-            }}
-          />
-        </>
-      )}
-
-      {/* Pink outer breathing pulse when listening */}
-      {!isSpeaking && micOn && (
-        <span
-          className="absolute inset-1 rounded-full pointer-events-none"
-          style={{
-            background: 'radial-gradient(circle, rgba(255,77,166,0.56) 0%, rgba(236,72,153,0.22) 55%, transparent 74%)',
-            animation: 'orbPulse 1.85s ease-in-out infinite',
-          }}
-        />
-      )}
-
-      {/* 65px x 65px round Zoya avatar orb */}
-      <div
-        className="relative w-[65px] h-[65px] rounded-full overflow-hidden border-[3px] shrink-0 pointer-events-none transition-all duration-300"
-        style={{
-          backgroundColor: theme.surface,
-          borderColor: isSpeaking ? '#FF6A1A' : micOn ? '#FF4DA6' : '#6B7280',
-          boxShadow: isSpeaking
-            ? '0 0 22px rgba(255, 106, 26, 0.78), 0 0 34px rgba(255, 77, 166, 0.55)'
-            : micOn
-              ? '0 0 18px rgba(255, 77, 166, 0.72), 0 8px 20px rgba(0, 0, 0, 0.55)'
-              : '0 4px 10px rgba(0, 0, 0, 0.4)',
-          transform: !isSleeping && orb3DEnabled ? 'perspective(260px) rotateY(4deg) scale(1.02)' : 'scale(1)',
-        }}
-      >
-        <ZoyaAvatarImage avatar={avatar} className="w-full h-full pointer-events-none" />
-      </div>
-
-      {/* Live status dot (orange when speaking, green when listening, grey when sleeping) */}
-      <span
-        className="absolute top-2 right-2 w-3.5 h-3.5 rounded-full border-2 border-white pointer-events-none shadow"
-        style={{ backgroundColor: isSpeaking ? '#FF6A1A' : micOn ? '#10B981' : '#6B7280' }}
-      />
-
-      {/* Long-press / context menu */}
-      {menuOpen && (
+    <>
+      {isExpanded && (
         <div
-          onPointerDown={(e) => e.stopPropagation()}
-          onClick={(e) => e.stopPropagation()}
-          className={`absolute top-0 ${isOnLeft ? 'left-[86px]' : 'right-[86px]'} w-40 rounded-2xl border p-1.5 shadow-2xl backdrop-blur-md z-50`}
+          className="fixed left-1/2 -translate-x-1/2 bottom-24 z-50 w-[min(92vw,340px)] rounded-2xl border p-3 shadow-2xl backdrop-blur-md space-y-2.5"
           style={{
-            backgroundColor: 'rgba(22, 10, 15, 0.96)',
-            borderColor: 'rgba(255, 77, 166, 0.6)',
+            backgroundColor: 'rgba(21, 11, 17, 0.96)',
+            borderColor: 'rgba(255, 77, 166, 0.78)',
           }}
         >
-          {onOpenChat && (
-            <>
-              <button
-                type="button"
-                onClick={() => {
-                  setMenuOpen(false);
-                  onOpenChat();
-                }}
-                className="w-full text-left px-3 py-2 rounded-xl text-xs font-semibold text-white hover:bg-white/10 cursor-pointer"
-              >
-                💬 Open Zoya
-              </button>
-              <div className="my-1 h-px bg-white/10" />
-            </>
+          <div className="flex items-center gap-2">
+            <div className="w-7 h-7 rounded-lg overflow-hidden shrink-0 border border-white/20">
+              <ZoyaAvatarImage avatar={avatar} className="w-full h-full" />
+            </div>
+            <div className="min-w-0 flex-1">
+              <div className="text-xs font-bold text-white truncate">
+                {assistantName} • iPhone Siri Mode
+              </div>
+              <div className="text-[10px] text-[#F472B6] truncate">
+                {isSpeaking ? 'Bol rahi hu...' : micOn ? 'Bolo, sun rahi hu...' : 'Ready • Type ya Mic dabao'}
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={onClick}
+              aria-label="Voice listen"
+              className="p-1.5 rounded-lg bg-pink-500/20 hover:bg-pink-500/35 text-white cursor-pointer"
+            >
+              <Mic className="w-4 h-4" />
+            </button>
+            <button
+              type="button"
+              onClick={() => setIsExpanded(false)}
+              aria-label="Minimize overlay"
+              className="p-1.5 rounded-lg bg-white/10 hover:bg-white/20 text-rose-300 cursor-pointer"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
+
+          {lastReply && (
+            <div className="rounded-xl bg-white/10 px-2.5 py-2 text-xs text-pink-100 line-clamp-3">
+              {lastReply}
+            </div>
           )}
-          <button
-            type="button"
-            onClick={() => {
-              setMenuOpen(false);
-              onToggleMic?.();
-            }}
-            className="w-full text-left px-3 py-2 rounded-xl text-xs font-semibold text-white hover:bg-white/10 cursor-pointer"
-          >
-            {micOn ? '🎙️ Mic OFF' : '🎙️ Mic ON'}
-          </button>
-          <div className="my-1 h-px bg-white/10" />
-          <button
-            type="button"
-            onClick={() => {
-              setMenuOpen(false);
-              onCloseOrb?.();
-            }}
-            className="w-full text-left px-3 py-2 rounded-xl text-xs font-semibold text-rose-400 hover:bg-white/10 cursor-pointer"
-          >
-            ✖ Close Orb
-          </button>
+
+          <div className="flex items-center gap-2">
+            <input
+              type="text"
+              value={inlineText}
+              onChange={(e) => setInlineText(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') {
+                  e.preventDefault();
+                  submitInline();
+                }
+              }}
+              placeholder="Zoya ko likh kar bolo..."
+              className="flex-1 min-w-0 rounded-xl bg-[#22131B] border border-pink-500/40 px-3 py-2 text-xs text-white placeholder:text-white/40 focus:outline-none focus:border-pink-400"
+            />
+            <button
+              type="button"
+              onClick={submitInline}
+              aria-label="Send message"
+              className="p-2 rounded-xl bg-[#FF4DA6] hover:bg-pink-500 text-white cursor-pointer shrink-0"
+            >
+              <Send className="w-4 h-4" />
+            </button>
+          </div>
         </div>
       )}
-    </div>
+
+      <div
+        ref={btnRef}
+        onPointerDown={handlePointerDown}
+        onPointerMove={handlePointerMove}
+        onPointerUp={finishDrag}
+        onPointerCancel={finishDrag}
+        onContextMenu={(e) => {
+          e.preventDefault();
+          setMenuOpen((prev) => !prev);
+        }}
+        onClick={(e) => {
+          if (suppressClickRef.current || longPressFiredRef.current) {
+            e.preventDefault();
+            suppressClickRef.current = false;
+            longPressFiredRef.current = false;
+            return;
+          }
+          if (menuOpen) {
+            setMenuOpen(false);
+            return;
+          }
+          setIsExpanded((prev) => !prev);
+        }}
+        role="button"
+        tabIndex={0}
+        aria-label={`Riya Style ${assistantName} Floating Dock — tap to type or speak`}
+        className={`fixed z-50 w-[54px] h-[54px] flex items-center justify-center touch-none select-none ${
+          isDragging ? 'cursor-grabbing' : 'transition-[left,top,transform,opacity] duration-250 cursor-grab'
+        } ${pos ? '' : 'bottom-24 right-3'}`}
+        style={{
+          ...(pos ? { left: `${pos.x}px`, top: `${pos.y}px` } : {}),
+          transform: isDragging
+            ? 'scale(1.06)'
+            : isSpeaking
+              ? 'scale(1.04)'
+              : isSleeping
+                ? 'scale(0.86)'
+                : 'scale(1)',
+          opacity: isSleeping ? 0.58 : 1,
+        }}
+      >
+        {/* 54px x 54px Riya-style rounded-square floating icon */}
+        <div
+          className="relative w-[54px] h-[54px] rounded-2xl overflow-hidden border-2 shrink-0 pointer-events-none transition-all duration-200"
+          style={{
+            backgroundColor: theme.surface,
+            borderColor: isSpeaking ? '#FF6A1A' : micOn ? '#FF4DA6' : '#6B7280',
+            boxShadow: isSpeaking
+              ? '0 0 18px rgba(255, 106, 26, 0.72)'
+              : micOn
+                ? '0 0 16px rgba(255, 77, 166, 0.65), 0 6px 14px rgba(0, 0, 0, 0.5)'
+                : '0 4px 10px rgba(0, 0, 0, 0.4)',
+          }}
+        >
+          <ZoyaAvatarImage avatar={avatar} className="w-full h-full pointer-events-none" />
+        </div>
+
+        {/* Crisp 9px live status dot */}
+        <span
+          className="absolute top-0.5 right-0.5 w-2.5 h-2.5 rounded-full border border-white pointer-events-none shadow"
+          style={{ backgroundColor: isSpeaking ? '#FF6A1A' : micOn ? '#10B981' : '#6B7280' }}
+        />
+
+        {/* Long-press / context menu */}
+        {menuOpen && (
+          <div
+            onPointerDown={(e) => e.stopPropagation()}
+            onClick={(e) => e.stopPropagation()}
+            className={`absolute top-0 ${isOnLeft ? 'left-[62px]' : 'right-[62px]'} w-44 rounded-2xl border p-1.5 shadow-2xl backdrop-blur-md z-50`}
+            style={{
+              backgroundColor: 'rgba(22, 10, 15, 0.96)',
+              borderColor: 'rgba(255, 77, 166, 0.6)',
+            }}
+          >
+            <button
+              type="button"
+              onClick={() => {
+                setMenuOpen(false);
+                setIsExpanded(true);
+              }}
+              className="w-full text-left px-3 py-2 rounded-xl text-xs font-semibold text-white hover:bg-white/10 cursor-pointer"
+            >
+              ⌨️ Type / Talk Here
+            </button>
+            <div className="my-1 h-px bg-white/10" />
+            {onOpenChat && (
+              <>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMenuOpen(false);
+                    onOpenChat();
+                  }}
+                  className="w-full text-left px-3 py-2 rounded-xl text-xs font-semibold text-white hover:bg-white/10 cursor-pointer"
+                >
+                  💬 Open Zoya
+                </button>
+                <div className="my-1 h-px bg-white/10" />
+              </>
+            )}
+            <button
+              type="button"
+              onClick={() => {
+                setMenuOpen(false);
+                onToggleMic?.();
+              }}
+              className="w-full text-left px-3 py-2 rounded-xl text-xs font-semibold text-white hover:bg-white/10 cursor-pointer"
+            >
+              {micOn ? '🎙️ Siri Mic OFF' : '🎙️ Siri Mic ON'}
+            </button>
+            <div className="my-1 h-px bg-white/10" />
+            <button
+              type="button"
+              onClick={() => {
+                setMenuOpen(false);
+                onCloseOrb?.();
+              }}
+              className="w-full text-left px-3 py-2 rounded-xl text-xs font-semibold text-rose-400 hover:bg-white/10 cursor-pointer"
+            >
+              ✖ Hide Floating Icon
+            </button>
+          </div>
+        )}
+      </div>
+    </>
   );
 };
