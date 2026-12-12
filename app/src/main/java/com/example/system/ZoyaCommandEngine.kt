@@ -2,6 +2,7 @@ package com.example.system
 
 import android.app.Activity
 import com.example.MainActivity
+import com.example.ZoyaCrashHandler
 import com.example.data.AppScreen
 import java.util.Locale
 
@@ -269,6 +270,18 @@ object ZoyaCommandEngine {
     }
 
     fun detectLocalCommand(input: String): String? {
+        return try {
+            detectLocalCommandInternal(input)
+        } catch (t: Throwable) {
+            ZoyaCrashHandler.recordError(
+                sourceTag = "ZoyaCommandEngine.detectLocalCommand",
+                throwable = t
+            )
+            null
+        }
+    }
+
+    private fun detectLocalCommandInternal(input: String): String? {
         val raw = input.trim()
         val lower = raw.lowercase()
         if (isCasualGreetingOrChat(raw)) return null
@@ -979,6 +992,36 @@ object ZoyaCommandEngine {
     }
 
     fun executeAction(
+        action: String,
+        hardware: DeviceHardwareHelper,
+        activity: Activity? = null,
+        onReminderAdded: ((title: String, time: String) -> Unit)? = null,
+        onNavigateScreen: ((AppScreen) -> Unit)? = null,
+        onHardwareFlagChange: ((String, Boolean) -> Unit)? = null,
+        touchControlEnabled: Boolean = false
+    ): ActionExecutionResult {
+        return try {
+            executeActionInternal(
+                action = action,
+                hardware = hardware,
+                activity = activity,
+                onReminderAdded = onReminderAdded,
+                onNavigateScreen = onNavigateScreen,
+                onHardwareFlagChange = onHardwareFlagChange,
+                touchControlEnabled = touchControlEnabled
+            )
+        } catch (t: Throwable) {
+            ZoyaCrashHandler.recordError(
+                sourceTag = "ZoyaCommandEngine.executeAction($action)",
+                throwable = t
+            )
+            val errMsg = t.localizedMessage?.takeIf { it.isNotBlank() } ?: "Command execution failed"
+            hardware.showToast("Error: $errMsg")
+            ActionExecutionResult(false, "Babu, kuch error aa gaya: $errMsg")
+        }
+    }
+
+    private fun executeActionInternal(
         action: String,
         hardware: DeviceHardwareHelper,
         activity: Activity? = null,

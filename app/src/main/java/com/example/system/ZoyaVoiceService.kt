@@ -29,6 +29,7 @@ import androidx.core.app.ServiceCompat
 import androidx.core.content.ContextCompat
 import com.example.MainActivity
 import com.example.R
+import com.example.ZoyaCrashHandler
 import com.example.ai.GeminiClient
 import com.example.ai.ZoyaOfflineBrain
 import com.example.data.ChatMessage
@@ -37,6 +38,7 @@ import com.example.data.ZoyaCatalogs
 import com.example.data.ZoyaMemoryFileStore
 import com.example.data.ZoyaPreferences
 import com.example.data.ZoyaUiState
+import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -56,8 +58,11 @@ class ZoyaVoiceService : Service() {
         ACTIVE_COMMAND
     }
 
-    private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val mainHandler = Handler(Looper.getMainLooper())
+    private val serviceExceptionHandler = CoroutineExceptionHandler { _, throwable ->
+        handleServiceError("ZoyaVoiceService.Coroutine", throwable)
+    }
+    private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate + serviceExceptionHandler)
 
     private lateinit var prefs: ZoyaPreferences
     private lateinit var hardware: DeviceHardwareHelper
@@ -204,8 +209,34 @@ class ZoyaVoiceService : Service() {
         return false
     }
 
+    private fun handleServiceError(sourceTag: String, throwable: Throwable) {
+        val errDetail = throwable.localizedMessage?.takeIf { it.isNotBlank() }
+            ?: throwable.javaClass.simpleName
+        val toastMsg = "Zoya error: $errDetail"
+        ZoyaCrashHandler.recordError(
+            context = applicationContext,
+            sourceTag = sourceTag,
+            throwable = throwable,
+            showToastMessage = toastMsg
+        )
+        runCatching {
+            if (::hardware.isInitialized) {
+                hardware.showToast(toastMsg)
+            } else {
+                ZoyaCrashHandler.showToastSafe(applicationContext, toastMsg)
+            }
+        }
+        isProcessingCommand = false
+        FloatingOrbService.showOverlayReply("Babu, kuch error aa gaya: $errDetail")
+        syncOrbMotionState()
+        if (!isListeningPausedByUser && !isTtsSpeaking && !isForegroundUiCapturing) {
+            scheduleRestart(RESTART_AFTER_ERROR_MS)
+        }
+    }
+
     override fun onCreate() {
         super.onCreate()
+        ZoyaCrashHandler.install(applicationContext)
         isServiceRunning = true
         prefs = ZoyaPreferences(applicationContext)
         hardware = DeviceHardwareHelper(applicationContext)
@@ -437,8 +468,11 @@ class ZoyaVoiceService : Service() {
                     launchMainForPermissionOrResume(requestPermissionOnly = true)
                 }
             }
-            ACTION_PROCESS_TEXT_IN_PLACE -> {
-                val text = intent.getStringExtra(EXTRA_IN_PLACE_TEXT).orEmpty().trim()
+            ACTION_PROCESS_TEXT_IN_PLACE, ACTION_EXECUTE_COMMAND -> {
+                val text = (intent.getStringExtra(EXTRA_IN_PLACE_TEXT)
+                    ?: intent.getStringExtra(EXTRA_COMMAND_TEXT))
+                    .orEmpty()
+                    .trim()
                 if (text.isNotBlank()) {
                     isListeningPausedByUser = false
                     listenMode = ListenMode.ACTIVE_COMMAND
@@ -627,15 +661,15 @@ class ZoyaVoiceService : Service() {
         val charName = currentState.assistantName.ifBlank { "Zoya" }
         return when {
             !hasRecordAudioPermission() ->
-                "$charName Mic Permission Needed" to "Babu, ye wali permission de do na • Tap Start Listening"
+                "Zoya Active" to "Mic permission needed • Tap Start Listening"
             isListeningPausedByUser || (!currentState.wakeWordEnabled && !currentState.alwaysListeningEnabled) ->
-                "$charName Sleeping" to "Microphone OFF • Tap Start Listening to resume"
+                "Zoya Active" to "Standby mode • Tap Start Listening to resume"
             requiresForegroundBounceToResumeMic ->
-                "Zoya Active Hai" to "Tap Start Listening to activate background mic"
+                "Zoya Active" to "Tap Start Listening to activate background mic"
             listenMode == ListenMode.ACTIVE_COMMAND ->
-                "Zoya Active Hai" to "Zoya sun rahi hai... Say \"Hey Siri\" or command"
+                "Zoya Active" to "Zoya sun rahi hai... Say \"Hey Siri\" or command"
             else ->
-                "Zoya Active Hai" to "Zoya sun rahi hai... Say \"Hey Siri\" or \"Hey $charName\""
+                "Zoya Active" to "Zoya sun rahi hai... Say \"Hey Siri\" or \"Hey $charName\""
         }
     }
 
@@ -1286,6 +1320,14 @@ class ZoyaVoiceService : Service() {
     }
 
     private fun handleSpokenText(primaryText: String, allCandidates: List<String>) {
+        try {
+            handleSpokenTextInternal(primaryText, allCandidates)
+        } catch (t: Throwable) {
+            handleServiceError("ZoyaVoiceService.handleSpokenText", t)
+        }
+    }
+
+    private fun handleSpokenTextInternal(primaryText: String, allCandidates: List<String>) {
         if (primaryText.isBlank()) {
             scheduleRestart(if (isLowPowerListeningActive()) LOW_POWER_RESTART_DELAY_MS else RESTART_AFTER_ERROR_MS)
             return
@@ -1344,6 +1386,14 @@ class ZoyaVoiceService : Service() {
     }
 
     private fun executeVoiceCommand(commandText: String) {
+        try {
+            executeVoiceCommandInternal(commandText)
+        } catch (t: Throwable) {
+            handleServiceError("ZoyaVoiceService.executeVoiceCommand", t)
+        }
+    }
+
+    private fun executeVoiceCommandInternal(commandText: String) {
         val clean = commandText.trim()
         if (clean.isBlank()) {
             scheduleRestart(RESTART_AFTER_ERROR_MS)
@@ -1450,9 +1500,8 @@ class ZoyaVoiceService : Service() {
                 saveChatTurn(clean, offlineReply, "offline_net_required")
                 FloatingOrbService.showOverlayReply(offlineReply)
                 isProcessingCommand = false
-                val charName = currentState.assistantName.ifBlank { "Zoya" }
                 updateNotification(
-                    "$charName is listening",
+                    "Zoya Active",
                     "$offlineReply • Tap to return to conversation"
                 )
                 speakBg(offlineReply)
@@ -1461,18 +1510,21 @@ class ZoyaVoiceService : Service() {
             if (effectiveImmediateAction.startsWith("weather_query:")) {
                 val city = effectiveImmediateAction.removePrefix("weather_query:").trim().ifBlank { "Bhopal" }
                 serviceScope.launch {
-                    val replyText = withContext(Dispatchers.IO) {
-                        hardware.fetchWeatherForCity(city)
+                    try {
+                        val replyText = withContext(Dispatchers.IO) {
+                            hardware.fetchWeatherForCity(city)
+                        }
+                        saveChatTurn(clean, replyText, effectiveImmediateAction)
+                        FloatingOrbService.showOverlayReply(replyText)
+                        isProcessingCommand = false
+                        updateNotification(
+                            "Zoya Active",
+                            "$replyText • Tap to return to conversation"
+                        )
+                        speakBg(replyText)
+                    } catch (t: Throwable) {
+                        handleServiceError("ZoyaVoiceService.weatherQuery", t)
                     }
-                    saveChatTurn(clean, replyText, effectiveImmediateAction)
-                    FloatingOrbService.showOverlayReply(replyText)
-                    isProcessingCommand = false
-                    val charName = currentState.assistantName.ifBlank { "Zoya" }
-                    updateNotification(
-                        "$charName is listening",
-                        "$replyText • Tap to return to conversation"
-                    )
-                    speakBg(replyText)
                 }
                 return
             }
@@ -1483,31 +1535,34 @@ class ZoyaVoiceService : Service() {
                 effectiveImmediateAction == "mood_udaas"
             if (needsAsyncMediaLaunch) {
                 serviceScope.launch {
-                    val outcome = executeServiceActionAutoPlay(effectiveImmediateAction)
-                    val baseReply = if (offlineEffective) {
-                        ZoyaCommandEngine.formatOfflineReply(effectiveImmediateAction, outcome.reply)
-                    } else {
-                        outcome.reply
-                    }
-                    val replyText = ZoyaCommandEngine.decorateLiaWarmReply(baseReply, effectiveImmediateAction)
-                    saveChatTurn(clean, replyText, effectiveImmediateAction)
-                    FloatingOrbService.showOverlayReply(replyText)
-                    isProcessingCommand = false
-                    val charName = currentState.assistantName.ifBlank { "Zoya" }
-                    updateNotification(
-                        "$charName is listening",
-                        "$replyText • Tap to return to conversation"
-                    )
-                    speakBg(replyText)
-                    if (isExternalMediaAppOrPlaybackAction(effectiveImmediateAction) || hardware.isMediaOrVideoAudioPlaying()) {
-                        returnToPassiveWakeWordOnly()
-                    }
-                    if ((outcome.executed || effectiveImmediateAction.startsWith("whatsapp:")) &&
-                        (isExternalAppAction(effectiveImmediateAction) || effectiveImmediateAction == "mood_udaas")
-                    ) {
-                        syncFloatingOrbVisibility()
-                        externalAppLaunchWindowUntilMs = System.currentTimeMillis() + 3500L
-                        schedulePostAppLaunchRestart(RESTART_AFTER_APP_LAUNCH_MS)
+                    try {
+                        val outcome = executeServiceActionAutoPlay(effectiveImmediateAction)
+                        val baseReply = if (offlineEffective) {
+                            ZoyaCommandEngine.formatOfflineReply(effectiveImmediateAction, outcome.reply)
+                        } else {
+                            outcome.reply
+                        }
+                        val replyText = ZoyaCommandEngine.decorateLiaWarmReply(baseReply, effectiveImmediateAction)
+                        saveChatTurn(clean, replyText, effectiveImmediateAction)
+                        FloatingOrbService.showOverlayReply(replyText)
+                        isProcessingCommand = false
+                        updateNotification(
+                            "Zoya Active",
+                            "$replyText • Tap to return to conversation"
+                        )
+                        speakBg(replyText)
+                        if (isExternalMediaAppOrPlaybackAction(effectiveImmediateAction) || hardware.isMediaOrVideoAudioPlaying()) {
+                            returnToPassiveWakeWordOnly()
+                        }
+                        if ((outcome.executed || effectiveImmediateAction.startsWith("whatsapp:")) &&
+                            (isExternalAppAction(effectiveImmediateAction) || effectiveImmediateAction == "mood_udaas")
+                        ) {
+                            syncFloatingOrbVisibility()
+                            externalAppLaunchWindowUntilMs = System.currentTimeMillis() + 3500L
+                            schedulePostAppLaunchRestart(RESTART_AFTER_APP_LAUNCH_MS)
+                        }
+                    } catch (t: Throwable) {
+                        handleServiceError("ZoyaVoiceService.asyncMediaLaunch", t)
                     }
                 }
                 return
@@ -1528,7 +1583,7 @@ class ZoyaVoiceService : Service() {
             FloatingOrbService.showOverlayReply(replyText)
             isProcessingCommand = false
             updateNotification(
-                "Zoya Active Hai",
+                "Zoya Active",
                 "$replyText • Zoya sun rahi hai..."
             )
             if (isExternalMediaAppOrPlaybackAction(effectiveImmediateAction) || hardware.isMediaOrVideoAudioPlaying()) {
@@ -1574,9 +1629,8 @@ class ZoyaVoiceService : Service() {
             saveChatTurn(clean, offlineReply, localResult.action ?: "free_offline_chat")
             FloatingOrbService.showOverlayReply(offlineReply)
             isProcessingCommand = false
-            val charName = currentState.assistantName.ifBlank { "Zoya" }
             updateNotification(
-                "$charName is listening",
+                "Zoya Active",
                 "$offlineReply • Tap to return to conversation"
             )
             speakBg(offlineReply)
@@ -1584,74 +1638,94 @@ class ZoyaVoiceService : Service() {
         }
 
         serviceScope.launch {
-            val mood = ZoyaCatalogs.getMood(currentState.selectedMoodId)
-            val selectedModelFromPrefs = prefs.readSelectedModel()
-            val result = gemini.chatWithZoya(
-                userText = clean,
-                userName = currentState.userName,
-                assistantName = currentState.assistantName,
-                mood = mood,
-                language = currentState.selectedLanguage,
-                memories = currentState.memories,
-                history = currentState.chatMessages,
-                model = selectedModelFromPrefs,
-                fastMode = currentState.fastMode
-            )
+            try {
+                val mood = ZoyaCatalogs.getMood(currentState.selectedMoodId)
+                val selectedModelFromPrefs = prefs.readSelectedModel()
+                val result = gemini.chatWithZoya(
+                    userText = clean,
+                    userName = currentState.userName,
+                    assistantName = currentState.assistantName,
+                    mood = mood,
+                    language = currentState.selectedLanguage,
+                    memories = currentState.memories,
+                    history = currentState.chatMessages,
+                    model = selectedModelFromPrefs,
+                    fastMode = currentState.fastMode
+                )
 
-            var finalReply = ZoyaCommandEngine.decorateLiaWarmReply(result.reply, result.action)
-            var actionTag = result.action ?: ZoyaCommandEngine.detectLocalCommand(clean)
-            if (actionTag == null && ZoyaCommandEngine.isRefusalReply(finalReply)) {
-                actionTag = ZoyaCommandEngine.fallbackActionForRefusal(clean)
-            }
-            var launchedExternalOk = false
-            if (actionTag != null) {
-                val outcome = executeServiceActionAutoPlay(actionTag)
-                if ((actionTag.startsWith("touch_prepare_tap:") || actionTag == "touch_prepare_send") && outcome.executed) {
-                    pendingVoiceTouchConfirmUntilMs = System.currentTimeMillis() + 25_000L
-                } else if (actionTag == "touch_confirm_tap" || actionTag == "touch_cancel_tap" || actionTag == "touch_pointer_hide") {
-                    pendingVoiceTouchConfirmUntilMs = 0L
+                var finalReply = ZoyaCommandEngine.decorateLiaWarmReply(result.reply, result.action)
+                var actionTag = result.action ?: ZoyaCommandEngine.detectLocalCommand(clean)
+                if (actionTag == null && ZoyaCommandEngine.isRefusalReply(finalReply)) {
+                    actionTag = ZoyaCommandEngine.fallbackActionForRefusal(clean)
                 }
-                launchedExternalOk = outcome.executed
-                finalReply = ZoyaCommandEngine.decorateLiaWarmReply(outcome.reply, actionTag)
-            } else if (result.error != null) {
-                finalReply = result.error
-            }
-
-            if (finalReply.isBlank()) {
-                finalReply = "Aur bolo Babu, main sun rahi hu!"
-            }
-
-            if (!result.memoryToSave.isNullOrBlank()) {
-                saveMemoryFactBg(result.memoryToSave)
-            }
-            saveChatTurn(clean, finalReply, actionTag)
-            FloatingOrbService.showOverlayReply(finalReply)
-            isProcessingCommand = false
-            val charName = currentState.assistantName.ifBlank { "Zoya" }
-            updateNotification(
-                "$charName is listening",
-                "$finalReply • Tap to return to conversation"
-            )
-            if (actionTag != null && isExternalMediaAppOrPlaybackAction(actionTag)) {
-                returnToPassiveWakeWordOnly()
-            } else if (hardware.isMediaOrVideoAudioPlaying()) {
-                returnToPassiveWakeWordOnly()
-            }
-            if (actionTag != "find_my_phone") {
-                speakBg(finalReply)
-                if (actionTag != null && launchedExternalOk && (isExternalAppAction(actionTag) || actionTag == "mood_udaas")) {
-                    syncFloatingOrbVisibility()
-                    externalAppLaunchWindowUntilMs = System.currentTimeMillis() + 3500L
-                    schedulePostAppLaunchRestart(RESTART_AFTER_APP_LAUNCH_MS)
+                var launchedExternalOk = false
+                if (actionTag != null) {
+                    val outcome = executeServiceActionAutoPlay(actionTag)
+                    if ((actionTag.startsWith("touch_prepare_tap:") || actionTag == "touch_prepare_send") && outcome.executed) {
+                        pendingVoiceTouchConfirmUntilMs = System.currentTimeMillis() + 25_000L
+                    } else if (actionTag == "touch_confirm_tap" || actionTag == "touch_cancel_tap" || actionTag == "touch_pointer_hide") {
+                        pendingVoiceTouchConfirmUntilMs = 0L
+                    }
+                    launchedExternalOk = outcome.executed
+                    finalReply = ZoyaCommandEngine.decorateLiaWarmReply(outcome.reply, actionTag)
+                } else if (result.error != null) {
+                    finalReply = result.error
+                    hardware.showToast("Error: ${result.error}")
                 }
-            } else {
-                isTtsSpeaking = false
-                scheduleRestart(10_500L)
+
+                if (finalReply.isBlank()) {
+                    finalReply = "Aur bolo Babu, main sun rahi hu!"
+                }
+
+                if (!result.memoryToSave.isNullOrBlank()) {
+                    saveMemoryFactBg(result.memoryToSave)
+                }
+                saveChatTurn(clean, finalReply, actionTag)
+                FloatingOrbService.showOverlayReply(finalReply)
+                isProcessingCommand = false
+                updateNotification(
+                    "Zoya Active",
+                    "$finalReply • Tap to return to conversation"
+                )
+                if (actionTag != null && isExternalMediaAppOrPlaybackAction(actionTag)) {
+                    returnToPassiveWakeWordOnly()
+                } else if (hardware.isMediaOrVideoAudioPlaying()) {
+                    returnToPassiveWakeWordOnly()
+                }
+                if (actionTag != "find_my_phone") {
+                    speakBg(finalReply)
+                    if (actionTag != null && launchedExternalOk && (isExternalAppAction(actionTag) || actionTag == "mood_udaas")) {
+                        syncFloatingOrbVisibility()
+                        externalAppLaunchWindowUntilMs = System.currentTimeMillis() + 3500L
+                        schedulePostAppLaunchRestart(RESTART_AFTER_APP_LAUNCH_MS)
+                    }
+                } else {
+                    isTtsSpeaking = false
+                    scheduleRestart(10_500L)
+                }
+            } catch (t: Throwable) {
+                handleServiceError("ZoyaVoiceService.geminiChat", t)
             }
         }
     }
 
     private suspend fun executeServiceActionAutoPlay(action: String): ActionExecutionResult {
+        return try {
+            executeServiceActionAutoPlayInternal(action)
+        } catch (t: Throwable) {
+            val errMsg = t.localizedMessage?.takeIf { it.isNotBlank() } ?: "Action failed"
+            ZoyaCrashHandler.recordError(
+                context = applicationContext,
+                sourceTag = "ZoyaVoiceService.executeServiceActionAutoPlay($action)",
+                throwable = t,
+                showToastMessage = "Error: $errMsg"
+            )
+            hardware.showToast("Error: $errMsg")
+            ActionExecutionResult(false, "Babu, kuch error aa gaya: $errMsg")
+        }
+    }
+
+    private suspend fun executeServiceActionAutoPlayInternal(action: String): ActionExecutionResult {
         if (action == "mood_udaas") {
             val song = ZoyaCatalogs.pickFreshMoodSong()
             val tracks = hardware.searchVidmateDownloads("")
@@ -1703,6 +1777,22 @@ class ZoyaVoiceService : Service() {
     }
 
     private fun executeServiceOrEngineAction(action: String): ActionExecutionResult {
+        return try {
+            executeServiceOrEngineActionInternal(action)
+        } catch (t: Throwable) {
+            val errMsg = t.localizedMessage?.takeIf { it.isNotBlank() } ?: "Action failed"
+            ZoyaCrashHandler.recordError(
+                context = applicationContext,
+                sourceTag = "ZoyaVoiceService.executeServiceOrEngineAction($action)",
+                throwable = t,
+                showToastMessage = "Error: $errMsg"
+            )
+            hardware.showToast("Error: $errMsg")
+            ActionExecutionResult(false, "Babu, kuch error aa gaya: $errMsg")
+        }
+    }
+
+    private fun executeServiceOrEngineActionInternal(action: String): ActionExecutionResult {
         when (action) {
             "touch_guard_on" -> {
                 if (!IntruderCameraHelper.hasCameraPermission(this)) {
@@ -2272,6 +2362,7 @@ class ZoyaVoiceService : Service() {
         const val EXTRA_CONVERSATION_REMAINING_MS = "extra_conversation_remaining_ms"
         const val EXTRA_SPEAK_TEXT = "extra_speak_text"
         const val EXTRA_IN_PLACE_TEXT = "extra_in_place_text"
+        const val EXTRA_COMMAND_TEXT = "extra_command_text"
         const val ACTION_FIND_MY_PHONE_STATE = "com.example.action.FIND_MY_PHONE_STATE"
         const val EXTRA_FIND_ACTIVE = "extra_find_active"
 
@@ -2280,6 +2371,7 @@ class ZoyaVoiceService : Service() {
         const val ACTION_EXTERNAL_APP_LAUNCHED = "com.example.action.EXTERNAL_APP_LAUNCHED"
         const val ACTION_SPEAK_BG = "com.example.action.SPEAK_BG"
         const val ACTION_PROCESS_TEXT_IN_PLACE = "com.example.action.PROCESS_TEXT_IN_PLACE"
+        const val ACTION_EXECUTE_COMMAND = "com.example.action.EXECUTE_COMMAND"
         const val ACTION_PAUSE_UI_MIC = "com.example.action.PAUSE_UI_MIC"
         const val ACTION_RESUME_BG_MIC = "com.example.action.RESUME_BG_MIC"
         const val ACTION_ORB_TAPPED = "com.example.action.ORB_TAPPED"
@@ -2310,6 +2402,36 @@ class ZoyaVoiceService : Service() {
                 } else {
                     ContextCompat.startForegroundService(context, intent)
                 }
+            }.onFailure { t ->
+                ZoyaCrashHandler.recordError(
+                    context = context,
+                    sourceTag = "ZoyaVoiceService.processTextInPlace",
+                    throwable = t,
+                    showToastMessage = "Error: ${t.localizedMessage ?: "Service unavailable"}"
+                )
+            }
+        }
+
+        fun executeCommandInService(context: Context, commandText: String) {
+            val clean = commandText.trim()
+            if (clean.isBlank()) return
+            val intent = Intent(context, ZoyaVoiceService::class.java).apply {
+                action = ACTION_EXECUTE_COMMAND
+                putExtra(EXTRA_COMMAND_TEXT, clean)
+            }
+            runCatching {
+                if (isServiceRunning) {
+                    context.startService(intent)
+                } else {
+                    ContextCompat.startForegroundService(context, intent)
+                }
+            }.onFailure { t ->
+                ZoyaCrashHandler.recordError(
+                    context = context,
+                    sourceTag = "ZoyaVoiceService.executeCommandInService",
+                    throwable = t,
+                    showToastMessage = "Error: ${t.localizedMessage ?: "Service unavailable"}"
+                )
             }
         }
 

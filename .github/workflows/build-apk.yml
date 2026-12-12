@@ -90,6 +90,19 @@ jobs:
 
           echo "Temporary debug keystore is present."
 
+      - name: Accept Android SDK licenses
+        shell: bash
+        run: |
+          set -euo pipefail
+          SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          if [ -d "$SDK_ROOT" ]; then
+            mkdir -p "$SDK_ROOT/licenses"
+            printf '\n24333f8a63b6825ea9c5514f83c2829b004d1fee' > "$SDK_ROOT/licenses/android-sdk-license"
+            printf '\nd56f5187479451eabf01fb78af6dfcb131a6481e' >> "$SDK_ROOT/licenses/android-sdk-license"
+            printf '\n84831b9409646a918e30573bab4c9c91346d8abd' > "$SDK_ROOT/licenses/android-sdk-preview-license"
+            echo "Android SDK licenses configured under $SDK_ROOT/licenses"
+          fi
+
       - name: Build debug APK
         shell: bash
         run: gradle :app:assembleDebug --stacktrace --no-daemon

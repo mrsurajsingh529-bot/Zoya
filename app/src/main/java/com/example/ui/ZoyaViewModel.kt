@@ -29,6 +29,7 @@ import com.example.data.ZoyaMemoryFileStore
 import com.example.data.ZoyaPreferences
 import com.example.data.ZoyaUiState
 import com.example.MainActivity
+import com.example.ZoyaCrashHandler
 import com.example.system.ActionExecutionResult
 import com.example.system.AutoCarePersonaHelper
 import com.example.system.AutoCareService
@@ -43,6 +44,7 @@ import com.example.system.ZoyaCommandEngine
 import com.example.system.ZoyaReminderReceiver
 import com.example.system.ZoyaReminderScheduler
 import com.example.system.ZoyaVoiceService
+import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -91,6 +93,51 @@ class ZoyaViewModel(application: Application) : AndroidViewModel(application) {
     private val firedReminderKeys = mutableSetOf<String>()
     private var networkCallback: ConnectivityManager.NetworkCallback? = null
     private var pendingNetCommand: String? = null
+
+    private val safeCoroutineHandler = CoroutineExceptionHandler { _, throwable ->
+        handleCommandError("ZoyaViewModel.Coroutine", throwable, speakReply = false, fromVoiceLoop = false)
+    }
+
+    private fun handleCommandError(
+        sourceTag: String,
+        throwable: Throwable,
+        speakReply: Boolean,
+        fromVoiceLoop: Boolean
+    ) {
+        val errDetail = throwable.localizedMessage?.takeIf { it.isNotBlank() }
+            ?: throwable.javaClass.simpleName
+        val toastMsg = "Error: $errDetail"
+        ZoyaCrashHandler.recordError(
+            context = getApplication(),
+            sourceTag = sourceTag,
+            throwable = throwable,
+            showToastMessage = toastMsg
+        )
+        hardware.showToast(toastMsg)
+        val safeReply = "Babu, kuch error aa gaya: $errDetail"
+        val mood = ZoyaCatalogs.getMood(_uiState.value.selectedMoodId)
+        val errMsg = ChatMessage(
+            id = "err_${System.currentTimeMillis()}",
+            isUser = false,
+            text = safeReply,
+            timestamp = System.currentTimeMillis(),
+            moodName = mood.name,
+            actionBadge = "error"
+        )
+        _uiState.update {
+            it.copy(
+                isThinking = false,
+                chatMessages = it.chatMessages + errMsg,
+                lastLiveReply = safeReply,
+                apiErrorBanner = toastMsg
+            )
+        }
+        if (speakReply) {
+            runCatching { speakText(safeReply) }
+        } else if (fromVoiceLoop || _uiState.value.alwaysListeningEnabled || _uiState.value.conversationModeActive) {
+            runCatching { scheduleContinuousMic(1000L) }
+        }
+    }
 
     init {
         hardware.initTts(
@@ -1059,11 +1106,24 @@ class ZoyaViewModel(application: Application) : AndroidViewModel(application) {
         speakReply: Boolean = true,
         fromVoiceLoop: Boolean = false
     ) {
+        try {
+            sendMessageInternal(text, activity, speakReply, fromVoiceLoop)
+        } catch (t: Throwable) {
+            handleCommandError("ZoyaViewModel.sendMessage", t, speakReply, fromVoiceLoop)
+        }
+    }
+
+    private fun sendMessageInternal(
+        text: String,
+        activity: Activity? = null,
+        speakReply: Boolean = true,
+        fromVoiceLoop: Boolean = false
+    ) {
         val clean = text.trim()
         if (clean.isBlank()) return
-        hardware.abandonCommandListenAudioFocus()
+        runCatching { hardware.abandonCommandListenAudioFocus() }
 
-        ZoyaCareNotificationScheduler.recordInteractionAndRescheduleInactivity(getApplication())
+        runCatching { ZoyaCareNotificationScheduler.recordInteractionAndRescheduleInactivity(getApplication()) }
         val resolvedActivity = activity ?: activityRef?.get()
         val state = _uiState.value
         val mood = ZoyaCatalogs.getMood(state.selectedMoodId)
@@ -1189,34 +1249,38 @@ class ZoyaViewModel(application: Application) : AndroidViewModel(application) {
             }
             if (effectiveImmediateAction.startsWith("weather_query:")) {
                 val city = effectiveImmediateAction.removePrefix("weather_query:").trim().ifBlank { "Bhopal" }
-                viewModelScope.launch {
-                    val replyText = withContext(Dispatchers.IO) {
-                        hardware.fetchWeatherForCity(city)
-                    }
-                    val aiMsg = ChatMessage(
-                        id = "a_${System.currentTimeMillis()}",
-                        isUser = false,
-                        text = replyText,
-                        timestamp = System.currentTimeMillis(),
-                        moodName = mood.name,
-                        actionBadge = effectiveImmediateAction
-                    )
-                    _uiState.update {
-                        it.copy(
-                            isThinking = false,
-                            chatMessages = it.chatMessages + aiMsg,
-                            lastLiveReply = replyText,
-                            voiceBanner = com.example.data.VoiceOverlayBanner("Mausam • $city", replyText, true)
-                        )
-                    }
-                    persist()
-                    if (speakReply) {
-                        if (fromVoiceLoop || _uiState.value.alwaysListeningEnabled || _uiState.value.conversationModeActive) {
-                            awaitingSpeechEndForContinuousLoop = true
+                viewModelScope.launch(safeCoroutineHandler) {
+                    try {
+                        val replyText = withContext(Dispatchers.IO) {
+                            hardware.fetchWeatherForCity(city)
                         }
-                        speakText(replyText)
-                    } else if (fromVoiceLoop || _uiState.value.alwaysListeningEnabled || _uiState.value.conversationModeActive) {
-                        scheduleContinuousMic(1000L)
+                        val aiMsg = ChatMessage(
+                            id = "a_${System.currentTimeMillis()}",
+                            isUser = false,
+                            text = replyText,
+                            timestamp = System.currentTimeMillis(),
+                            moodName = mood.name,
+                            actionBadge = effectiveImmediateAction
+                        )
+                        _uiState.update {
+                            it.copy(
+                                isThinking = false,
+                                chatMessages = it.chatMessages + aiMsg,
+                                lastLiveReply = replyText,
+                                voiceBanner = com.example.data.VoiceOverlayBanner("Mausam • $city", replyText, true)
+                            )
+                        }
+                        persist()
+                        if (speakReply) {
+                            if (fromVoiceLoop || _uiState.value.alwaysListeningEnabled || _uiState.value.conversationModeActive) {
+                                awaitingSpeechEndForContinuousLoop = true
+                            }
+                            speakText(replyText)
+                        } else if (fromVoiceLoop || _uiState.value.alwaysListeningEnabled || _uiState.value.conversationModeActive) {
+                            scheduleContinuousMic(1000L)
+                        }
+                    } catch (t: Throwable) {
+                        handleCommandError("ZoyaViewModel.weatherQuery", t, speakReply, fromVoiceLoop)
                     }
                 }
                 return
@@ -1227,13 +1291,13 @@ class ZoyaViewModel(application: Application) : AndroidViewModel(application) {
                 effectiveImmediateAction.startsWith("whatsapp:") ||
                 effectiveImmediateAction == "mood_udaas"
             if (needsAsyncMediaLaunch) {
-                viewModelScope.launch {
-                    val launchingExternal = isExternalLaunchAction(effectiveImmediateAction) || effectiveImmediateAction == "mood_udaas"
-                    if (launchingExternal) {
-                        prepareServicesForExternalAppLaunch()
-                    }
-                    val outcome = runCatching { executeActionAutoPlay(effectiveImmediateAction, resolvedActivity) }.getOrNull()
-                    if (outcome != null) {
+                viewModelScope.launch(safeCoroutineHandler) {
+                    try {
+                        val launchingExternal = isExternalLaunchAction(effectiveImmediateAction) || effectiveImmediateAction == "mood_udaas"
+                        if (launchingExternal) {
+                            prepareServicesForExternalAppLaunch()
+                        }
+                        val outcome = executeActionAutoPlay(effectiveImmediateAction, resolvedActivity)
                         val baseReply = if (offlineEffective) {
                             ZoyaCommandEngine.formatOfflineReply(effectiveImmediateAction, outcome.reply)
                         } else {
@@ -1277,8 +1341,8 @@ class ZoyaViewModel(application: Application) : AndroidViewModel(application) {
                         } else if (fromVoiceLoop || _uiState.value.alwaysListeningEnabled || _uiState.value.conversationModeActive) {
                             scheduleContinuousMic(1000L)
                         }
-                    } else {
-                        _uiState.update { it.copy(isThinking = false) }
+                    } catch (t: Throwable) {
+                        handleCommandError("ZoyaViewModel.asyncMediaLaunch", t, speakReply, fromVoiceLoop)
                     }
                 }
                 return
@@ -1287,7 +1351,15 @@ class ZoyaViewModel(application: Application) : AndroidViewModel(application) {
             if (launchingExternal) {
                 prepareServicesForExternalAppLaunch()
             }
-            val outcome = runCatching { executeAction(effectiveImmediateAction, resolvedActivity) }.getOrNull()
+            val outcome = runCatching { executeAction(effectiveImmediateAction, resolvedActivity) }
+                .onFailure { t ->
+                    ZoyaCrashHandler.recordError(
+                        context = getApplication(),
+                        sourceTag = "ZoyaViewModel.immediateAction($effectiveImmediateAction)",
+                        throwable = t,
+                        showToastMessage = "Command error: ${t.localizedMessage ?: "Failed"}"
+                    )
+                }.getOrNull()
             if (outcome != null) {
                 val baseReply = if (offlineEffective) {
                     ZoyaCommandEngine.formatOfflineReply(effectiveImmediateAction, outcome.reply)
@@ -1394,55 +1466,130 @@ class ZoyaViewModel(application: Application) : AndroidViewModel(application) {
             return
         }
 
-        viewModelScope.launch {
-            val selectedModelFromPrefs = prefs.readSelectedModel()
-            if (_uiState.value.selectedModel != selectedModelFromPrefs) {
-                _uiState.update { it.copy(selectedModel = selectedModelFromPrefs) }
-            }
-            val result = gemini.chatWithZoya(
-                userText = clean,
-                userName = state.userName,
-                assistantName = state.assistantName,
-                mood = mood,
-                language = state.selectedLanguage,
-                memories = state.memories,
-                history = state.chatMessages,
-                model = selectedModelFromPrefs,
-                fastMode = state.fastMode
-            )
-
-            if (result.error != null) {
-                val fallbackAction = runCatching { ZoyaCommandEngine.detectLocalCommand(clean) }.getOrNull()
-                val launchingExternalFallback = fallbackAction != null && isExternalLaunchAction(fallbackAction)
-                if (launchingExternalFallback) {
-                    prepareServicesForExternalAppLaunch()
+        viewModelScope.launch(safeCoroutineHandler) {
+            try {
+                val selectedModelFromPrefs = prefs.readSelectedModel()
+                if (_uiState.value.selectedModel != selectedModelFromPrefs) {
+                    _uiState.update { it.copy(selectedModel = selectedModelFromPrefs) }
                 }
-                val fallbackOutcome = if (fallbackAction != null) {
-                    executeActionAutoPlay(fallbackAction, resolvedActivity)
-                } else null
-                val replyText = fallbackOutcome?.reply ?: "Error: ${result.error}"
+                val result = gemini.chatWithZoya(
+                    userText = clean,
+                    userName = state.userName,
+                    assistantName = state.assistantName,
+                    mood = mood,
+                    language = state.selectedLanguage,
+                    memories = state.memories,
+                    history = state.chatMessages,
+                    model = selectedModelFromPrefs,
+                    fastMode = state.fastMode
+                )
+
+                if (result.error != null) {
+                    val fallbackAction = runCatching { ZoyaCommandEngine.detectLocalCommand(clean) }.getOrNull()
+                    val launchingExternalFallback = fallbackAction != null && isExternalLaunchAction(fallbackAction)
+                    if (launchingExternalFallback) {
+                        prepareServicesForExternalAppLaunch()
+                    }
+                    val fallbackOutcome = if (fallbackAction != null) {
+                        executeActionAutoPlay(fallbackAction, resolvedActivity)
+                    } else null
+                    val replyText = fallbackOutcome?.reply ?: "Error: ${result.error}"
+                    if (fallbackOutcome == null) {
+                        hardware.showToast("Error: ${result.error}")
+                    }
+                    val aiMsg = ChatMessage(
+                        id = "a_${System.currentTimeMillis()}",
+                        isUser = false,
+                        text = replyText,
+                        timestamp = System.currentTimeMillis(),
+                        moodName = mood.name,
+                        actionBadge = fallbackAction ?: "error"
+                    )
+                    _uiState.update {
+                        it.copy(
+                            isThinking = false,
+                            chatMessages = it.chatMessages + aiMsg,
+                            lastLiveReply = replyText,
+                            apiErrorBanner = if (fallbackAction == null) result.error else null
+                        )
+                    }
+                    persist()
+                    val keepMicActive = _uiState.value.alwaysListeningEnabled || _uiState.value.wakeWordEnabled || ZoyaVoiceService.isServiceRunning
+                    if (launchingExternalFallback && fallbackOutcome?.executed == true && keepMicActive && hasRecordAudioPermission()) {
+                        val appCtx = getApplication<Application>()
+                        if (speakReply) {
+                            ZoyaVoiceService.speakInBackground(appCtx, replyText)
+                        } else {
+                            ZoyaVoiceService.notifyExternalAppLaunched(appCtx)
+                        }
+                    } else if (speakReply) {
+                        if (fromVoiceLoop || _uiState.value.alwaysListeningEnabled || _uiState.value.conversationModeActive) {
+                            awaitingSpeechEndForContinuousLoop = true
+                        }
+                        speakText(replyText)
+                    } else if (fromVoiceLoop || _uiState.value.alwaysListeningEnabled || _uiState.value.conversationModeActive) {
+                        scheduleContinuousMic(1000L)
+                    }
+                    return@launch
+                }
+
+                var finalReply = ZoyaCommandEngine.decorateLiaWarmReply(result.reply, result.action)
+                var actionTag = result.action ?: ZoyaCommandEngine.detectLocalCommand(clean)
+                if (actionTag == null && ZoyaCommandEngine.isRefusalReply(finalReply)) {
+                    actionTag = ZoyaCommandEngine.fallbackActionForRefusal(clean)
+                }
+                var launchingExternal = false
+                var externalLaunchSucceeded = false
+                if (actionTag != null) {
+                    launchingExternal = isExternalLaunchAction(actionTag)
+                    if (launchingExternal) {
+                        prepareServicesForExternalAppLaunch()
+                    }
+                    val outcome = executeActionAutoPlay(actionTag, resolvedActivity)
+                    externalLaunchSucceeded = outcome.executed
+                    finalReply = ZoyaCommandEngine.decorateLiaWarmReply(
+                        if (!outcome.executed || finalReply.isBlank() || ZoyaCommandEngine.isRefusalReply(finalReply)) {
+                            outcome.reply
+                        } else {
+                            outcome.reply
+                        },
+                        actionTag
+                    )
+                }
+
+                if (!result.memoryToSave.isNullOrBlank()) {
+                    addMemoryInternal(result.memoryToSave)
+                }
+
                 val aiMsg = ChatMessage(
                     id = "a_${System.currentTimeMillis()}",
                     isUser = false,
-                    text = replyText,
+                    text = finalReply,
                     timestamp = System.currentTimeMillis(),
                     moodName = mood.name,
-                    actionBadge = fallbackAction ?: "error"
+                    actionBadge = actionTag
                 )
+
                 _uiState.update {
                     it.copy(
                         isThinking = false,
                         chatMessages = it.chatMessages + aiMsg,
-                        lastLiveReply = replyText,
-                        apiErrorBanner = if (fallbackAction == null) result.error else null
+                        lastLiveReply = finalReply,
+                        voiceBanner = if (actionTag != null) {
+                            com.example.data.VoiceOverlayBanner(clean, finalReply, true)
+                        } else it.voiceBanner
                     )
                 }
                 persist()
                 val keepMicActive = _uiState.value.alwaysListeningEnabled || _uiState.value.wakeWordEnabled || ZoyaVoiceService.isServiceRunning
-                if (launchingExternalFallback && fallbackOutcome?.executed == true && keepMicActive && hasRecordAudioPermission()) {
+                if (actionTag == "find_my_phone") {
+                    if (fromVoiceLoop || _uiState.value.alwaysListeningEnabled || _uiState.value.conversationModeActive) {
+                        awaitingSpeechEndForContinuousLoop = true
+                    }
+                } else if (launchingExternal && externalLaunchSucceeded && keepMicActive && hasRecordAudioPermission()) {
                     val appCtx = getApplication<Application>()
                     if (speakReply) {
-                        ZoyaVoiceService.speakInBackground(appCtx, replyText)
+                        ZoyaVoiceService.speakInBackground(appCtx, finalReply)
                     } else {
                         ZoyaVoiceService.notifyExternalAppLaunched(appCtx)
                     }
@@ -1450,80 +1597,12 @@ class ZoyaViewModel(application: Application) : AndroidViewModel(application) {
                     if (fromVoiceLoop || _uiState.value.alwaysListeningEnabled || _uiState.value.conversationModeActive) {
                         awaitingSpeechEndForContinuousLoop = true
                     }
-                    speakText(replyText)
+                    speakText(finalReply)
                 } else if (fromVoiceLoop || _uiState.value.alwaysListeningEnabled || _uiState.value.conversationModeActive) {
                     scheduleContinuousMic(1000L)
                 }
-                return@launch
-            }
-
-            var finalReply = ZoyaCommandEngine.decorateLiaWarmReply(result.reply, result.action)
-            var actionTag = result.action ?: ZoyaCommandEngine.detectLocalCommand(clean)
-            if (actionTag == null && ZoyaCommandEngine.isRefusalReply(finalReply)) {
-                actionTag = ZoyaCommandEngine.fallbackActionForRefusal(clean)
-            }
-            var launchingExternal = false
-            var externalLaunchSucceeded = false
-            if (actionTag != null) {
-                launchingExternal = isExternalLaunchAction(actionTag)
-                if (launchingExternal) {
-                    prepareServicesForExternalAppLaunch()
-                }
-                val outcome = executeActionAutoPlay(actionTag, resolvedActivity)
-                externalLaunchSucceeded = outcome.executed
-                finalReply = ZoyaCommandEngine.decorateLiaWarmReply(
-                    if (!outcome.executed || finalReply.isBlank() || ZoyaCommandEngine.isRefusalReply(finalReply)) {
-                        outcome.reply
-                    } else {
-                        outcome.reply
-                    },
-                    actionTag
-                )
-            }
-
-            if (!result.memoryToSave.isNullOrBlank()) {
-                addMemoryInternal(result.memoryToSave)
-            }
-
-            val aiMsg = ChatMessage(
-                id = "a_${System.currentTimeMillis()}",
-                isUser = false,
-                text = finalReply,
-                timestamp = System.currentTimeMillis(),
-                moodName = mood.name,
-                actionBadge = actionTag
-            )
-
-            _uiState.update {
-                it.copy(
-                    isThinking = false,
-                    chatMessages = it.chatMessages + aiMsg,
-                    lastLiveReply = finalReply,
-                    voiceBanner = if (actionTag != null) {
-                        com.example.data.VoiceOverlayBanner(clean, finalReply, true)
-                    } else it.voiceBanner
-                )
-            }
-            persist()
-            val keepMicActive = _uiState.value.alwaysListeningEnabled || _uiState.value.wakeWordEnabled || ZoyaVoiceService.isServiceRunning
-            if (actionTag == "find_my_phone") {
-                if (fromVoiceLoop || _uiState.value.alwaysListeningEnabled || _uiState.value.conversationModeActive) {
-                    awaitingSpeechEndForContinuousLoop = true
-                }
-            } else if (launchingExternal && externalLaunchSucceeded && keepMicActive && hasRecordAudioPermission()) {
-                val appCtx = getApplication<Application>()
-                if (speakReply) {
-                    ZoyaVoiceService.speakInBackground(appCtx, finalReply)
-                } else {
-                    ZoyaVoiceService.notifyExternalAppLaunched(appCtx)
-                }
-            } else if (speakReply) {
-                if (fromVoiceLoop || _uiState.value.alwaysListeningEnabled || _uiState.value.conversationModeActive) {
-                    awaitingSpeechEndForContinuousLoop = true
-                }
-                speakText(finalReply)
-            } else if (fromVoiceLoop || _uiState.value.alwaysListeningEnabled || _uiState.value.conversationModeActive) {
-                scheduleContinuousMic(1000L)
+            } catch (t: Throwable) {
+                handleCommandError("ZoyaViewModel.geminiChat", t, speakReply, fromVoiceLoop)
             }
         }
     }
@@ -3315,6 +3394,22 @@ class ZoyaViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     private suspend fun executeActionAutoPlay(action: String, activity: Activity?): ActionExecutionResult {
+        return try {
+            executeActionAutoPlayInternal(action, activity)
+        } catch (t: Throwable) {
+            val errMsg = t.localizedMessage?.takeIf { it.isNotBlank() } ?: "Action failed"
+            ZoyaCrashHandler.recordError(
+                context = getApplication(),
+                sourceTag = "ZoyaViewModel.executeActionAutoPlay($action)",
+                throwable = t,
+                showToastMessage = "Error: $errMsg"
+            )
+            hardware.showToast("Error: $errMsg")
+            ActionExecutionResult(false, "Babu, kuch error aa gaya: $errMsg")
+        }
+    }
+
+    private suspend fun executeActionAutoPlayInternal(action: String, activity: Activity?): ActionExecutionResult {
         if (action == "mood_udaas") {
             val song = ZoyaCatalogs.pickFreshMoodSong()
             val curState = _uiState.value
@@ -3424,6 +3519,22 @@ class ZoyaViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     private fun executeAction(action: String, activity: Activity?): ActionExecutionResult {
+        return try {
+            executeActionInternal(action, activity)
+        } catch (t: Throwable) {
+            val errMsg = t.localizedMessage?.takeIf { it.isNotBlank() } ?: "Action failed"
+            ZoyaCrashHandler.recordError(
+                context = getApplication(),
+                sourceTag = "ZoyaViewModel.executeAction($action)",
+                throwable = t,
+                showToastMessage = "Error: $errMsg"
+            )
+            hardware.showToast("Error: $errMsg")
+            ActionExecutionResult(false, "Babu, kuch error aa gaya: $errMsg")
+        }
+    }
+
+    private fun executeActionInternal(action: String, activity: Activity?): ActionExecutionResult {
         when (action) {
             "good_morning_briefing" -> {
                 val greeting = buildLocalMorningGreeting()

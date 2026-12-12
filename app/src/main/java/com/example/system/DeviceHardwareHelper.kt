@@ -77,6 +77,7 @@ import androidx.core.content.ContextCompat
 import androidx.core.location.LocationManagerCompat
 import com.example.MainActivity
 import com.example.R
+import com.example.ZoyaCrashHandler
 import com.example.ai.GeminiClient
 import com.example.data.BatteryAppDrainItem
 import com.example.data.CoolerAppItem
@@ -1441,27 +1442,54 @@ class DeviceHardwareHelper(private val context: Context) {
     }
 
     private fun launchIntent(intent: Intent, activity: Activity? = null): Boolean {
-        val targetPkg = intent.`package` ?: intent.component?.packageName
-        val isExternalLaunch = targetPkg == null || targetPkg != context.packageName
-        if (isExternalLaunch) {
-            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            FloatingOrbService.ensureOrbAlive(context)
-            ZoyaVoiceService.notifyExternalAppLaunched(context)
-        }
-        return runCatching {
-            if (activity != null && !activity.isFinishing && !activity.isDestroyed) {
-                activity.startActivity(intent)
+        return try {
+            val targetPkg = intent.`package` ?: intent.component?.packageName
+            val isExternalLaunch = targetPkg == null || targetPkg != context.packageName
+            if (isExternalLaunch) {
+                intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                FloatingOrbService.ensureOrbAlive(context)
+                ZoyaVoiceService.notifyExternalAppLaunched(context)
+            }
+            if (isExternalLaunch) {
+                runCatching {
+                    context.applicationContext.startActivity(intent)
+                    true
+                }.getOrElse {
+                    if (activity != null && !activity.isFinishing && !activity.isDestroyed) {
+                        runCatching {
+                            activity.startActivity(intent)
+                            true
+                        }.getOrDefault(false)
+                    } else {
+                        false
+                    }
+                }
+            } else if (activity != null && !activity.isFinishing && !activity.isDestroyed) {
+                runCatching {
+                    activity.startActivity(intent)
+                    true
+                }.getOrElse {
+                    intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    runCatching {
+                        context.applicationContext.startActivity(intent)
+                        true
+                    }.getOrDefault(false)
+                }
             } else {
                 intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                context.startActivity(intent)
+                runCatching {
+                    context.applicationContext.startActivity(intent)
+                    true
+                }.getOrDefault(false)
             }
-            true
-        }.getOrElse {
-            runCatching {
-                intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                context.startActivity(intent)
-                true
-            }.getOrDefault(false)
+        } catch (t: Throwable) {
+            ZoyaCrashHandler.recordError(
+                context = context,
+                sourceTag = "DeviceHardwareHelper.launchIntent",
+                throwable = t,
+                showToastMessage = "App open error: ${t.localizedMessage ?: "Unable to launch app"}"
+            )
+            false
         }
     }
 
@@ -3910,14 +3938,28 @@ class DeviceHardwareHelper(private val context: Context) {
     }
 
     fun requestIgnoreBatteryOptimizations(activity: Activity? = null): Boolean {
-        if (isIgnoringBatteryOptimizations()) return true
-        val intent = Intent(
-            Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
-            Uri.parse("package:${context.packageName}")
-        )
-        return launchIntent(intent, activity) || runCatching {
-            launchIntent(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS), activity)
-        }.getOrDefault(false)
+        return try {
+            if (isIgnoringBatteryOptimizations()) return true
+            val intent = Intent(
+                Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
+                Uri.parse("package:${context.packageName}")
+            ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            launchIntent(intent, activity) || runCatching {
+                launchIntent(
+                    Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)
+                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+                    activity
+                )
+            }.getOrDefault(false)
+        } catch (t: Throwable) {
+            ZoyaCrashHandler.recordError(
+                context = context,
+                sourceTag = "DeviceHardwareHelper.requestIgnoreBatteryOptimizations",
+                throwable = t,
+                showToastMessage = "Battery optimization setting unavailable"
+            )
+            false
+        }
     }
 
     fun isXiaomiMiuiDevice(): Boolean {

@@ -47,9 +47,11 @@ import androidx.core.app.ServiceCompat
 import androidx.core.content.ContextCompat
 import com.example.MainActivity
 import com.example.R
+import com.example.ZoyaCrashHandler
 import com.example.data.ZoyaCatalogs
 import com.example.data.ZoyaPreferences
 import com.example.data.ZoyaUiState
+import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -60,14 +62,22 @@ import kotlinx.coroutines.launch
 import kotlin.math.abs
 
 /**
- * Riya-style compact 54dp rounded-square floating dock overlay with an in-place expandable
- * mini voice & text bar so user can speak or type over WhatsApp, YouTube, Games, or any app
- * without leaving the active app screen.
+ * Riya-style compact 54dp rounded-square floating dock overlay with a direct floating mic button
+ * and an in-place expandable mini voice & text bar so user can speak or type over WhatsApp,
+ * YouTube, Games, or any app without leaving the active app screen.
  */
 class FloatingOrbService : Service() {
 
-    private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val mainHandler = Handler(Looper.getMainLooper())
+    private val orbExceptionHandler = CoroutineExceptionHandler { _, throwable ->
+        ZoyaCrashHandler.recordError(
+            context = applicationContext,
+            sourceTag = "FloatingOrbService.Coroutine",
+            throwable = throwable,
+            showToastMessage = "Overlay error: ${throwable.localizedMessage ?: "Failed"}"
+        )
+    }
+    private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate + orbExceptionHandler)
 
     private lateinit var prefs: ZoyaPreferences
     private var currentState: ZoyaUiState = ZoyaUiState()
@@ -101,6 +111,7 @@ class FloatingOrbService : Service() {
 
     override fun onCreate() {
         super.onCreate()
+        ZoyaCrashHandler.install(applicationContext)
         isOrbServiceRunning = true
         activeInstance = this
         prefs = ZoyaPreferences(applicationContext)
@@ -358,6 +369,29 @@ class FloatingOrbService : Service() {
         }
         root.addView(dotView, dotParams)
 
+        // Direct 18dp floating mic button badge at bottom-right for 1-tap voice listening over any app
+        val micBadgePx = dp(18)
+        val micBadgeBg = GradientDrawable().apply {
+            shape = GradientDrawable.OVAL
+            setColor(Color.parseColor("#FFEC4899"))
+            setStroke(dp(1), Color.WHITE)
+        }
+        val micBadgeView = TextView(this).apply {
+            text = "🎙"
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 9.5f)
+            gravity = Gravity.CENTER
+            background = micBadgeBg
+            elevation = dp(10).toFloat()
+            setOnClickListener {
+                triggerVoiceInPlace()
+            }
+        }
+        val micBadgeParams = FrameLayout.LayoutParams(micBadgePx, micBadgePx, Gravity.BOTTOM or Gravity.END).apply {
+            bottomMargin = dp(1)
+            marginEnd = dp(1)
+        }
+        root.addView(micBadgeView, micBadgeParams)
+
         val layoutType = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
         } else {
@@ -478,12 +512,21 @@ class FloatingOrbService : Service() {
     }
 
     private fun onDockIconTapped() {
-        dismissMenu()
-        orbRoot?.performHapticFeedback(HapticFeedbackConstants.CONTEXT_CLICK)
-        if (overlayPanelRoot != null) {
-            dismissInPlacePanel()
-        } else {
-            showInPlaceOverlayPanel()
+        try {
+            dismissMenu()
+            orbRoot?.performHapticFeedback(HapticFeedbackConstants.CONTEXT_CLICK)
+            if (overlayPanelRoot != null) {
+                dismissInPlacePanel()
+            } else {
+                showInPlaceOverlayPanel()
+            }
+        } catch (t: Throwable) {
+            ZoyaCrashHandler.recordError(
+                context = applicationContext,
+                sourceTag = "FloatingOrbService.onDockIconTapped",
+                throwable = t,
+                showToastMessage = "Overlay error: ${t.localizedMessage ?: "Failed"}"
+            )
         }
     }
 
@@ -749,37 +792,64 @@ class FloatingOrbService : Service() {
     }
 
     private fun triggerVoiceInPlace() {
-        if (!hasRecordAudioPermission()) {
-            val permIntent = Intent(this, MainActivity::class.java).apply {
-                flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP
-                putExtra(ZoyaVoiceService.EXTRA_REQUEST_AUDIO_PERMISSION, true)
+        try {
+            if (!hasRecordAudioPermission()) {
+                val permIntent = Intent(this, MainActivity::class.java).apply {
+                    flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP
+                    putExtra(ZoyaVoiceService.EXTRA_REQUEST_AUDIO_PERMISSION, true)
+                }
+                startActivity(permIntent)
+                return
             }
-            runCatching { startActivity(permIntent) }
-            return
-        }
-        hideSoftKeyboard()
-        updateOverlayStatus("Bolo, sun rahi hu...")
-        serviceScope.launch {
-            if (!isMicActive(currentState)) {
-                val updated = currentState.copy(
-                    wakeWordEnabled = true,
-                    alwaysListeningEnabled = true
-                )
-                currentState = updated
-                prefs.saveSettings(updated)
+            hideSoftKeyboard()
+            updateOverlayStatus("Bolo, sun rahi hu...")
+            serviceScope.launch {
+                try {
+                    if (!isMicActive(currentState)) {
+                        val updated = currentState.copy(
+                            wakeWordEnabled = true,
+                            alwaysListeningEnabled = true
+                        )
+                        currentState = updated
+                        prefs.saveSettings(updated)
+                    }
+                    ZoyaVoiceService.sendOrbTap(applicationContext)
+                } catch (t: Throwable) {
+                    ZoyaCrashHandler.recordError(
+                        context = applicationContext,
+                        sourceTag = "FloatingOrbService.triggerVoiceInPlaceCoroutine",
+                        throwable = t,
+                        showToastMessage = "Mic error: ${t.localizedMessage ?: "Failed"}"
+                    )
+                }
             }
-            ZoyaVoiceService.sendOrbTap(applicationContext)
+        } catch (t: Throwable) {
+            ZoyaCrashHandler.recordError(
+                context = applicationContext,
+                sourceTag = "FloatingOrbService.triggerVoiceInPlace",
+                throwable = t,
+                showToastMessage = "Mic error: ${t.localizedMessage ?: "Failed"}"
+            )
         }
     }
 
     private fun submitOverlayText() {
-        val text = overlayInput?.text?.toString()?.trim().orEmpty()
-        if (text.isBlank()) return
-        overlayInput?.setText("")
-        hideSoftKeyboard()
-        updateOverlayStatus("Soch rahi hu...")
-        // Runs directly in ZoyaVoiceService WITHOUT opening MainActivity or leaving user's app!
-        ZoyaVoiceService.processTextInPlace(applicationContext, text)
+        try {
+            val text = overlayInput?.text?.toString()?.trim().orEmpty()
+            if (text.isBlank()) return
+            overlayInput?.setText("")
+            hideSoftKeyboard()
+            updateOverlayStatus("Soch rahi hu...")
+            // Runs directly in ZoyaVoiceService WITHOUT opening MainActivity or leaving user's app!
+            ZoyaVoiceService.processTextInPlace(applicationContext, text)
+        } catch (t: Throwable) {
+            ZoyaCrashHandler.recordError(
+                context = applicationContext,
+                sourceTag = "FloatingOrbService.submitOverlayText",
+                throwable = t,
+                showToastMessage = "Command error: ${t.localizedMessage ?: "Failed"}"
+            )
+        }
     }
 
     private fun hideSoftKeyboard() {
@@ -860,6 +930,20 @@ class FloatingOrbService : Service() {
             isClickable = true
         }
 
+        val speakNowRow = TextView(this).apply {
+            text = "🎙️  Tap to Speak Now"
+            setTextColor(Color.parseColor("#FFF472B6"))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f)
+            setTypeface(typeface, Typeface.BOLD)
+            setPadding(dp(10), dp(9), dp(12), dp(9))
+            setOnClickListener {
+                dismissMenu()
+                triggerVoiceInPlace()
+            }
+        }
+
+        val divSpeak = View(this).apply { setBackgroundColor(Color.parseColor("#22FFFFFF")) }
+
         val askHereRow = TextView(this).apply {
             text = "⌨️  Type / Talk Here"
             setTextColor(Color.WHITE)
@@ -910,6 +994,8 @@ class FloatingOrbService : Service() {
             }
         }
 
+        menuCard.addView(speakNowRow)
+        menuCard.addView(divSpeak, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(1)))
         menuCard.addView(askHereRow)
         menuCard.addView(div0, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(1)))
         menuCard.addView(openAppRow)

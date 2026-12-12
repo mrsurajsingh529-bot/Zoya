@@ -396,6 +396,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        ZoyaCrashHandler.install(applicationContext)
         actionHelper = DeviceHardwareHelper(this)
         val hasMicPerm = ContextCompat.checkSelfPermission(
             this,
@@ -403,6 +404,9 @@ class MainActivity : ComponentActivity() {
         ) == PackageManager.PERMISSION_GRANTED
         if (hasMicPerm) {
             ZoyaVoiceService.startService(this, inForeground = true)
+            if (Settings.canDrawOverlays(this)) {
+                FloatingOrbService.ensureOrbAlive(this)
+            }
             requestBatteryOptimizationExemptionIfNeeded()
         }
         handleVoiceNotificationIntent(intent)
@@ -718,25 +722,106 @@ class MainActivity : ComponentActivity() {
     }
 
     fun requestBatteryOptimizationExemptionIfNeeded() {
-        if (batteryPromptShownThisSession) return
-        if (!actionHelper.isIgnoringBatteryOptimizations()) {
-            batteryPromptShownThisSession = true
-            actionHelper.requestIgnoreBatteryOptimizations(this)
+        runCatching {
+            if (batteryPromptShownThisSession) return
+            if (!actionHelper.isIgnoringBatteryOptimizations()) {
+                batteryPromptShownThisSession = true
+                actionHelper.requestIgnoreBatteryOptimizations(this)
+            }
+        }.onFailure { t ->
+            ZoyaCrashHandler.recordError(
+                context = applicationContext,
+                sourceTag = "MainActivity.requestBatteryOptimizationExemptionIfNeeded",
+                throwable = t,
+                showToastMessage = "Battery optimization dialog unavailable"
+            )
         }
     }
 
-    fun openExternalApp(appName: String) = actionHelper.openApp(appName, this)
-    fun callByNameOrNumber(target: String) = actionHelper.callContact(target, this)
-    fun sendWhatsAppToContact(recipient: String, message: String) = actionHelper.sendWhatsApp(recipient, message, this)
-    fun playYouTubeSearch(query: String) = actionHelper.openYouTubeSearch(query, this)
-    fun playMusicApp(query: String = "") = actionHelper.openMusicPlayer(query, this)
-    fun searchOnGoogle(query: String) = actionHelper.openGoogleSearch(query, this)
-    fun setTorchState(enabled: Boolean): Boolean = actionHelper.setTorch(enabled)
-    fun setDeviceAlarm(timeText: String, title: String) = actionHelper.setAlarmClock(timeText, title, this)
-    fun openAccessibilitySettings() = startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
-    fun openNotificationAccessSettings() = startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
-    fun openAlarmClockScreen() = startActivity(Intent(AlarmClock.ACTION_SHOW_ALARMS))
-    fun openBrowserUrl(url: String) = startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
+    fun openExternalApp(appName: String): com.example.system.ActionExecutionResult = runCatching {
+        actionHelper.openApp(appName, this)
+    }.getOrElse { t ->
+        ZoyaCrashHandler.recordError(applicationContext, "MainActivity.openExternalApp", t, showToastMessage = "Unable to open $appName")
+        com.example.system.ActionExecutionResult(false, "Unable to open $appName")
+    }
+
+    fun callByNameOrNumber(target: String): com.example.system.ActionExecutionResult = runCatching {
+        actionHelper.callContact(target, this)
+    }.getOrElse { t ->
+        ZoyaCrashHandler.recordError(applicationContext, "MainActivity.callByNameOrNumber", t, showToastMessage = "Call failed: ${t.localizedMessage ?: "Error"}")
+        com.example.system.ActionExecutionResult(false, "Call failed")
+    }
+
+    fun sendWhatsAppToContact(recipient: String, message: String): com.example.system.ActionExecutionResult = runCatching {
+        actionHelper.sendWhatsApp(recipient, message, this)
+    }.getOrElse { t ->
+        ZoyaCrashHandler.recordError(applicationContext, "MainActivity.sendWhatsAppToContact", t, showToastMessage = "WhatsApp error: ${t.localizedMessage ?: "Error"}")
+        com.example.system.ActionExecutionResult(false, "WhatsApp error")
+    }
+
+    fun playYouTubeSearch(query: String): com.example.system.ActionExecutionResult = runCatching {
+        actionHelper.openYouTubeSearch(query, this)
+    }.getOrElse { t ->
+        ZoyaCrashHandler.recordError(applicationContext, "MainActivity.playYouTubeSearch", t, showToastMessage = "YouTube error: ${t.localizedMessage ?: "Error"}")
+        com.example.system.ActionExecutionResult(false, "YouTube error")
+    }
+
+    fun playMusicApp(query: String = ""): com.example.system.ActionExecutionResult = runCatching {
+        actionHelper.openMusicPlayer(query, this)
+    }.getOrElse { t ->
+        ZoyaCrashHandler.recordError(applicationContext, "MainActivity.playMusicApp", t, showToastMessage = "Music error: ${t.localizedMessage ?: "Error"}")
+        com.example.system.ActionExecutionResult(false, "Music error")
+    }
+
+    fun searchOnGoogle(query: String): com.example.system.ActionExecutionResult = runCatching {
+        actionHelper.openGoogleSearch(query, this)
+    }.getOrElse { t ->
+        ZoyaCrashHandler.recordError(applicationContext, "MainActivity.searchOnGoogle", t, showToastMessage = "Search error: ${t.localizedMessage ?: "Error"}")
+        com.example.system.ActionExecutionResult(false, "Search error")
+    }
+
+    fun setTorchState(enabled: Boolean): Boolean = runCatching {
+        actionHelper.setTorch(enabled)
+    }.getOrDefault(false)
+
+    fun setDeviceAlarm(timeText: String, title: String): com.example.system.ActionExecutionResult = runCatching {
+        actionHelper.setAlarmClock(timeText, title, this)
+    }.getOrElse { t ->
+        ZoyaCrashHandler.recordError(applicationContext, "MainActivity.setDeviceAlarm", t, showToastMessage = "Alarm error: ${t.localizedMessage ?: "Error"}")
+        com.example.system.ActionExecutionResult(false, "Alarm error")
+    }
+
+    fun openAccessibilitySettings() {
+        runCatching {
+            startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        }.onFailure { t ->
+            ZoyaCrashHandler.recordError(applicationContext, "MainActivity.openAccessibilitySettings", t, showToastMessage = "Unable to open Accessibility Settings")
+        }
+    }
+
+    fun openNotificationAccessSettings() {
+        runCatching {
+            startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        }.onFailure { t ->
+            ZoyaCrashHandler.recordError(applicationContext, "MainActivity.openNotificationAccessSettings", t, showToastMessage = "Unable to open Notification Settings")
+        }
+    }
+
+    fun openAlarmClockScreen() {
+        runCatching {
+            startActivity(Intent(AlarmClock.ACTION_SHOW_ALARMS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        }.onFailure { t ->
+            ZoyaCrashHandler.recordError(applicationContext, "MainActivity.openAlarmClockScreen", t, showToastMessage = "Unable to open Clock")
+        }
+    }
+
+    fun openBrowserUrl(url: String) {
+        runCatching {
+            startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        }.onFailure { t ->
+            ZoyaCrashHandler.recordError(applicationContext, "MainActivity.openBrowserUrl", t, showToastMessage = "Unable to open link")
+        }
+    }
 }
 
 @Composable
